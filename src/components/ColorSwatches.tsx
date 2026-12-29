@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { Image as ImageIcon, Plus } from 'lucide-react';
 import { memo, useRef } from 'react';
 import type { RgbColor } from '../ble/types';
 import type { CustomSwatch } from '../storage/storage';
@@ -18,7 +18,6 @@ export const PRESET_SWATCHES: readonly PresetSwatch[] = [
   { id: 'blue', name: 'Синий', hex: '#2B72FF' },
   { id: 'violet', name: 'Фиолетовый', hex: '#9347FF' },
   { id: 'turquoise', name: 'Бирюзовый', hex: '#0CD0D6' },
-  { id: 'mint', name: 'Мятный', hex: '#34E39B' },
 ] as const;
 
 interface ColorSwatchesProps {
@@ -28,13 +27,13 @@ interface ColorSwatchesProps {
   onSelectColor: (rgb: RgbColor) => void;
   onAddCurrent: () => void;
   onRemoveCustom: (id: string) => void;
+  onOpenPhotoPalette: () => void;
 }
 
 const LONG_PRESS_MS = 460;
 
 /**
- * Одна чистая горизонтальная строка цветовых точек (без рамок, лотков и лишних подписей).
- * Долгое нажатие на пользовательскую точку удаляет её из избранного.
+ * Одна чистая строка цветовых капель + кнопка «+» (сохранить цвет) + кнопка «Цвет по фото».
  */
 export const ColorSwatches = memo(function ColorSwatches({
   currentColor,
@@ -43,6 +42,7 @@ export const ColorSwatches = memo(function ColorSwatches({
   onSelectColor,
   onAddCurrent,
   onRemoveCustom,
+  onOpenPhotoPalette,
 }: ColorSwatchesProps) {
   const currentHex = rgbToHex(currentColor);
   const longPressTimerRef = useRef<number | null>(null);
@@ -140,10 +140,22 @@ export const ColorSwatches = memo(function ColorSwatches({
           type="button"
           data-testid="add-swatch-button"
           aria-label="Сохранить текущий цвет"
+          title="Сохранить текущий цвет"
           onClick={onAddCurrent}
           className="pressable flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-surface text-ink-muted"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="open-photo-palette"
+          aria-label="Подобрать цвет по фото"
+          title="Цвет по фото"
+          onClick={onOpenPhotoPalette}
+          className="pressable flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-surface text-accent-bright"
+        >
+          <ImageIcon className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
     </section>

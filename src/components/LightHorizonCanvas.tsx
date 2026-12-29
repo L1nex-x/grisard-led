@@ -9,6 +9,7 @@ interface LightHorizonCanvasProps {
   theme: AppTheme;
   color: RgbColor;
   power: boolean;
+  active?: boolean;
 }
 
 const CANVAS_HEIGHT = 36;
@@ -35,6 +36,7 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
   theme,
   color,
   power,
+  active = true,
 }: LightHorizonCanvasProps) {
   const palette = useMemo<HorizonPalette>(() => {
     const tokens = computeHarmonizedAccent(color, theme, power);
@@ -55,6 +57,7 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
   const phaseRef = useRef<number>(0);
 
   useEffect(() => {
+    if (!active) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -156,7 +159,7 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
       unsub();
       ro?.disconnect();
     };
-  }, []);
+  }, [active]);
 
   return (
     <div

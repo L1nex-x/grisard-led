@@ -1,11 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.1.1';
+export const APP_VERSION = '1.2.0';
 /**
  * НЕ поднимать при веб/UI-релизах!
- * Пока minNativeVersion <= NATIVE_SCHEMA_VERSION ("1.1.0"), обновление прилетает
- * по воздуху (OTA) прямо внутри приложения без переустановки APK.
+ * Пока minNativeVersion <= NATIVE_SCHEMA_VERSION ("1.1.0"), обновление v1.2.0 прилетает
+ * по воздуху (OTA) прямо внутри установленного APK v1.1.0 без переустановки.
  */
 export const NATIVE_SCHEMA_VERSION = '1.1.0';
 

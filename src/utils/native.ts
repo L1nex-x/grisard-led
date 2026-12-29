@@ -8,13 +8,15 @@ export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
-export async function syncNativeStatusBar(theme: AppTheme): Promise<void> {
+export async function syncNativeStatusBar(theme: AppTheme, oledNightMode = false): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  const hex = theme === 'light' ? '#f5f4f0' : '#0b0b0d';
+  const hex = oledNightMode ? '#000000' : theme === 'light' ? '#f3f1ec' : '#09090b';
   try {
     await StatusBar.setOverlaysWebView({ overlay: false });
     await StatusBar.setBackgroundColor({ color: hex });
-    await StatusBar.setStyle({ style: theme === 'dark' ? Style.Dark : Style.Light });
+    await StatusBar.setStyle({
+      style: theme === 'dark' || oledNightMode ? Style.Dark : Style.Light,
+    });
   } catch {
     // Безопасный fallback
   }

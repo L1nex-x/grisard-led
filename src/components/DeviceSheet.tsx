@@ -6,19 +6,31 @@ import {
   Info,
   Radio,
   RefreshCw,
+  RotateCcw,
+  Signal,
   SlidersHorizontal,
+  Sparkles,
   Unplug,
   Vibrate,
 } from 'lucide-react';
 import { memo, useState } from 'react';
 import { CHANNEL_ORDERS } from '../ble/channelOrder';
+import {
+  CALIBRATION_PROFILES,
+  calibrateRgbForLed,
+  DEFAULT_CALIBRATION_CONFIG,
+} from '../ble/ledCalibration';
 import { buildColorPacket, bytesToHex, PROTOCOL_LIST } from '../ble/protocols';
 import type {
   BleDeviceInfo,
   BleStateSnapshot,
   ChannelOrder,
+  LedCalibrationConfig,
+  LedCalibrationProfile,
+  LedRgbBalance,
   ProtocolSelection,
   RgbColor,
+  TransitionSpeedMode,
 } from '../ble/types';
 import { ModalDialog } from '../design-system/ModalDialog';
 import { ToggleSwitch } from '../design-system/ToggleSwitch';
@@ -32,6 +44,8 @@ interface DeviceSheetProps {
   brightness: number;
   channelOrder: ChannelOrder;
   protocolOverride: ProtocolSelection;
+  calibration: LedCalibrationConfig;
+  transitionSpeed: TransitionSpeedMode;
   hapticsEnabled: boolean;
   runningVersion: string;
   availableUpdate: AppUpdateInfo | null;
@@ -44,12 +58,29 @@ interface DeviceSheetProps {
   onDisconnect: () => void;
   onChangeChannelOrder: (order: ChannelOrder) => void;
   onChangeProtocol: (protocol: ProtocolSelection) => void;
+  onChangeCalibrationProfile: (profile: LedCalibrationProfile) => void;
+  onChangeCalibrationBalance: (balance: LedRgbBalance) => void;
+  onChangeTransitionSpeed: (speed: TransitionSpeedMode) => void;
   onToggleHaptics: () => void;
 }
 
+const TRANSITION_OPTIONS: readonly { id: TransitionSpeedMode; label: string }[] = [
+  { id: 'smooth', label: 'Мягко' },
+  { id: 'fast', label: 'Быстро' },
+  { id: 'instant', label: 'Мгновенно' },
+] as const;
+
+const BALANCE_CHANNELS: readonly { key: keyof LedRgbBalance; label: string; dot: string }[] = [
+  { key: 'r', label: 'Красный R', dot: '#FF4B42' },
+  { key: 'g', label: 'Зелёный G', dot: '#39D97A' },
+  { key: 'b', label: 'Синий B', dot: '#4287FF' },
+] as const;
+
 /**
- * Шторка подключения, калибровки и обновлений — все технические детали
- * (протоколы BLE, порядок RGB-каналов, HEX-пакет, версия и OTA) собраны здесь.
+ * Шторка ленты и настроек (v1.2.0):
+ * — Автоподключение, live RSSI и статус удержания связи;
+ * — Калибровка диодов под Grisard Electric 20 м RGB (профили + баланс R/G/B) и скорость перелива;
+ * — Порядок каналов (RGB..BGR), протокол, виброотклик и встроенные OTA-обновления.
  */
 export const DeviceSheet = memo(function DeviceSheet({
   open,
@@ -59,6 +90,8 @@ export const DeviceSheet = memo(function DeviceSheet({
   brightness,
   channelOrder,
   protocolOverride,
+  calibration,
+  transitionSpeed,
   hapticsEnabled,
   runningVersion,
   availableUpdate,
@@ -71,6 +104,9 @@ export const DeviceSheet = memo(function DeviceSheet({
   onDisconnect,
   onChangeChannelOrder,
   onChangeProtocol,
+  onChangeCalibrationProfile,
+  onChangeCalibrationBalance,
+  onChangeTransitionSpeed,
   onToggleHaptics,
 }: DeviceSheetProps) {
   const [showAllBle, setShowAllBle] = useState(false);
@@ -96,9 +132,14 @@ export const DeviceSheet = memo(function DeviceSheet({
   };
 
   const visibleDevices = showAllBle ? ble.scanResults : ble.scanResults.filter((d) => d.isKnownLed);
+  const calibratedPreview = calibrateRgbForLed(currentColor, calibration);
   const previewPacketHex = bytesToHex(
-    buildColorPacket(ble.protocol, currentColor, brightness, channelOrder),
+    buildColorPacket(ble.protocol, calibratedPreview, brightness, channelOrder),
   );
+  const activeProfileMeta =
+    CALIBRATION_PROFILES.find((p) => p.id === calibration.profile) ?? CALIBRATION_PROFILES[0];
+  const balanceModified =
+    calibration.balance.r !== 100 || calibration.balance.g !== 100 || calibration.balance.b !== 100;
 
   return (
     <ModalDialog
@@ -113,6 +154,35 @@ export const DeviceSheet = memo(function DeviceSheet({
     >
       {() => (
         <div className="space-y-5">
+          {/* Статус удержания связи и RSSI */}
+          <section
+            data-testid="ble-connection-health"
+            className="space-y-2 rounded-[18px] bg-surface-2 p-3.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Signal className="h-4 w-4 shrink-0 text-sage-bright" aria-hidden="true" />
+                <span className="truncate text-[14px] font-semibold text-ink">
+                  {ble.status === 'reconnecting'
+                    ? `Переподключение (${ble.reconnectAttempt})…`
+                    : 'Автоподключение активно'}
+                </span>
+              </div>
+              {typeof ble.rssi === 'number' ? (
+                <span
+                  data-testid="ble-rssi-readout"
+                  className="tabular-nums shrink-0 text-[13px] font-semibold text-accent-bright"
+                >
+                  {ble.rssi} дБм
+                </span>
+              ) : null}
+            </div>
+            <p className="text-[12.5px] leading-snug text-ink-muted">
+              Связь удерживается фоновым пингом. Если Android усыпляет приложение, отключите
+              оптимизацию батареи в настройках телефона.
+            </p>
+          </section>
+
           {/* Подключение и сканер */}
           <section className="space-y-2.5">
             <div className="flex items-center gap-2">
@@ -212,7 +282,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                               </span>
                             ) : null}
                           </div>
-                          <p className="font-mono-timer mt-0.5 truncate text-[12px] text-ink-subtle">
+                          <p className="tabular-nums mt-0.5 truncate text-[12.5px] text-ink-subtle">
                             {dev.deviceId}
                             {typeof dev.rssi === 'number' ? ` · ${dev.rssi} дБм` : ''}
                           </p>
@@ -249,20 +319,141 @@ export const DeviceSheet = memo(function DeviceSheet({
             ) : null}
           </section>
 
+          {/* Калибровка ленты Grisard Electric 20 м RGB */}
+          <section data-testid="grisard-calibration-section" className="space-y-3">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+                <h3 className="text-[14.5px] font-semibold text-ink">Калибровка ленты Grisard</h3>
+              </div>
+              {balanceModified ? (
+                <button
+                  type="button"
+                  data-testid="reset-rgb-balance"
+                  onClick={() =>
+                    onChangeCalibrationBalance({ ...DEFAULT_CALIBRATION_CONFIG.balance })
+                  }
+                  className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-accent-bright"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  Сброс
+                </button>
+              ) : null}
+            </div>
+
+            <fieldset className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0">
+              <legend className="sr-only">Профиль диодов ленты</legend>
+              {CALIBRATION_PROFILES.map((prof) => {
+                const active = calibration.profile === prof.id;
+                return (
+                  <label
+                    key={prof.id}
+                    data-testid={`calibration-profile-${prof.id}`}
+                    className={`pressable flex h-10 cursor-pointer items-center justify-center rounded-[12px] px-2 text-[13.5px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+                      active ? 'bg-accent-soft text-accent-bright' : 'bg-surface-2 text-ink'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="calibration-profile"
+                      value={prof.id}
+                      checked={active}
+                      onChange={() => onChangeCalibrationProfile(prof.id)}
+                      className="sr-only"
+                    />
+                    <span>{prof.shortLabel}</span>
+                  </label>
+                );
+              })}
+            </fieldset>
+
+            <p className="px-0.5 text-[12.5px] leading-snug text-ink-muted">
+              {activeProfileMeta.description}
+            </p>
+
+            {/* Тонкий баланс R / G / B под цвет стен */}
+            <div className="space-y-2 rounded-[16px] bg-surface-2 p-3.5">
+              {BALANCE_CHANNELS.map((ch) => {
+                const val = calibration.balance[ch.key];
+                return (
+                  <div key={ch.key} className="flex items-center gap-3">
+                    <span
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: ch.dot }}
+                    />
+                    <label
+                      htmlFor={`balance-${ch.key}`}
+                      className="w-[74px] shrink-0 text-[13px] font-medium text-ink"
+                    >
+                      {ch.label}
+                    </label>
+                    <input
+                      id={`balance-${ch.key}`}
+                      data-testid={`balance-slider-${ch.key}`}
+                      type="range"
+                      min={50}
+                      max={100}
+                      step={1}
+                      value={val}
+                      onChange={(e) =>
+                        onChangeCalibrationBalance({
+                          ...calibration.balance,
+                          [ch.key]: Number(e.target.value),
+                        })
+                      }
+                      className="h-1.5 flex-1 cursor-pointer accent-accent"
+                    />
+                    <span className="tabular-nums w-10 shrink-0 text-right text-[13px] font-semibold text-ink-muted">
+                      {val}%
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Скорость плавной смены цвета */}
+            <div className="space-y-1.5">
+              <p className="px-0.5 text-[13.5px] font-semibold text-ink">Плавная смена цвета</p>
+              <fieldset className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0">
+                <legend className="sr-only">Скорость плавной смены цвета</legend>
+                {TRANSITION_OPTIONS.map((opt) => {
+                  const active = transitionSpeed === opt.id;
+                  return (
+                    <label
+                      key={opt.id}
+                      data-testid={`transition-speed-${opt.id}`}
+                      className={`pressable flex h-9 cursor-pointer items-center justify-center rounded-[12px] text-[13px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+                        active ? 'bg-accent-soft text-accent-bright' : 'bg-surface-2 text-ink'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="transition-speed"
+                        value={opt.id}
+                        checked={active}
+                        onChange={() => onChangeTransitionSpeed(opt.id)}
+                        className="sr-only"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  );
+                })}
+              </fieldset>
+            </div>
+          </section>
+
           {/* Калибровка порядка каналов RGB */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2 px-0.5">
               <div className="flex items-center gap-2">
                 <SlidersHorizontal className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-                <h3 className="text-[14.5px] font-semibold text-ink">Калибровка каналов</h3>
+                <h3 className="text-[14.5px] font-semibold text-ink">Порядок каналов</h3>
               </div>
-              <span className="font-mono-timer text-[13px] font-semibold text-accent-bright">
+              <span className="tabular-nums text-[13px] font-semibold text-accent-bright">
                 {channelOrder}
               </span>
             </div>
-            <p className="px-0.5 text-[13px] text-ink-muted">
-              Если на экране зелёный, а лента светится синим, выберите нужный порядок:
-            </p>
             <fieldset className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0">
               <legend className="sr-only">Калибровка порядка каналов RGB</legend>
               {CHANNEL_ORDERS.map((order) => {
@@ -271,7 +462,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                   <label
                     key={order}
                     data-testid={`channel-order-${order}`}
-                    className={`pressable font-mono-timer flex h-10 cursor-pointer items-center justify-center rounded-[12px] text-[13.5px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+                    className={`pressable tabular-nums flex h-10 cursor-pointer items-center justify-center rounded-[12px] text-[13.5px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
                       active ? 'bg-accent-soft text-accent-bright' : 'bg-surface-2 text-ink'
                     }`}
                   >
@@ -327,9 +518,10 @@ export const DeviceSheet = memo(function DeviceSheet({
                 </fieldset>
                 <p
                   data-testid="packet-preview-hex"
-                  className="font-mono-timer rounded-[11px] bg-canvas/70 px-3 py-2 text-[12px] text-ink-muted"
+                  className="tabular-nums rounded-[11px] bg-canvas/70 px-3 py-2 text-[12.5px] text-ink-muted"
                 >
-                  Пакет ({ble.protocol}): <span className="text-ink">{previewPacketHex}</span>
+                  Пакет ({ble.protocol}):{' '}
+                  <span className="font-semibold text-ink">{previewPacketHex}</span>
                 </p>
               </div>
             </details>
@@ -348,7 +540,7 @@ export const DeviceSheet = memo(function DeviceSheet({
             />
           </section>
 
-          {/* Обновления внутри приложения (OTA как в «Форме») */}
+          {/* Обновления внутри приложения (OTA) */}
           <section
             data-testid="ota-update-section"
             className="space-y-2.5 rounded-[18px] bg-surface-2 p-4"

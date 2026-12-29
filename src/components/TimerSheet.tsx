@@ -178,13 +178,13 @@ export const TimerSheet = memo(function TimerSheet({
                   </p>
                   <p
                     data-testid="active-timer-countdown"
-                    className="font-mono-timer mt-0.5 text-[26px] leading-none font-semibold text-accent-bright"
+                    className="font-display tabular-nums mt-0.5 text-[28px] leading-none font-semibold text-accent-bright"
                   >
                     {formatCountdownClock(remainingSec)}
                   </p>
                 </div>
                 {activeTimer.targetClockLabel ? (
-                  <span className="font-mono-timer text-[14px] font-medium text-ink">
+                  <span className="tabular-nums text-[14px] font-medium text-ink">
                     до {activeTimer.targetClockLabel}
                   </span>
                 ) : null}
@@ -307,7 +307,7 @@ export const TimerSheet = memo(function TimerSheet({
                         setHours(val);
                         if (val === 12) setMinutes(0);
                       }}
-                      className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                      className="no-spinner font-display tabular-nums w-full min-w-0 bg-transparent text-center text-[25px] font-semibold text-ink outline-none"
                     />
                     <button
                       type="button"
@@ -347,7 +347,7 @@ export const TimerSheet = memo(function TimerSheet({
                         const val = clampInt(Number(e.target.value), 0, 59);
                         setMinutes(hours === 12 ? 0 : val);
                       }}
-                      className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                      className="no-spinner font-display tabular-nums w-full min-w-0 bg-transparent text-center text-[25px] font-semibold text-ink outline-none"
                     />
                     <button
                       type="button"
@@ -387,7 +387,7 @@ export const TimerSheet = memo(function TimerSheet({
                         max={23}
                         value={String(clockHour).padStart(2, '0')}
                         onChange={(e) => setClockHour(clampInt(Number(e.target.value), 0, 23))}
-                        className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                        className="no-spinner font-display tabular-nums w-full min-w-0 bg-transparent text-center text-[25px] font-semibold text-ink outline-none"
                       />
                       <button
                         type="button"
@@ -427,7 +427,7 @@ export const TimerSheet = memo(function TimerSheet({
                         max={59}
                         value={String(clockMinute).padStart(2, '0')}
                         onChange={(e) => setClockMinute(clampInt(Number(e.target.value), 0, 59))}
-                        className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                        className="no-spinner font-display tabular-nums w-full min-w-0 bg-transparent text-center text-[25px] font-semibold text-ink outline-none"
                       />
                       <button
                         type="button"
@@ -447,7 +447,7 @@ export const TimerSheet = memo(function TimerSheet({
                   className="text-center text-[13.5px] text-ink-muted"
                 >
                   Выключится {clockPreview.isTomorrow ? 'завтра' : 'сегодня'} в{' '}
-                  <span className="font-mono-timer font-semibold text-ink">
+                  <span className="tabular-nums font-semibold text-ink">
                     {clockPreview.clockLabel}
                   </span>
                 </p>

@@ -1,6 +1,15 @@
+import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { BleClient, numbersToDataView, type ScanResult } from '@capacitor-community/bluetooth-le';
+import {
+  BleClient,
+  ConnectionPriority,
+  numbersToDataView,
+  type ScanResult,
+} from '@capacitor-community/bluetooth-le';
+import { clampPercent } from './channelOrder';
+import { ColorTransitionEngine, getTransitionDurationMs } from './colorTransition';
 import { BleDeadbandFilter } from './deadband';
+import { calibrateRgbForLed, DEFAULT_CALIBRATION_CONFIG } from './ledCalibration';
 import {
   ALL_KNOWN_SERVICE_UUIDS,
   buildBrightnessPacket,
@@ -24,11 +33,13 @@ import type {
   BlePacketLog,
   BleStateSnapshot,
   ChannelOrder,
+  LedCalibrationConfig,
   ProtocolId,
   ProtocolSelection,
   RgbColor,
   SavedDeviceRef,
   StripMode,
+  TransitionSpeedMode,
 } from './types';
 
 interface QueuedCommand {
@@ -104,8 +115,17 @@ const DEMO_DEVICES: BleDeviceInfo[] = [
   },
 ];
 
-const PACKET_HISTORY_LIMIT = 60;
-const THROTTLE_INTERVAL_MS = 55;
+const PACKET_HISTORY_LIMIT = 80;
+const THROTTLE_INTERVAL_MS = 52;
+const KEEP_ALIVE_INTERVAL_MS = 18_000;
+const MAX_SILENT_RECONNECT_ATTEMPTS = 6;
+export const RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000, 8000, 8000, 8000];
+
+/** Возвращает задержку экспоненциального автопереподключения (1с -> 2с -> 4с -> 8с) */
+export function getReconnectDelayMs(attemptIndex: number): number {
+  const idx = Math.max(0, Math.min(RECONNECT_BACKOFF_MS.length - 1, Math.floor(attemptIndex)));
+  return RECONNECT_BACKOFF_MS[idx];
+}
 
 function hasWebBluetooth(): boolean {
   return (
@@ -127,27 +147,46 @@ declare global {
 }
 
 /**
- * Изолированный BLE-движок управления RGB-лентами:
- * — Поддерживает Capacitor Bluetooth LE (Android/iOS), Web Bluetooth и Demo-симулятор;
- * — Автодетект протокола (ELK-BLEDOM / Triones / Zengge) по GATT UUID и имени;
- * — Троттлинг 50 мс + коалесцирование + гарантированная финальная отправка на pointerup.
+ * Профессиональный BLE-движок v1.2.0 для RGB-лент Grisard Electric 20 м:
+ * — Аппаратная калибровка диодов (ledCalibration.ts: гамма 2.2, баланс R/G/B, защита нижнего ШИМ);
+ * — Плавная интерполяция переходов в OKLab (ColorTransitionEngine + мягкое вкл/выкл);
+ * — Мгновенное автоподключение (прямой connect + 3-сек точечный скан при сбросе кэша Android);
+ * — Постоянная связь: appStateChange/visibilitychange + onDisconnect watchdog (1→2→4→8с) +
+ *   18-секундный keep-alive readRssi + переключение ConnectionPriority HIGH/BALANCED.
  */
 export class BleManager {
   private listeners = new Set<() => void>();
   private nativeInitialized = false;
   private scanTimer: ReturnType<typeof setTimeout> | null = null;
+  private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private nextPacketId = 1;
 
   private activeEndpoint: ResolvedGattEndpoint | null = null;
   private webCharRef: WebBluetoothCharRef | null = null;
   private webDeviceRef: WebBluetoothLikeDevice | null = null;
 
+  private savedTarget: SavedDeviceRef | null = null;
+  private manualDisconnect = false;
+  private connectInFlight = false;
+  private keepAliveFailures = 0;
+  private rssiUnsupported = false;
+  private lastWriteAtMs = 0;
+  private lastSentUiColor: RgbColor = { r: 235, g: 132, b: 52 };
+  private lastSentBrightness = 82;
+  private highPriorityActive = false;
+
   private protocolOverride: ProtocolSelection = 'auto';
   private channelOrder: ChannelOrder = 'RGB';
+  private calibration: LedCalibrationConfig = { ...DEFAULT_CALIBRATION_CONFIG };
+  private transitionSpeed: TransitionSpeedMode = 'smooth';
 
   private snapshot: BleStateSnapshot;
   private readonly queue: BleThrottleQueue<QueuedCommand>;
+  private readonly transition = new ColorTransitionEngine();
+  private readonly streamDeadband = new BleDeadbandFilter(2.5, 4);
   private readonly musicDeadband = new BleDeadbandFilter(3.5, 5);
+  private lifecycleBound = false;
 
   constructor() {
     const isNative = Capacitor.isNativePlatform();
@@ -166,6 +205,10 @@ export class BleManager {
       lastPacket: null,
       isDemo: !isNative,
       webBluetoothAvailable: !isNative && hasWebBluetooth(),
+      rssi: isNative ? null : (defaultDemoDevice.rssi ?? -46),
+      autoReconnectActive: true,
+      keepAliveCount: 0,
+      reconnectAttempt: 0,
     };
 
     this.queue = new BleThrottleQueue<QueuedCommand>(
@@ -178,10 +221,13 @@ export class BleManager {
         getSnapshot: () => this.snapshot,
         getPacketHistory: () => this.snapshot.packetHistory,
         clearPacketHistory: () => {
-          this.updateSnapshot({ packetHistory: [], lastPacket: null });
+          this.snapshot.packetHistory = [];
+          this.snapshot.lastPacket = null;
         },
       };
     }
+
+    this.bindLifecycleWatchdog();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -193,7 +239,12 @@ export class BleManager {
 
   getSnapshot = (): BleStateSnapshot => this.snapshot;
 
-  setConfig(config: { protocolOverride?: ProtocolSelection; channelOrder?: ChannelOrder }): void {
+  setConfig(config: {
+    protocolOverride?: ProtocolSelection;
+    channelOrder?: ChannelOrder;
+    calibration?: LedCalibrationConfig;
+    transitionSpeed?: TransitionSpeedMode;
+  }): void {
     if (config.protocolOverride !== undefined) {
       this.protocolOverride = config.protocolOverride;
       const resolved = this.getEffectiveProtocol();
@@ -204,6 +255,28 @@ export class BleManager {
     if (config.channelOrder !== undefined) {
       this.channelOrder = config.channelOrder;
     }
+    if (config.calibration !== undefined) {
+      this.calibration = config.calibration;
+    }
+    if (config.transitionSpeed !== undefined) {
+      this.transitionSpeed = config.transitionSpeed;
+    }
+  }
+
+  getCalibration(): LedCalibrationConfig {
+    return this.calibration;
+  }
+
+  getCalibratedPreview(rgb: RgbColor): RgbColor {
+    return calibrateRgbForLed(rgb, this.calibration);
+  }
+
+  syncLogicalState(color: RgbColor, brightness: number): void {
+    this.lastSentUiColor = { ...color };
+    this.lastSentBrightness = clampPercent(brightness, 1, 100);
+    if (!this.transition.isRunning()) {
+      this.transition.snap(color, brightness);
+    }
   }
 
   getEffectiveProtocol(): ProtocolId {
@@ -211,10 +284,15 @@ export class BleManager {
     return this.activeEndpoint?.protocol ?? this.snapshot.device?.detectedProtocol ?? 'elk-bledom';
   }
 
-  /** Включает встроенный Demo-режим (удобен в браузере и для проверки интерфейса без ленты) */
+  /** Включает встроенный Demo-режим */
   enableDemoMode(device?: BleDeviceInfo): void {
     void this.stopScan();
+    this.stopKeepAlive();
+    this.cancelReconnect();
+    this.transition.cancel();
     this.queue.clear();
+    this.manualDisconnect = false;
+
     const target = device ?? DEMO_DEVICES[0];
     const detected = target.detectedProtocol ?? detectProtocolFromName(target.name) ?? 'elk-bledom';
     this.activeEndpoint = {
@@ -233,10 +311,61 @@ export class BleManager {
       scanResults: [...DEMO_DEVICES],
       scanCompleted: true,
       isScanning: false,
+      rssi: target.rssi ?? -46,
+      reconnectAttempt: 0,
     });
   }
 
-  private async ensureNativeReady(): Promise<boolean> {
+  private bindLifecycleWatchdog(): void {
+    if (this.lifecycleBound || typeof window === 'undefined') return;
+    this.lifecycleBound = true;
+
+    const handleResume = () => {
+      if (this.manualDisconnect || !this.savedTarget) return;
+      if (!Capacitor.isNativePlatform()) return;
+      void this.verifyOrReconnectOnResume();
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        handleResume();
+      }
+    });
+
+    if (Capacitor.isNativePlatform()) {
+      void CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          handleResume();
+        }
+      }).catch(() => {});
+    }
+  }
+
+  private async verifyOrReconnectOnResume(): Promise<void> {
+    if (this.manualDisconnect || !this.savedTarget || this.connectInFlight) return;
+    const ready = await this.ensureNativeReady(true);
+    if (!ready) return;
+
+    if (this.snapshot.status === 'connected' && this.snapshot.device) {
+      try {
+        const connected = await BleClient.getConnectedDevices(ALL_KNOWN_SERVICE_UUIDS);
+        const stillHere = connected.some((d) => d.deviceId === this.snapshot.device?.deviceId);
+        if (stillHere) {
+          void this.performKeepAlivePing();
+          return;
+        }
+      } catch {
+        // fallback к ping
+      }
+      const alive = await this.performKeepAlivePing();
+      if (alive) return;
+    }
+
+    // Связь потерялась в фоне — тихо восстанавливаем мгновенно
+    this.scheduleSilentReconnect(0);
+  }
+
+  private async ensureNativeReady(silent = false): Promise<boolean> {
     if (!Capacitor.isNativePlatform()) return false;
     try {
       if (!this.nativeInitialized) {
@@ -245,29 +374,38 @@ export class BleManager {
       }
       const enabled = await BleClient.isEnabled();
       if (!enabled) {
-        this.updateSnapshot({
-          lastError: 'Включите Bluetooth на телефоне, чтобы найти ленту.',
-        });
+        if (!silent) {
+          this.updateSnapshot({
+            lastError: 'Включите Bluetooth на телефоне, чтобы найти ленту.',
+          });
+        }
         return false;
       }
       return true;
     } catch (err) {
-      this.updateSnapshot({
-        lastError:
-          err instanceof Error
-            ? `Нет доступа к Bluetooth: ${err.message}`
-            : 'Не удалось инициализировать Bluetooth.',
-      });
+      if (!silent) {
+        this.updateSnapshot({
+          lastError:
+            err instanceof Error
+              ? `Нет доступа к Bluetooth: ${err.message}`
+              : 'Не удалось инициализировать Bluetooth.',
+        });
+      }
       return false;
     }
   }
 
-  /** Тихое автоподключение к последней сохранённой ленте при запуске Android-приложения */
+  /**
+   * Мгновенное тихое автоподключение при старте:
+   * 1) Прямой BleClient.connect по сохранённому deviceId (быстрый, < 1 с);
+   * 2) Если Android сбросил кэш адреса — быстрый 3-сек точечный скан и мгновенный коннект.
+   */
   async autoConnectLastDevice(saved: SavedDeviceRef | null): Promise<boolean> {
     if (!saved) return false;
+    this.savedTarget = saved;
+    this.manualDisconnect = false;
 
     if (!Capacitor.isNativePlatform()) {
-      // В браузере/демо синхронизируем демо-устройство, если совпадает
       const demoMatch = DEMO_DEVICES.find((d) => d.deviceId === saved.deviceId);
       if (demoMatch) {
         this.enableDemoMode(demoMatch);
@@ -276,25 +414,240 @@ export class BleManager {
       return false;
     }
 
-    const ready = await this.ensureNativeReady();
+    const ready = await this.ensureNativeReady(true);
     if (!ready) return false;
 
-    try {
-      this.updateSnapshot({ status: 'connecting', lastError: null });
-      const info: BleDeviceInfo = {
-        deviceId: saved.deviceId,
-        name: saved.name,
-        detectedProtocol: saved.protocol,
-        isKnownLed: true,
+    const info: BleDeviceInfo = {
+      deviceId: saved.deviceId,
+      name: saved.name,
+      detectedProtocol: saved.protocol,
+      isKnownLed: true,
+    };
+
+    const directOk = await this.connectNativeDevice(info, true);
+    if (directOk) return true;
+
+    // Запасной быстрый 3-секундный точечный скан, если Android очистил кэш BLE-адреса
+    const scannedDevice = await this.quickTargetedScan(saved, 3200);
+    if (scannedDevice) {
+      return this.connectNativeDevice(scannedDevice, true);
+    }
+
+    // Если лента рядом, но не ответила сразу — запускаем тихий watchdog
+    this.scheduleSilentReconnect(0);
+    return false;
+  }
+
+  private async quickTargetedScan(
+    saved: SavedDeviceRef,
+    timeoutMs: number,
+  ): Promise<BleDeviceInfo | null> {
+    if (!Capacitor.isNativePlatform()) return null;
+    return new Promise((resolve) => {
+      let resolved = false;
+      const finish = (dev: BleDeviceInfo | null) => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timer);
+        void BleClient.stopLEScan().catch(() => {});
+        resolve(dev);
       };
-      return await this.connectNativeDevice(info, true);
-    } catch {
-      this.updateSnapshot({ status: 'disconnected', device: null });
-      return false;
+
+      const timer = setTimeout(() => finish(null), timeoutMs);
+
+      void BleClient.requestLEScan({ allowDuplicates: false }, (result: ScanResult) => {
+        const id = result.device.deviceId;
+        const name = (result.localName || result.device.name || '').trim();
+        const uuids = (result.uuids ?? []).map(normalizeUuid);
+        const matchesId = id === saved.deviceId;
+        const matchesName =
+          Boolean(name) && Boolean(saved.name) && name.toLowerCase() === saved.name.toLowerCase();
+
+        if (matchesId || matchesName) {
+          finish({
+            deviceId: id,
+            name: name || saved.name,
+            rssi: result.rssi,
+            detectedProtocol:
+              detectProtocolFromServiceUuids(uuids) ??
+              detectProtocolFromName(name) ??
+              saved.protocol,
+            isKnownLed: true,
+            serviceUuids: uuids,
+          });
+        }
+      }).catch(() => finish(null));
+    });
+  }
+
+  private scheduleSilentReconnect(attemptIndex: number): void {
+    this.cancelReconnect();
+    if (this.manualDisconnect || !this.savedTarget || !Capacitor.isNativePlatform()) return;
+    if (attemptIndex >= MAX_SILENT_RECONNECT_ATTEMPTS) {
+      this.updateSnapshot({ status: 'disconnected', reconnectAttempt: 0 });
+      return;
+    }
+
+    const delayMs = getReconnectDelayMs(attemptIndex);
+    this.updateSnapshot({
+      status: 'reconnecting',
+      reconnectAttempt: attemptIndex + 1,
+      lastError: null,
+    });
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.runReconnectAttempt(attemptIndex);
+    }, delayMs);
+  }
+
+  private async runReconnectAttempt(attemptIndex: number): Promise<void> {
+    if (this.manualDisconnect || !this.savedTarget || this.connectInFlight) return;
+    if (this.snapshot.status === 'connected') return;
+
+    const ready = await this.ensureNativeReady(true);
+    if (!ready) {
+      this.scheduleSilentReconnect(attemptIndex + 1);
+      return;
+    }
+
+    const target = this.savedTarget;
+    let ok = await this.connectNativeDevice(
+      {
+        deviceId: target.deviceId,
+        name: target.name,
+        detectedProtocol: target.protocol,
+        isKnownLed: true,
+      },
+      true,
+    );
+
+    if (!ok && attemptIndex === 1) {
+      const scanned = await this.quickTargetedScan(target, 2800);
+      if (scanned) {
+        ok = await this.connectNativeDevice(scanned, true);
+      }
+    }
+
+    if (!ok && !this.manualDisconnect) {
+      this.scheduleSilentReconnect(attemptIndex + 1);
     }
   }
 
-  /** Запускает сканирование BLE-устройств (нативное на Android или симулированное в Demo) */
+  private cancelReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private startKeepAlive(): void {
+    this.stopKeepAlive();
+    this.keepAliveFailures = 0;
+    this.rssiUnsupported = false;
+
+    if (!Capacitor.isNativePlatform()) return;
+
+    this.keepAliveTimer = setInterval(() => {
+      void this.performKeepAlivePing();
+    }, KEEP_ALIVE_INTERVAL_MS);
+  }
+
+  private stopKeepAlive(): void {
+    if (this.keepAliveTimer !== null) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+  }
+
+  /**
+   * Невидимый keep-alive heartbeat раз в 18 с:
+   * — Если за последние 14 с уже уходили команды, лишний пинг не шлёт;
+   * — В простое вызывает BleClient.readRssi(deviceId), держа BLE-канал живым без мерцания ленты.
+   */
+  private async performKeepAlivePing(): Promise<boolean> {
+    if (this.snapshot.status !== 'connected' || !this.snapshot.device) return false;
+    if (!Capacitor.isNativePlatform()) return true;
+
+    const deviceId = this.snapshot.device.deviceId;
+    if (Date.now() - this.lastWriteAtMs < 14_000) {
+      return true;
+    }
+
+    if (!this.rssiUnsupported) {
+      try {
+        const rssi = await BleClient.readRssi(deviceId);
+        this.keepAliveFailures = 0;
+        this.updateSnapshot({
+          rssi,
+          keepAliveCount: this.snapshot.keepAliveCount + 1,
+        });
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/not supported|unimplemented/i.test(msg)) {
+          this.rssiUnsupported = true;
+        } else {
+          this.keepAliveFailures += 1;
+          if (this.keepAliveFailures >= 2 && !this.manualDisconnect) {
+            this.handleUnexpectedDisconnect();
+            return false;
+          }
+          return false;
+        }
+      }
+    }
+
+    // Если readRssi не поддержан на конкретном телефоне — проверяем список активных подключений
+    try {
+      const connected = await BleClient.getConnectedDevices(ALL_KNOWN_SERVICE_UUIDS);
+      const alive = connected.some((d) => d.deviceId === deviceId);
+      if (!alive && !this.manualDisconnect) {
+        this.handleUnexpectedDisconnect();
+        return false;
+      }
+      this.snapshot.keepAliveCount += 1;
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  private handleUnexpectedDisconnect(): void {
+    this.stopKeepAlive();
+    this.activeEndpoint = null;
+    this.highPriorityActive = false;
+    this.queue.clear();
+    this.transition.cancel();
+
+    if (this.manualDisconnect || !this.savedTarget) {
+      this.updateSnapshot({
+        status: 'disconnected',
+        device: null,
+        rssi: null,
+        reconnectAttempt: 0,
+      });
+      return;
+    }
+
+    this.scheduleSilentReconnect(0);
+  }
+
+  /** Запрашивает высокий приоритет BLE-канала во время активного драга/музыки на Android */
+  setHighPriorityLink(high: boolean): void {
+    if (!Capacitor.isNativePlatform()) return;
+    if (this.snapshot.status !== 'connected' || !this.snapshot.device) return;
+    if (this.highPriorityActive === high) return;
+    this.highPriorityActive = high;
+    const priority = high
+      ? ConnectionPriority.CONNECTION_PRIORITY_HIGH
+      : ConnectionPriority.CONNECTION_PRIORITY_BALANCED;
+    void BleClient.requestConnectionPriority(this.snapshot.device.deviceId, priority).catch(
+      () => {},
+    );
+  }
+
+  /** Запускает сканирование BLE-устройств */
   async startScan(durationMs = 8000): Promise<void> {
     await this.stopScan();
 
@@ -312,11 +665,11 @@ export class BleManager {
           scanCompleted: true,
           scanResults: [...DEMO_DEVICES],
         });
-      }, 360);
+      }, 340);
       return;
     }
 
-    const ready = await this.ensureNativeReady();
+    const ready = await this.ensureNativeReady(false);
     if (!ready) return;
 
     const foundMap = new Map<string, BleDeviceInfo>();
@@ -380,7 +733,7 @@ export class BleManager {
       try {
         await BleClient.stopLEScan();
       } catch {
-        // Безопасно игнорируем, если скан уже остановлен системой
+        // ignore
       }
     }
     if (this.snapshot.isScanning) {
@@ -399,6 +752,8 @@ export class BleManager {
 
   async connect(device: BleDeviceInfo): Promise<boolean> {
     await this.stopScan();
+    this.manualDisconnect = false;
+    this.cancelReconnect();
 
     if (!Capacitor.isNativePlatform() || device.deviceId.startsWith('DEMO-')) {
       this.enableDemoMode(device);
@@ -409,24 +764,22 @@ export class BleManager {
   }
 
   private async connectNativeDevice(device: BleDeviceInfo, silent: boolean): Promise<boolean> {
-    const ready = await this.ensureNativeReady();
+    if (this.connectInFlight) return false;
+    const ready = await this.ensureNativeReady(silent);
     if (!ready) return false;
 
-    this.updateSnapshot({ status: 'connecting', lastError: null });
+    this.connectInFlight = true;
+    if (!silent) {
+      this.updateSnapshot({ status: 'connecting', lastError: null });
+    }
 
     try {
       await BleClient.connect(
         device.deviceId,
         () => {
-          this.activeEndpoint = null;
-          this.queue.clear();
-          this.updateSnapshot({
-            status: 'disconnected',
-            device: null,
-            lastError: 'Соединение с лентой прервано.',
-          });
+          this.handleUnexpectedDisconnect();
         },
-        { timeout: silent ? 5500 : 10000 },
+        { timeout: silent ? 4500 : 9500 },
       );
 
       const services = await BleClient.getServices(device.deviceId);
@@ -449,11 +802,31 @@ export class BleManager {
       }
 
       this.activeEndpoint = endpoint;
+      this.savedTarget = {
+        deviceId: device.deviceId,
+        name: device.name,
+        protocol: endpoint.protocol,
+      };
+      this.manualDisconnect = false;
+      this.cancelReconnect();
+
       const connectedDevice: BleDeviceInfo = {
         ...device,
         detectedProtocol: endpoint.protocol,
         isKnownLed: true,
       };
+
+      let initialRssi = device.rssi ?? null;
+      try {
+        initialRssi = await BleClient.readRssi(device.deviceId);
+      } catch {
+        // не критично
+      }
+
+      void BleClient.requestConnectionPriority(
+        device.deviceId,
+        ConnectionPriority.CONNECTION_PRIORITY_BALANCED,
+      ).catch(() => {});
 
       this.updateSnapshot({
         status: 'connected',
@@ -462,19 +835,26 @@ export class BleManager {
         transportKind: 'capacitor',
         isDemo: false,
         lastError: null,
+        rssi: initialRssi,
+        reconnectAttempt: 0,
       });
+
+      this.startKeepAlive();
       return true;
     } catch (err) {
-      this.updateSnapshot({
-        status: 'disconnected',
-        device: null,
-        lastError: silent
-          ? null
-          : err instanceof Error
-            ? `Не удалось подключиться: ${err.message}`
-            : 'Не удалось подключиться к устройству.',
-      });
+      if (!silent) {
+        this.updateSnapshot({
+          status: 'disconnected',
+          device: null,
+          lastError:
+            err instanceof Error
+              ? `Не удалось подключиться: ${err.message}`
+              : 'Не удалось подключиться к устройству.',
+        });
+      }
       return false;
+    } finally {
+      this.connectInFlight = false;
     }
   }
 
@@ -489,6 +869,7 @@ export class BleManager {
     }
 
     try {
+      this.manualDisconnect = false;
       this.updateSnapshot({ status: 'connecting', lastError: null });
       const nav = navigator as Navigator & {
         bluetooth: {
@@ -551,9 +932,11 @@ export class BleManager {
         this.webCharRef = null;
         this.webDeviceRef = null;
         this.queue.clear();
+        this.transition.cancel();
         this.updateSnapshot({
           status: 'disconnected',
           device: null,
+          rssi: null,
           lastError: 'Лента отключена.',
         });
       });
@@ -572,6 +955,8 @@ export class BleManager {
         transportKind: 'web-bluetooth',
         isDemo: false,
         lastError: null,
+        rssi: null,
+        reconnectAttempt: 0,
       });
       return true;
     } catch (err) {
@@ -586,6 +971,10 @@ export class BleManager {
   }
 
   async disconnect(): Promise<void> {
+    this.manualDisconnect = true;
+    this.cancelReconnect();
+    this.stopKeepAlive();
+    this.transition.cancel();
     this.queue.clear();
     const deviceId = this.snapshot.device?.deviceId;
 
@@ -593,7 +982,7 @@ export class BleManager {
       try {
         await BleClient.disconnect(deviceId);
       } catch {
-        // Игнорируем ошибку, если устройство уже отключено
+        // ignore
       }
     }
 
@@ -604,26 +993,24 @@ export class BleManager {
     this.activeEndpoint = null;
     this.webCharRef = null;
     this.webDeviceRef = null;
+    this.highPriorityActive = false;
 
     this.updateSnapshot({
       status: 'disconnected',
       device: null,
       isDemo: false,
       lastError: null,
+      rssi: null,
+      reconnectAttempt: 0,
     });
   }
 
-  // ==================== КОМАНДЫ УПРАВЛЕНИЯ ЛЕНТОЙ ====================
+  // ==================== КОМАНДЫ УПРАВЛЕНИЯ С КАЛИБРОВКОЙ И ПЛАВНЫМИ ПЕРЕХОДАМИ ====================
 
-  sendPower(on: boolean): void {
+  private enqueueCalibratedColor(rgb: RgbColor, brightnessPct: number, final: boolean): void {
     const protocol = this.getEffectiveProtocol();
-    const bytes = buildPowerPacket(protocol, on);
-    this.queue.flush({ command: 'power', bytes, protocol, isFinal: true });
-  }
-
-  sendColor(rgb: RgbColor, brightnessPct: number, final: boolean): void {
-    const protocol = this.getEffectiveProtocol();
-    const bytes = buildColorPacket(protocol, rgb, brightnessPct, this.channelOrder);
+    const calibrated = calibrateRgbForLed(rgb, this.calibration);
+    const bytes = buildColorPacket(protocol, calibrated, brightnessPct, this.channelOrder);
     const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
     if (final) {
       this.queue.flush(payload);
@@ -632,9 +1019,10 @@ export class BleManager {
     }
   }
 
-  sendBrightness(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+  private enqueueCalibratedBrightness(rgb: RgbColor, brightnessPct: number, final: boolean): void {
     const protocol = this.getEffectiveProtocol();
-    const bytes = buildBrightnessPacket(protocol, rgb, brightnessPct, this.channelOrder);
+    const calibrated = calibrateRgbForLed(rgb, this.calibration);
+    const bytes = buildBrightnessPacket(protocol, calibrated, brightnessPct, this.channelOrder);
     const payload: QueuedCommand = { command: 'brightness', bytes, protocol, isFinal: final };
     if (final) {
       this.queue.flush(payload);
@@ -643,9 +1031,101 @@ export class BleManager {
     }
   }
 
-  sendMode(mode: StripMode, speedPct: number, rgb: RgbColor, brightnessPct: number): void {
+  /** Мгновенное питание (для экстренных случаев / таймера / тестов) */
+  sendPower(on: boolean): void {
+    this.transition.cancel();
     const protocol = this.getEffectiveProtocol();
-    const bytes = buildModePacket(protocol, mode, speedPct, rgb, brightnessPct, this.channelOrder);
+    const bytes = buildPowerPacket(protocol, on);
+    this.queue.flush({ command: 'power', bytes, protocol, isFinal: true });
+  }
+
+  /**
+   * Мягкое включение и выключение:
+   * — Выкл: за 280 мс плавно гасит до 1% и только затем отправляет power: false;
+   * — Вкл: отправляет power: true и за 280 мс плавно разгорается до рабочей яркости.
+   */
+  sendPowerSmooth(on: boolean, color: RgbColor, targetBrightness: number): void {
+    const protocol = this.getEffectiveProtocol();
+    const duration = this.transitionSpeed === 'instant' ? 0 : 280;
+
+    if (duration <= 0) {
+      this.sendPower(on);
+      return;
+    }
+
+    if (!on) {
+      this.transition.transitionTo(color, 1, duration, {
+        onFrame: ({ color: c, brightness: br }) => {
+          this.enqueueCalibratedBrightness(c, br, false);
+        },
+        onComplete: () => {
+          const bytes = buildPowerPacket(protocol, false);
+          this.queue.flush({ command: 'power', bytes, protocol, isFinal: true });
+        },
+      });
+      return;
+    }
+
+    const powerBytes = buildPowerPacket(protocol, true);
+    this.queue.flush({ command: 'power', bytes: powerBytes, protocol, isFinal: false });
+    this.transition.snap(color, 2);
+    this.transition.transitionTo(color, targetBrightness, duration, {
+      onFrame: ({ color: c, brightness: br, isFinal }) => {
+        this.enqueueCalibratedBrightness(c, br, isFinal);
+      },
+    });
+  }
+
+  /**
+   * Плавная смена цвета/яркости (тап по кругу, свотч, сцена):
+   * интерполяция в OKLab за 200–400 мс (или мгновенно при speed = 'instant').
+   */
+  sendColorSmooth(rgb: RgbColor, brightnessPct: number, alsoUpdateBrightness = false): void {
+    this.lastSentUiColor = { ...rgb };
+    this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
+    const duration = getTransitionDurationMs(this.transitionSpeed);
+    const protocol = this.getEffectiveProtocol();
+
+    this.transition.transitionTo(rgb, brightnessPct, duration, {
+      onFrame: ({ color: c, brightness: br, isFinal }) => {
+        this.enqueueCalibratedColor(c, br, isFinal);
+        if (alsoUpdateBrightness && protocol === 'elk-bledom') {
+          this.enqueueCalibratedBrightness(c, br, isFinal);
+        }
+      },
+    });
+  }
+
+  /**
+   * Отправка цвета при непрерывном драге пальцем или прямом коммите:
+   * мгновенно перехватывает любой активный переход и шлёт калиброванный цвет.
+   */
+  sendColor(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+    this.lastSentUiColor = { ...rgb };
+    this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
+    this.transition.snap(rgb, brightnessPct);
+    this.enqueueCalibratedColor(rgb, brightnessPct, final);
+  }
+
+  sendBrightness(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+    this.lastSentUiColor = { ...rgb };
+    this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
+    this.transition.snap(rgb, brightnessPct);
+    this.enqueueCalibratedBrightness(rgb, brightnessPct, final);
+  }
+
+  sendMode(mode: StripMode, speedPct: number, rgb: RgbColor, brightnessPct: number): void {
+    this.transition.cancel();
+    const protocol = this.getEffectiveProtocol();
+    const calibrated = calibrateRgbForLed(rgb, this.calibration);
+    const bytes = buildModePacket(
+      protocol,
+      mode,
+      speedPct,
+      calibrated,
+      brightnessPct,
+      this.channelOrder,
+    );
     this.queue.flush({ command: 'mode', bytes, protocol, isFinal: true });
   }
 
@@ -661,43 +1141,59 @@ export class BleManager {
     }
   }
 
+  /** Потоковый канал для кастомной Динамики и Циркадных сцен (deadband + 52 мс очередь + калибровка) */
+  resetStreamDeadband(): void {
+    this.streamDeadband.reset();
+  }
+
+  sendStreamFrame(rgb: RgbColor, brightnessPct: number, force = false): 'sent' | 'deadband' {
+    this.transition.cancel();
+    const protocol = this.getEffectiveProtocol();
+    const colorChanged = force || this.streamDeadband.shouldSendColor(rgb);
+    const brChanged = force || this.streamDeadband.shouldSendBrightness(brightnessPct);
+
+    if (!colorChanged && !brChanged) return 'deadband';
+
+    this.lastSentUiColor = { ...rgb };
+    this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
+
+    if (colorChanged) {
+      this.enqueueCalibratedColor(rgb, brightnessPct, force);
+    }
+    if (brChanged && protocol === 'elk-bledom') {
+      this.enqueueCalibratedBrightness(rgb, brightnessPct, force);
+    } else if (brChanged && !colorChanged) {
+      this.enqueueCalibratedBrightness(rgb, brightnessPct, force);
+    }
+    return 'sent';
+  }
+
   /** Сбрасывает состояние deadband-фильтра (при входе/выходе из музыкального режима) */
   resetMusicDeadband(): void {
     this.musicDeadband.reset();
   }
 
-  /**
-   * Музыкальный канал яркости: 55 мс троттлинг + deadband >= 3.5%,
-   * отбрасывает микроколебания, чтобы не забивать GATT-очередь контроллера.
-   */
   sendMusicBrightness(rgb: RgbColor, brightnessPct: number): 'sent' | 'deadband' {
+    this.transition.cancel();
     if (!this.musicDeadband.shouldSendBrightness(brightnessPct)) {
       return 'deadband';
     }
-    const protocol = this.getEffectiveProtocol();
-    const bytes = buildBrightnessPacket(protocol, rgb, brightnessPct, this.channelOrder);
-    this.queue.enqueue({ command: 'brightness', bytes, protocol, isFinal: false });
+    this.enqueueCalibratedBrightness(rgb, brightnessPct, false);
     return 'sent';
   }
 
-  /**
-   * Музыкальный канал цвета + яркости (для подрежима «Ритм»):
-   * на ударе меняет цвет через deadband >= 5, между ударами мягко ведёт яркость.
-   */
   sendMusicColorAndBrightness(
     rgb: RgbColor,
     brightnessPct: number,
     preferColor: boolean,
   ): 'sent' | 'deadband' {
-    const protocol = this.getEffectiveProtocol();
+    this.transition.cancel();
     if (preferColor && this.musicDeadband.shouldSendColor(rgb)) {
-      const bytes = buildColorPacket(protocol, rgb, brightnessPct, this.channelOrder);
-      this.queue.enqueue({ command: 'color', bytes, protocol, isFinal: false });
+      this.enqueueCalibratedColor(rgb, brightnessPct, false);
       return 'sent';
     }
     if (this.musicDeadband.shouldSendBrightness(brightnessPct)) {
-      const bytes = buildBrightnessPacket(protocol, rgb, brightnessPct, this.channelOrder);
-      this.queue.enqueue({ command: 'brightness', bytes, protocol, isFinal: false });
+      this.enqueueCalibratedBrightness(rgb, brightnessPct, false);
       return 'sent';
     }
     return 'deadband';
@@ -706,6 +1202,8 @@ export class BleManager {
   private async executePacket(cmd: QueuedCommand): Promise<void> {
     const { status, transportKind, device } = this.snapshot;
     if (status !== 'connected' && status !== 'demo') return;
+
+    this.lastWriteAtMs = Date.now();
 
     if (transportKind === 'capacitor' && device && this.activeEndpoint) {
       try {
@@ -767,7 +1265,7 @@ export class BleManager {
       nextHistory.splice(0, nextHistory.length - PACKET_HISTORY_LIMIT);
     }
 
-    // Обновляем телеметрию пакетов без уведомления React-подписчиков (0 ре-рендеров на 55 мс кадрах)
+    // Обновляем телеметрию пакетов без уведомления React-подписчиков (0 ре-рендеров на 52 мс кадрах)
     this.snapshot.packetHistory = nextHistory;
     this.snapshot.lastPacket = log;
   }
@@ -777,6 +1275,10 @@ export class BleManager {
     for (const listener of this.listeners) {
       listener();
     }
+  }
+
+  getLastLogicalState(): { color: RgbColor; brightness: number } {
+    return { color: this.lastSentUiColor, brightness: this.lastSentBrightness };
   }
 }
 

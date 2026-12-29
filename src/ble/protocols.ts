@@ -187,7 +187,7 @@ function appendChecksum(bytes: number[]): number[] {
   return [...bytes.map((b) => b & 0xff), sum];
 }
 
-type DynamicChipMode = Exclude<StripMode, 'static' | 'music'>;
+type DynamicChipMode = Exclude<StripMode, 'static' | 'music' | 'custom-dynamic' | 'circadian'>;
 
 const ELK_MODE_BYTE: Record<DynamicChipMode, number> = {
   smooth: 0x8c, // Плавная смена 7 цветов
@@ -274,7 +274,7 @@ export function buildModePacket(
   brightnessPct: number,
   channelOrder: ChannelOrder,
 ): number[] {
-  if (mode === 'static' || mode === 'music') {
+  if (mode === 'static' || mode === 'music' || mode === 'custom-dynamic' || mode === 'circadian') {
     return buildColorPacket(protocol, rgb, brightnessPct, channelOrder);
   }
   switch (protocol) {
@@ -292,7 +292,9 @@ export function buildSpeedPacket(
   mode: StripMode,
   speedPct: number,
 ): number[] | null {
-  if (mode === 'static' || mode === 'music') return null;
+  if (mode === 'static' || mode === 'music' || mode === 'custom-dynamic' || mode === 'circadian') {
+    return null;
+  }
   const spd = clampPercent(speedPct, 1, 100);
   switch (protocol) {
     case 'elk-bledom':

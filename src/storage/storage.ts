@@ -1,12 +1,19 @@
 import type { AudioSourceKind, MusicPaletteId, MusicSubMode } from '../audio/types';
 import { CHANNEL_ORDERS, clampByte, clampPercent } from '../ble/channelOrder';
+import { BUILTIN_DYNAMIC_PRESETS } from '../ble/dynamicEngine';
+import { DEFAULT_CALIBRATION_CONFIG } from '../ble/ledCalibration';
 import type {
   ChannelOrder,
+  CustomDynamicPreset,
+  DynamicTransitionStyle,
+  LedCalibrationConfig,
+  LedCalibrationProfile,
   ProtocolId,
   ProtocolSelection,
   RgbColor,
   SavedDeviceRef,
   StripMode,
+  TransitionSpeedMode,
 } from '../ble/types';
 import type { PersistedTimerState, TimerMode } from '../utils/timerMath';
 
@@ -19,17 +26,30 @@ export interface CustomSwatch {
 }
 
 export interface PersistedAppState {
-  schemaVersion: 2;
+  schemaVersion: 3;
   theme: AppTheme;
+  oledNightMode: boolean;
   power: boolean;
   color: RgbColor;
   brightness: number;
   mode: StripMode;
   speed: number;
+  /** Калибровка диодов под Grisard Electric 20 м RGB */
+  calibration: LedCalibrationConfig;
+  /** Скорость плавной смены цвета */
+  transitionSpeed: TransitionSpeedMode;
+  /** Конструктор кастомной Динамики */
+  dynamicSource: 'custom' | 'hardware';
+  dynamicColors: string[];
+  dynamicStyle: DynamicTransitionStyle;
+  dynamicStepSeconds: number;
+  savedDynamicPresets: CustomDynamicPreset[];
+  /** Музыкальный режим */
   musicSource: AudioSourceKind;
   musicSubMode: MusicSubMode;
   musicPalette: MusicPaletteId;
   musicSensitivity: number;
+  /** BLE и устройство */
   channelOrder: ChannelOrder;
   protocolOverride: ProtocolSelection;
   lastDevice: SavedDeviceRef | null;
@@ -42,13 +62,24 @@ export interface PersistedAppState {
 export const STORAGE_KEY = 'grisard_led_state_v1';
 
 export const DEFAULT_APP_STATE: PersistedAppState = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   theme: 'dark',
+  oledNightMode: false,
   power: true,
-  color: { r: 235, g: 132, b: 52 },
+  color: { r: 245, g: 146, b: 64 },
   brightness: 82,
   mode: 'static',
   speed: 48,
+  calibration: {
+    profile: DEFAULT_CALIBRATION_CONFIG.profile,
+    balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
+  },
+  transitionSpeed: 'smooth',
+  dynamicSource: 'custom',
+  dynamicColors: [...BUILTIN_DYNAMIC_PRESETS[0].colors],
+  dynamicStyle: 'crossfade',
+  dynamicStepSeconds: 4.5,
+  savedDynamicPresets: [],
   musicSource: 'device',
   musicSubMode: 'pulse',
   musicPalette: 'vinyl',
@@ -62,13 +93,29 @@ export const DEFAULT_APP_STATE: PersistedAppState = {
   hapticsEnabled: true,
 };
 
-const VALID_MODES: readonly StripMode[] = ['static', 'smooth', 'pulse', 'strobe', 'cozy', 'music'];
+const VALID_MODES: readonly StripMode[] = [
+  'static',
+  'custom-dynamic',
+  'circadian',
+  'smooth',
+  'pulse',
+  'strobe',
+  'cozy',
+  'music',
+];
 const VALID_MUSIC_SOURCES: readonly AudioSourceKind[] = ['device', 'microphone'];
 const VALID_MUSIC_SUBMODES: readonly MusicSubMode[] = ['pulse', 'rhythm', 'flow'];
 const VALID_MUSIC_PALETTES: readonly MusicPaletteId[] = ['swatches', 'vinyl', 'club', 'contrast'];
 const VALID_PROTOCOLS: readonly ProtocolSelection[] = ['auto', 'elk-bledom', 'triones', 'zengge'];
 const VALID_REAL_PROTOCOLS: readonly ProtocolId[] = ['elk-bledom', 'triones', 'zengge'];
 const VALID_TIMER_MODES: readonly TimerMode[] = ['duration', 'clock'];
+const VALID_CAL_PROFILES: readonly LedCalibrationProfile[] = [
+  'grisard-rgb',
+  'discrete-2835',
+  'raw',
+];
+const VALID_TRANSITION_SPEEDS: readonly TransitionSpeedMode[] = ['smooth', 'fast', 'instant'];
+const VALID_DYNAMIC_STYLES: readonly DynamicTransitionStyle[] = ['crossfade', 'breathe', 'step'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -92,6 +139,7 @@ export function loadPersistedState(): PersistedAppState {
     if (!isRecord(parsed)) return { ...DEFAULT_APP_STATE };
 
     const theme: AppTheme = parsed.theme === 'light' ? 'light' : 'dark';
+    const oledNightMode = typeof parsed.oledNightMode === 'boolean' ? parsed.oledNightMode : false;
     const power = typeof parsed.power === 'boolean' ? parsed.power : DEFAULT_APP_STATE.power;
 
     let color = DEFAULT_APP_STATE.color;
@@ -117,7 +165,92 @@ export function loadPersistedState(): PersistedAppState {
     const parsedMode = VALID_MODES.includes(parsed.mode as StripMode)
       ? (parsed.mode as StripMode)
       : 'static';
-    const mode: StripMode = parsedMode === 'music' ? 'static' : parsedMode;
+    // Не автозапускаем микрофон / программную динамику / циркадный таймер при холодном старте
+    const mode: StripMode =
+      parsedMode === 'music' || parsedMode === 'custom-dynamic' || parsedMode === 'circadian'
+        ? 'static'
+        : parsedMode;
+
+    // Калибровка диодов (безопасная миграция с v1.1.1 -> v1.2.0)
+    let calibration: LedCalibrationConfig = {
+      profile: DEFAULT_CALIBRATION_CONFIG.profile,
+      balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
+    };
+    if (isRecord(parsed.calibration)) {
+      const profile: LedCalibrationProfile = VALID_CAL_PROFILES.includes(
+        parsed.calibration.profile as LedCalibrationProfile,
+      )
+        ? (parsed.calibration.profile as LedCalibrationProfile)
+        : 'grisard-rgb';
+      const bal = isRecord(parsed.calibration.balance) ? parsed.calibration.balance : {};
+      calibration = {
+        profile,
+        balance: {
+          r: clampPercent(typeof bal.r === 'number' ? bal.r : 100, 50, 100),
+          g: clampPercent(typeof bal.g === 'number' ? bal.g : 100, 50, 100),
+          b: clampPercent(typeof bal.b === 'number' ? bal.b : 100, 50, 100),
+        },
+      };
+    }
+
+    const transitionSpeed: TransitionSpeedMode = VALID_TRANSITION_SPEEDS.includes(
+      parsed.transitionSpeed as TransitionSpeedMode,
+    )
+      ? (parsed.transitionSpeed as TransitionSpeedMode)
+      : 'smooth';
+
+    const dynamicSource: 'custom' | 'hardware' =
+      parsed.dynamicSource === 'hardware' ? 'hardware' : 'custom';
+
+    const dynamicColors: string[] = [];
+    if (Array.isArray(parsed.dynamicColors)) {
+      for (const c of parsed.dynamicColors) {
+        const hex = sanitizeHex(c);
+        if (hex) dynamicColors.push(hex);
+        if (dynamicColors.length >= 8) break;
+      }
+    }
+    const safeDynamicColors =
+      dynamicColors.length >= 2 ? dynamicColors : [...BUILTIN_DYNAMIC_PRESETS[0].colors];
+
+    const dynamicStyle: DynamicTransitionStyle = VALID_DYNAMIC_STYLES.includes(
+      parsed.dynamicStyle as DynamicTransitionStyle,
+    )
+      ? (parsed.dynamicStyle as DynamicTransitionStyle)
+      : 'crossfade';
+
+    const dynamicStepSeconds =
+      typeof parsed.dynamicStepSeconds === 'number' && Number.isFinite(parsed.dynamicStepSeconds)
+        ? Math.max(0.8, Math.min(15, Math.round(parsed.dynamicStepSeconds * 10) / 10))
+        : 4.5;
+
+    const savedDynamicPresets: CustomDynamicPreset[] = [];
+    if (Array.isArray(parsed.savedDynamicPresets)) {
+      for (const item of parsed.savedDynamicPresets) {
+        if (!isRecord(item) || !Array.isArray(item.colors)) continue;
+        const cols = item.colors.map(sanitizeHex).filter((h): h is string => h !== null);
+        if (cols.length < 2) continue;
+        const st: DynamicTransitionStyle = VALID_DYNAMIC_STYLES.includes(
+          item.style as DynamicTransitionStyle,
+        )
+          ? (item.style as DynamicTransitionStyle)
+          : 'crossfade';
+        savedDynamicPresets.push({
+          id: typeof item.id === 'string' ? item.id : `dyn-${savedDynamicPresets.length + 1}`,
+          name:
+            typeof item.name === 'string' && item.name.trim()
+              ? item.name.trim().slice(0, 24)
+              : `Набор ${savedDynamicPresets.length + 1}`,
+          colors: cols.slice(0, 8),
+          style: st,
+          stepSeconds:
+            typeof item.stepSeconds === 'number' && Number.isFinite(item.stepSeconds)
+              ? Math.max(0.8, Math.min(15, item.stepSeconds))
+              : 4.5,
+        });
+        if (savedDynamicPresets.length >= 8) break;
+      }
+    }
 
     const musicSource: AudioSourceKind = VALID_MUSIC_SOURCES.includes(
       parsed.musicSource as AudioSourceKind,
@@ -218,13 +351,21 @@ export function loadPersistedState(): PersistedAppState {
       typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true;
 
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
       theme,
+      oledNightMode,
       power,
       color,
       brightness,
       mode,
       speed,
+      calibration,
+      transitionSpeed,
+      dynamicSource,
+      dynamicColors: safeDynamicColors,
+      dynamicStyle,
+      dynamicStepSeconds,
+      savedDynamicPresets,
       musicSource,
       musicSubMode,
       musicPalette,

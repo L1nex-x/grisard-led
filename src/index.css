@@ -1,23 +1,23 @@
 @import "tailwindcss";
-@import "@fontsource-variable/golos-text";
-@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/wix-madefor-display";
+@import "@fontsource-variable/onest";
 
-/* ==================== Grisard LED v1.1.1 — Product Minimalism (Apple Home / B&O, 120 Гц) ==================== */
+/* ==================== Grisard LED v1.2.0 — Living Ambient Instrument (120 Гц, 0 blur) ==================== */
 :root {
   color-scheme: dark light;
 
-  /* Тёмная тема: глубокий тёплый уголь, разделение только тоном без клеток и рамок */
-  --bg-canvas: #0b0b0d;
-  --bg-surface: #151518;
-  --bg-surface-2: #1f1f24;
-  --bg-surface-pressed: #28282f;
+  /* Тёмная среда: благородный обсидиан с тонким живым откликом оттенка ленты */
+  --bg-canvas: #09090b;
+  --bg-surface: #141418;
+  --bg-surface-2: #1e1e24;
+  --bg-surface-pressed: #272730;
 
-  --text-ink: #f4f3ef;
-  --text-muted: #8f9098;
-  --text-subtle: #64656e;
+  --text-ink: #f5f4f0;
+  --text-muted: #93949e;
+  --text-subtle: #666773;
 
-  --border-hairline: rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.18);
 
   /* Гармонизированный OKLCH-акцент текущего света */
   --accent: #e59348;
@@ -25,41 +25,39 @@
   --accent-soft: #261d16;
   --accent-on: #121110;
 
-  --sage: #48ad78;
+  --sage: #45ad76;
   --sage-bright: #71c99a;
-  --sage-soft: #13221a;
+  --sage-soft: #13231b;
 
   --terracotta: #d66554;
   --terracotta-bright: #ed8979;
-  --terracotta-soft: #291816;
+  --terracotta-soft: #2a1816;
 
-  --backdrop-scrim: rgba(6, 6, 8, 0.72);
+  --backdrop-scrim: rgba(4, 4, 6, 0.74);
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-:root:has(> head > meta[name="color-scheme"][content="dark"]),
 html[data-theme="dark"] {
   color-scheme: dark;
 }
 
-:root:has(> head > meta[name="color-scheme"][content="light"]),
 html[data-theme="light"] {
   color-scheme: light;
 
-  /* Светлая тема: чистый матовый фарфор без визуального шума */
-  --bg-canvas: #f5f4f0;
-  --bg-surface: #eae8e2;
+  /* Светлая среда: матовый тёплый фарфор (Braun / B&O) */
+  --bg-canvas: #f3f1ec;
+  --bg-surface: #e8e5de;
   --bg-surface-2: #ffffff;
-  --bg-surface-pressed: #dedbd3;
+  --bg-surface-pressed: #dcd8cf;
 
-  --text-ink: #141416;
-  --text-muted: #61626a;
-  --text-subtle: #787982;
+  --text-ink: #131316;
+  --text-muted: #5d5e66;
+  --text-subtle: #74757f;
 
-  --border-hairline: rgba(20, 20, 22, 0.08);
-  --border-strong: rgba(20, 20, 22, 0.18);
+  --border-hairline: rgba(19, 19, 22, 0.09);
+  --border-strong: rgba(19, 19, 22, 0.2);
 
   --sage: #1e8853;
   --sage-bright: #166c41;
@@ -69,12 +67,30 @@ html[data-theme="light"] {
   --terracotta-bright: #a1321c;
   --terracotta-soft: #fae4de;
 
-  --backdrop-scrim: rgba(16, 16, 20, 0.44);
+  --backdrop-scrim: rgba(14, 14, 18, 0.44);
+}
+
+/* Ночной OLED-пульт: истинный #000000, мягкий приглушённый контраст в тёмной комнате */
+html[data-oled="true"] {
+  color-scheme: dark;
+  --bg-canvas: #000000;
+  --bg-surface: #0c0c0f;
+  --bg-surface-2: #141418;
+  --bg-surface-pressed: #1d1d22;
+
+  --text-ink: #a6a7b0;
+  --text-muted: #6e6f78;
+  --text-subtle: #50515a;
+
+  --border-hairline: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --backdrop-scrim: rgba(0, 0, 0, 0.86);
 }
 
 @theme inline {
-  --font-sans: "Golos Text Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display:
+    "Wix Madefor Display Variable", "Onest Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Onest Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 
   --color-canvas: var(--bg-canvas);
   --color-surface: var(--bg-surface);
@@ -132,12 +148,9 @@ summary {
   touch-action: manipulation;
 }
 
-.font-mono-timer {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-feature-settings:
-    "tnum" 1,
-    "zero" 1;
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
 }
 
 .tabular-nums {
@@ -166,18 +179,23 @@ summary {
 }
 
 .safe-top-header {
-  padding-top: max(0.65rem, env(safe-area-inset-top));
+  padding-top: max(0.55rem, env(safe-area-inset-top));
 }
 
 .safe-bottom-area {
-  padding-bottom: max(0.85rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 .safe-bottom-sheet {
   padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
 }
 
-/* ==================== Мягкие тактильные контролы (0 blur, 0 glow, строго GPU) ==================== */
+/* В ночном OLED-пульте приглушаем насыщенность цветового полотна, чтобы не резало глаза */
+html[data-oled="true"] .oled-dim-media {
+  opacity: 0.72;
+}
+
+/* ==================== Тактильные контролы (0 blur, 0 glow, строго GPU) ==================== */
 @layer components {
   .pressable {
     transform: scale(1);
@@ -296,7 +314,7 @@ summary {
 }
 
 .status-pulse {
-  animation: pulse-dot 1.5s ease-in-out infinite;
+  animation: pulse-dot 1.4s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { BeatDetector } from '../src/audio/beatDetector';
 import { DEMO_BPM, sampleDemoBeatEnergies } from '../src/audio/demoBeatSynth';
 import { parseSystemAudioFrame } from '../src/audio/systemAudio';
+import { getReconnectDelayMs } from '../src/ble/BleManager';
+import { sampleCircadianFrame } from '../src/ble/circadianEngine';
 import { BleDeadbandFilter } from '../src/ble/deadband';
+import { sampleCustomDynamicFrame } from '../src/ble/dynamicEngine';
 import {
   APP_VERSION,
   canInstallOtaUpdate,
@@ -13,6 +16,7 @@ import {
   parsePagesManifest,
 } from '../src/storage/updater';
 import { describeKelvin, kelvinToRgb, rgbToKelvinApprox } from '../src/utils/colorMath';
+import { extractDominantLightColors } from '../src/utils/photoPalette';
 import {
   computeClockTargetEndAt,
   computeDurationEndAt,
@@ -118,8 +122,8 @@ import {
   );
   assert.ok(rgbToKelvinApprox(candle) < 3000);
   assert.ok(rgbToKelvinApprox(daylight) > 5500);
-  assert.equal(describeKelvin(2700), 'Тёплый · 2700K');
-  assert.equal(describeKelvin(6500), 'Дневной · 6500K');
+  assert.equal(describeKelvin(2700), 'Тёплый 2700K');
+  assert.equal(describeKelvin(6500), 'Дневной 6500K');
 }
 
 // 6. BLE Deadband-фильтр отсекает микроколебания и пропускает значимые изменения
@@ -167,43 +171,43 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.1.0 -> v1.1.1: обязан выбираться БЕСШОВНЫЙ in-app OTA (без скачивания APK!)
+// 8. OTA-логика v1.1.1 -> v1.2.0: обязан выбираться БЕСШОВНЫЙ in-app OTA (без скачивания APK!)
 {
-  assert.equal(APP_VERSION, '1.1.1');
+  assert.equal(APP_VERSION, '1.2.0');
   assert.equal(NATIVE_SCHEMA_VERSION, '1.1.0');
-  assert.equal(cleanVersion('v1.1.1-rc1'), '1.1.1');
-  assert.equal(isNewerVersion('1.1.1', '1.1.0'), true);
-  assert.equal(isNewerVersion('1.1.1', '1.1.1'), false);
+  assert.equal(cleanVersion('v1.2.0-rc1'), '1.2.0');
+  assert.equal(isNewerVersion('1.2.0', '1.1.1'), true);
+  assert.equal(isNewerVersion('1.2.0', '1.2.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
   // Сценарий пользователя: на телефоне стоит APK v1.1.0 (nativeSchema = '1.1.0'),
-  // на GitHub Pages выходит manifest v1.1.1 с minNativeVersion = '1.1.0'
-  const ota111 = parsePagesManifest(
+  // на GitHub Pages выходит manifest v1.2.0 с minNativeVersion = '1.1.0'
+  const ota120 = parsePagesManifest(
     {
-      version: '1.1.1',
+      version: '1.2.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
       minNativeVersion: '1.1.0',
     },
     '1.1.0',
   );
-  assert.ok(ota111 !== null);
-  assert.equal(ota111.version, '1.1.1');
-  assert.equal(ota111.requiresApkUpdate, false, 'v1.1.1 MUST NOT require APK reinstall on v1.1.0');
+  assert.ok(ota120 !== null);
+  assert.equal(ota120.version, '1.2.0');
+  assert.equal(ota120.requiresApkUpdate, false, 'v1.2.0 MUST NOT require APK reinstall on v1.1.0');
   assert.equal(
-    canInstallOtaUpdate(ota111, true),
+    canInstallOtaUpdate(ota120, true),
     true,
-    'v1.1.0 -> v1.1.1 MUST use in-app OTA on Android',
+    'v1.1.1 -> v1.2.0 MUST use in-app OTA on Android',
   );
-  assert.equal(canInstallOtaUpdate(ota111, false), false, 'Browser preview cannot run native OTA');
+  assert.equal(canInstallOtaUpdate(ota120, false), false, 'Browser preview cannot run native OTA');
 
   // Поддержка bundleUrl как синонима url
   const otaAlias = parsePagesManifest(
     {
-      version: '1.1.2',
+      version: '1.2.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
       minNativeVersion: '1.1.0',
@@ -226,6 +230,69 @@ import {
   assert.equal(canInstallOtaUpdate(nativeBump, true), false);
 }
 
+// 9. Кастомная Динамика, Циркадные сцены, экспоненциальный backoff автопереподключения и Фото-палитра
+{
+  const chain = [
+    { r: 255, g: 80, b: 20 },
+    { r: 30, g: 120, b: 255 },
+  ];
+  const f0 = sampleCustomDynamicFrame(chain, 'crossfade', 4, 0, 80);
+  const fMid = sampleCustomDynamicFrame(chain, 'crossfade', 4, 2000, 80);
+  const fNext = sampleCustomDynamicFrame(chain, 'crossfade', 4, 4100, 80);
+  assert.equal(f0.activeIndex, 0);
+  assert.ok(fMid.color.r > 80 && fMid.color.b > 80, 'Crossfade midpoint blends colors');
+  assert.equal(fNext.activeIndex, 1);
+
+  const breatheLow = sampleCustomDynamicFrame(chain, 'breathe', 4, 50, 100);
+  const breathePeak = sampleCustomDynamicFrame(chain, 'breathe', 4, 2000, 100);
+  assert.ok(breathePeak.brightness > breatheLow.brightness + 50, 'Breathe peaks at mid-step');
+
+  const sleepStart = sampleCircadianFrame('sleep', 0, 80);
+  const sleepEnd = sampleCircadianFrame('sleep', 1, 80);
+  assert.equal(sleepStart.brightness, 80);
+  assert.equal(sleepStart.done, false);
+  assert.equal(sleepEnd.brightness, 1);
+  assert.equal(sleepEnd.done, true);
+
+  const sunriseStart = sampleCircadianFrame('sunrise', 0, 85);
+  const sunriseEnd = sampleCircadianFrame('sunrise', 1, 85);
+  assert.equal(sunriseStart.brightness, 1);
+  assert.ok(sunriseEnd.brightness >= 80 && sunriseEnd.done);
+
+  assert.equal(getReconnectDelayMs(0), 1000);
+  assert.equal(getReconnectDelayMs(1), 2000);
+  assert.equal(getReconnectDelayMs(2), 4000);
+  assert.equal(getReconnectDelayMs(3), 8000);
+  assert.equal(getReconnectDelayMs(5), 8000);
+
+  // Экстрактор палитры из RGBA-буфера находит доминирующие световые оттенки и отсекает чёрный
+  const rgba = new Uint8ClampedArray(4 * 120);
+  for (let i = 0; i < 40; i += 1) {
+    rgba[i * 4] = 255;
+    rgba[i * 4 + 1] = 100;
+    rgba[i * 4 + 2] = 30;
+    rgba[i * 4 + 3] = 255;
+  }
+  for (let i = 40; i < 80; i += 1) {
+    rgba[i * 4] = 20;
+    rgba[i * 4 + 1] = 220;
+    rgba[i * 4 + 2] = 180;
+    rgba[i * 4 + 3] = 255;
+  }
+  for (let i = 80; i < 120; i += 1) {
+    rgba[i * 4] = 5;
+    rgba[i * 4 + 1] = 5;
+    rgba[i * 4 + 2] = 5;
+    rgba[i * 4 + 3] = 255;
+  }
+  const palette = extractDominantLightColors(rgba, 5);
+  assert.ok(palette.length >= 2, 'Photo palette should extract >= 2 distinct colors');
+  assert.ok(
+    palette.every((p) => Math.max(p.rgb.r, p.rgb.g, p.rgb.b) >= 240),
+    'All extracted LED colors must be lifted to bright light (V=100%)',
+  );
+}
+
 console.log(
-  '✓ Beat DSP, LightPad Kelvin, SystemAudio parser, Custom Timer, BLE deadband & in-app OTA v1.1.1 tests passed',
+  '✓ Beat DSP, Kelvin, SystemAudio, Custom Timer, BLE deadband, Custom Dynamic, Circadian, Photo Palette & in-app OTA v1.2.0 tests passed',
 );

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru" data-theme="dark">
+<html lang="ru" data-theme="dark" data-oled="false">
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -7,17 +7,21 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#0b0b0d" />
+    <meta name="theme-color" content="#09090b" />
     <script>
       try {
         var raw = localStorage.getItem('grisard_led_state_v1');
         var parsed = raw ? JSON.parse(raw) : null;
-        var theme = parsed && parsed.theme === 'light' ? 'light' : 'dark';
+        var oled = Boolean(parsed && parsed.oledNightMode);
+        var theme = oled ? 'dark' : parsed && parsed.theme === 'light' ? 'light' : 'dark';
         document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.oled = oled ? 'true' : 'false';
         var cs = document.querySelector('meta[name="color-scheme"]');
         if (cs) cs.setAttribute('content', theme);
         var tc = document.querySelector('meta[name="theme-color"]');
-        if (tc) tc.setAttribute('content', theme === 'light' ? '#f5f4f0' : '#0b0b0d');
+        if (tc) {
+          tc.setAttribute('content', oled ? '#000000' : theme === 'light' ? '#f3f1ec' : '#09090b');
+        }
       } catch (e) {}
     </script>
     <meta

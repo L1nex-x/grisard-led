@@ -20,6 +20,7 @@ interface MusicPanelProps {
   color: RgbColor;
   power: boolean;
   dimmed: boolean;
+  active?: boolean;
   onChangeSource: (source: AudioSourceKind) => void;
   onChangeSubMode: (subMode: MusicSubMode) => void;
   onChangePalette: (palette: MusicPaletteId) => void;
@@ -56,6 +57,7 @@ export const MusicPanel = memo(function MusicPanel({
   color,
   power,
   dimmed,
+  active = true,
   onChangeSource,
   onChangeSubMode,
   onChangePalette,
@@ -73,82 +75,75 @@ export const MusicPanel = memo(function MusicPanel({
     <section
       data-testid="music-panel"
       aria-label="Синхронизация с музыкой"
-      className="animate-reveal space-y-2.5 rounded-[22px] bg-surface p-3"
+      className="space-y-2.5 rounded-[22px] bg-surface p-3"
+      style={{ contain: 'layout style' }}
     >
       {/* Верхняя строка: подрежимы (Пульс / Ритм / Поток) + компактный переключатель источника */}
       <div className="flex items-center justify-between gap-2">
-        <fieldset className="m-0 inline-grid flex-1 grid-cols-3 rounded-[12px] border-0 bg-canvas/55 p-0.5">
-          <legend className="sr-only">Подрежим музыкального отклика</legend>
+        <div
+          role="tablist"
+          aria-label="Подрежим музыкального отклика"
+          className="inline-grid flex-1 grid-cols-3 rounded-[12px] bg-canvas/55 p-0.5"
+        >
           {SUBMODE_OPTIONS.map((item) => {
             const active = audio.subMode === item.id;
             return (
-              <label
+              <button
                 key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
                 data-testid={`music-submode-${item.id}`}
-                className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-[10px] text-[13px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+                onClick={() => onChangeSubMode(item.id)}
+                className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-[10px] text-[13px] ${
                   active ? 'bg-surface-2 font-semibold text-ink' : 'font-medium text-ink-muted'
                 }`}
               >
-                <input
-                  type="radio"
-                  name="music-submode"
-                  value={item.id}
-                  checked={active}
-                  onChange={() => onChangeSubMode(item.id)}
-                  className="sr-only"
-                />
-                <span>{item.label}</span>
-              </label>
+                {item.label}
+              </button>
             );
           })}
-        </fieldset>
+        </div>
 
-        <fieldset
+        <div
+          role="tablist"
+          aria-label="Источник звука"
           data-testid="music-source-switch"
-          className="m-0 inline-grid shrink-0 grid-cols-2 rounded-[12px] border-0 bg-canvas/55 p-0.5"
+          className="inline-grid shrink-0 grid-cols-2 rounded-[12px] bg-canvas/55 p-0.5"
         >
-          <legend className="sr-only">Источник звука</legend>
-          <label
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedSource === 'device'}
             data-testid="music-source-device"
             title="Звук устройства"
-            className={`pressable flex h-8 cursor-pointer items-center gap-1 rounded-[10px] px-2 text-[13px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+            onClick={() => onChangeSource('device')}
+            className={`pressable flex h-8 cursor-pointer items-center gap-1 rounded-[10px] px-2 text-[13px] ${
               selectedSource === 'device'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
                 : 'font-medium text-ink-muted'
             }`}
           >
-            <input
-              type="radio"
-              name="music-source"
-              value="device"
-              checked={selectedSource === 'device'}
-              onChange={() => onChangeSource('device')}
-              className="sr-only"
-            />
             <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Звук</span>
-          </label>
-          <label
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedSource === 'microphone'}
             data-testid="music-source-microphone"
             title="Микрофон"
-            className={`pressable flex h-8 cursor-pointer items-center gap-1 rounded-[10px] px-2 text-[13px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+            onClick={() => onChangeSource('microphone')}
+            className={`pressable flex h-8 cursor-pointer items-center gap-1 rounded-[10px] px-2 text-[13px] ${
               selectedSource === 'microphone'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
                 : 'font-medium text-ink-muted'
             }`}
           >
-            <input
-              type="radio"
-              name="music-source"
-              value="microphone"
-              checked={selectedSource === 'microphone'}
-              onChange={() => onChangeSource('microphone')}
-              className="sr-only"
-            />
             <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Мик</span>
-          </label>
-        </fieldset>
+          </button>
+        </div>
       </div>
 
       {hasErrorBanner ? (
@@ -201,7 +196,7 @@ export const MusicPanel = memo(function MusicPanel({
       ) : (
         <>
           {/* Живой органичный световой горизонт в цвете ленты (0 столбиков, 0 blur) */}
-          <LightHorizonCanvas theme={theme} color={color} power={power} />
+          <LightHorizonCanvas theme={theme} color={color} power={power} active={active} />
 
           {/* Подсказка при DRM-тишине на Android */}
           {audio.silenceHint && selectedSource === 'device' ? (
@@ -237,37 +232,34 @@ export const MusicPanel = memo(function MusicPanel({
 
           {/* Палитры в подрежиме «Ритм» */}
           {audio.subMode === 'rhythm' ? (
-            <fieldset
+            <div
+              role="tablist"
+              aria-label="Палитра для режима Ритм"
               data-testid="music-palette-strip"
-              className="animate-reveal m-0 grid grid-cols-4 gap-1 rounded-[12px] border-0 bg-canvas/55 p-0.5"
+              className="grid grid-cols-4 gap-1 rounded-[12px] bg-canvas/55 p-0.5"
             >
-              <legend className="sr-only">Палитра для режима Ритм</legend>
               {MUSIC_PALETTE_LIST.map((pal) => {
                 const active = audio.palette === pal.id;
                 return (
-                  <label
+                  <button
                     key={pal.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
                     data-testid={`music-palette-${pal.id}`}
                     aria-label={pal.label}
-                    className={`pressable flex h-7 cursor-pointer items-center justify-center rounded-[10px] px-1 text-[13px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+                    onClick={() => onChangePalette(pal.id)}
+                    className={`pressable flex h-7 cursor-pointer items-center justify-center rounded-[10px] px-1 text-[13px] ${
                       active
                         ? 'bg-accent-soft font-semibold text-accent-bright'
                         : 'font-medium text-ink-muted'
                     }`}
                   >
-                    <input
-                      type="radio"
-                      name="music-palette"
-                      value={pal.id}
-                      checked={active}
-                      onChange={() => onChangePalette(pal.id)}
-                      className="sr-only"
-                    />
                     <span className="truncate">{PALETTE_SHORT_LABELS[pal.id]}</span>
-                  </label>
+                  </button>
                 );
               })}
-            </fieldset>
+            </div>
           ) : null}
 
           <BrightnessBar

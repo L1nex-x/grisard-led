@@ -192,7 +192,7 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
         <div className="min-w-0 flex-1">
           <h2
             id={titleId}
-            className="text-[20px] leading-tight font-semibold tracking-[-0.02em] text-ink"
+            className="font-display text-[21px] leading-tight font-semibold text-ink"
           >
             {title}
           </h2>

@@ -1,5 +1,5 @@
 import { ArrowUpCircle, ChevronDown, Download, ExternalLink, RefreshCw } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { ModalDialog } from '../design-system/ModalDialog';
 import {
   type AppUpdateInfo,
@@ -27,7 +27,11 @@ declare global {
   }
 }
 
-export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProps) {
+export const UpdateSheet = memo(function UpdateSheet({
+  update,
+  currentVersion,
+  onClose,
+}: UpdateSheetProps) {
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState<OtaInstallStage>('downloading');
@@ -102,7 +106,7 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
                   <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-accent-bright" />
                   <span className="truncate">{STAGE_LABELS[stage]}</span>
                 </span>
-                <span className="font-mono-timer shrink-0">{progress}%</span>
+                <span className="tabular-nums shrink-0">{progress}%</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-canvas/70">
                 <div
@@ -133,7 +137,7 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
                     <span>Техническая причина</span>
                     <ChevronDown className="h-4 w-4" aria-hidden="true" />
                   </summary>
-                  <pre className="mt-1.5 overflow-x-auto rounded-[12px] bg-canvas/70 p-2.5 font-mono text-[11px] leading-snug whitespace-pre-wrap text-ink-muted">
+                  <pre className="tabular-nums mt-1.5 overflow-x-auto rounded-[12px] bg-canvas/70 p-2.5 text-[12px] leading-snug whitespace-pre-wrap text-ink-muted">
                     {errorDetails}
                   </pre>
                 </details>
@@ -200,4 +204,4 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
       ) : null}
     </ModalDialog>
   );
-}
+});

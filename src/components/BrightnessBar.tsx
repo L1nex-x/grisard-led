@@ -6,7 +6,9 @@ interface BrightnessBarProps {
   value: number;
   min?: number;
   max?: number;
+  step?: number;
   unit?: string;
+  formatValue?: (val: number) => string;
   icon: LucideIcon;
   testId: string;
   compact?: boolean;
@@ -16,17 +18,17 @@ interface BrightnessBarProps {
 }
 
 /**
- * Монолитный тактильный бар яркости / скорости / чувствительности (Apple Home / iOS Control Center):
- * — Без рамок, без делений и без внешних подписей: иконка, название и крупный процент живут прямо внутри бара;
- * — Тап в любую точку сразу ставит уровень;
- * — 0 React setState в драге, строго GPU scaleX + translate3d на 120 Гц + ResizeObserver.
+ * Монолитный тактильный бар яркости / темпа / скорости / чувствительности (120 Гц, 0 setState в драге).
+ * Поддерживает дробные шаги (например, step = 0.1 для темпа динамики 0.8..15 с).
  */
 export const BrightnessBar = memo(function BrightnessBar({
   label,
   value,
   min = 1,
   max = 100,
+  step = 1,
   unit = '%',
+  formatValue,
   icon: Icon,
   testId,
   compact = false,
@@ -44,25 +46,35 @@ export const BrightnessBar = memo(function BrightnessBar({
   const rafRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
 
-  const clampVal = useCallback(
-    (v: number) => Math.max(min, Math.min(max, Math.round(v))),
-    [min, max],
+  const snapVal = useCallback(
+    (v: number) => {
+      const clamped = Math.max(min, Math.min(max, v));
+      if (step >= 1) return Math.round(clamped / step) * step;
+      const snapped = Math.round(clamped / step) * step;
+      return Math.round(snapped * 100) / 100;
+    },
+    [min, max, step],
+  );
+
+  const displayText = useCallback(
+    (v: number) => (formatValue ? formatValue(v) : `${v}${unit}`),
+    [formatValue, unit],
   );
 
   const paintDom = useCallback(() => {
     const val = currentValRef.current;
-    const ratio = (val - min) / Math.max(1, max - min);
+    const ratio = (val - min) / Math.max(0.0001, max - min);
 
     if (fillRef.current) {
       fillRef.current.style.transform = `scaleX(${Math.max(0.02, ratio).toFixed(4)})`;
     }
     if (valueLabelRef.current) {
-      valueLabelRef.current.textContent = `${val}${unit}`;
+      valueLabelRef.current.textContent = displayText(val);
     }
     if (trackRef.current) {
       trackRef.current.setAttribute('aria-valuenow', String(val));
     }
-  }, [min, max, unit]);
+  }, [min, max, displayText]);
 
   const schedulePaint = useCallback(() => {
     dirtyRef.current = true;
@@ -75,27 +87,32 @@ export const BrightnessBar = memo(function BrightnessBar({
     });
   }, [paintDom]);
 
+  const mountedRef = useRef<boolean>(false);
+
   useEffect(() => {
-    paintDom();
     return () => {
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
-  }, [paintDom]);
+  }, []);
 
   useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
     if (activePointerIdRef.current !== null) return;
-    currentValRef.current = clampVal(value);
+    currentValRef.current = snapVal(value);
     paintDom();
-  }, [value, clampVal, paintDom]);
+  }, [value, snapVal, paintDom]);
 
   const valueFromClientX = useCallback(
     (clientX: number): number => {
       const rect = rectRef.current;
       if (!rect || rect.width <= 0) return currentValRef.current;
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      return clampVal(min + ratio * (max - min));
+      return snapVal(min + ratio * (max - min));
     },
-    [min, max, clampVal],
+    [min, max, snapVal],
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -139,15 +156,16 @@ export const BrightnessBar = memo(function BrightnessBar({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const keyStep = step >= 1 ? 5 : step * 5;
     let delta = 0;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') delta = 5;
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') delta = -5;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') delta = keyStep;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') delta = -keyStep;
     else if (e.key === 'Home') delta = min - currentValRef.current;
     else if (e.key === 'End') delta = max - currentValRef.current;
     else return;
 
     e.preventDefault();
-    const next = clampVal(currentValRef.current + delta);
+    const next = snapVal(currentValRef.current + delta);
     currentValRef.current = next;
     paintDom();
     onCommit(next);
@@ -176,14 +194,15 @@ export const BrightnessBar = memo(function BrightnessBar({
         touchAction: 'none',
       }}
     >
-      {/* Живая заливка в цвете света (строго GPU scaleX, чистый срез без палочек поверх иконок) */}
       <div
         ref={fillRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 origin-left bg-accent/34 will-change-transform"
+        className="pointer-events-none absolute inset-0 origin-left bg-accent/32 will-change-transform"
+        style={{
+          transform: `scaleX(${Math.max(0.02, (value - min) / Math.max(0.0001, max - min)).toFixed(4)})`,
+        }}
       />
 
-      {/* Подпись и крупный процент прямо внутри монолитного бара */}
       <div className="pointer-events-none relative z-10 flex h-full items-center justify-between px-4">
         <div className="flex items-center gap-2 text-[14px] font-medium text-ink">
           <Icon className="h-[17px] w-[17px] text-accent-bright" aria-hidden="true" />
@@ -192,12 +211,11 @@ export const BrightnessBar = memo(function BrightnessBar({
         <span
           ref={valueLabelRef}
           data-testid={`${testId}-value`}
-          className={`tabular-nums font-semibold leading-none text-ink ${
-            compact ? 'text-[15px]' : 'text-[18px]'
+          className={`font-display tabular-nums font-semibold leading-none text-ink ${
+            compact ? 'text-[16px]' : 'text-[20px]'
           }`}
         >
-          {value}
-          {unit}
+          {displayText(value)}
         </span>
       </div>
     </div>
