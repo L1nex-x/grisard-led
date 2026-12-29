@@ -60,7 +60,6 @@ export const TimerSheet = memo(function TimerSheet({
   const [clockMinute, setClockMinute] = useState<number>(() => getDefaultClockTarget().minute);
   const [softFade, setSoftFade] = useState<boolean>(defaultSoftFade);
 
-  // Синхронизируем форму при открытии шторки
   useEffect(() => {
     if (!open) return;
     setSoftFade(activeTimer?.softFade ?? defaultSoftFade);
@@ -140,8 +139,7 @@ export const TimerSheet = memo(function TimerSheet({
   const stepMinutes = (delta: number) => {
     setMinutes((prev) => {
       if (hours === 12 && delta > 0) return 0;
-      const wrapped = (prev + delta + 60) % 60;
-      return wrapped;
+      return (prev + delta + 60) % 60;
     });
   };
 
@@ -163,33 +161,30 @@ export const TimerSheet = memo(function TimerSheet({
           ? `Осталось ${formatCountdownClock(remainingSec)}${
               activeTimer?.targetClockLabel ? ` (до ${activeTimer.targetClockLabel})` : ''
             }`
-          : 'Задайте интервал или точное время выключения ленты'
+          : 'Выберите интервал или точное время выключения'
       }
     >
       {() => (
         <div className="space-y-4">
-          {/* Активный таймер: живой счётчик + быстрые действия +15 мин / Отменить */}
           {isRunning && remainingSec !== null ? (
             <section
               data-testid="active-timer-banner"
-              className="recessed-well space-y-2.5 rounded-[11px] p-3.5"
+              className="space-y-3 rounded-[18px] bg-accent-soft p-4"
             >
               <div className="flex items-baseline justify-between gap-3">
                 <div>
                   <p className="text-[13px] font-medium text-ink-muted">
-                    {activeTimer.softFade
-                      ? 'С плавным затуханием (2 мин)'
-                      : 'Мгновенное выключение'}
+                    {activeTimer.softFade ? 'С плавным затуханием (2 мин)' : 'Без затухания'}
                   </p>
                   <p
                     data-testid="active-timer-countdown"
-                    className="font-mono-tech mt-0.5 text-[24px] leading-none font-semibold text-accent-bright"
+                    className="font-mono-timer mt-0.5 text-[26px] leading-none font-semibold text-accent-bright"
                   >
                     {formatCountdownClock(remainingSec)}
                   </p>
                 </div>
                 {activeTimer.targetClockLabel ? (
-                  <span className="font-mono-tech text-[14px] font-medium text-ink">
+                  <span className="font-mono-timer text-[14px] font-medium text-ink">
                     до {activeTimer.targetClockLabel}
                   </span>
                 ) : null}
@@ -200,9 +195,9 @@ export const TimerSheet = memo(function TimerSheet({
                   type="button"
                   data-testid="timer-extend-15"
                   onClick={() => onExtendTimer(15)}
-                  className="btn-subtle inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] text-[13px] font-semibold"
+                  className="btn-tonal inline-flex h-10 items-center justify-center gap-1.5 rounded-[13px] text-[13.5px] font-semibold"
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Plus className="h-4 w-4" aria-hidden="true" />
                   15 мин
                 </button>
                 <button
@@ -212,9 +207,9 @@ export const TimerSheet = memo(function TimerSheet({
                     onCancelTimer();
                     onClose();
                   }}
-                  className="btn-outline inline-flex h-9 items-center justify-center gap-1.5 rounded-[8px] text-[13px] font-semibold text-terracotta-bright"
+                  className="btn-tonal inline-flex h-10 items-center justify-center gap-1.5 rounded-[13px] text-[13.5px] font-semibold text-terracotta-bright"
                 >
-                  <TimerOff className="h-3.5 w-3.5" aria-hidden="true" />
+                  <TimerOff className="h-4 w-4" aria-hidden="true" />
                   Отменить
                 </button>
               </div>
@@ -222,35 +217,32 @@ export const TimerSheet = memo(function TimerSheet({
           ) : null}
 
           {/* Быстрые пресеты 1-тап */}
-          <section className="space-y-1.5">
-            <p className="text-[13px] font-medium text-ink-muted">Быстрый запуск</p>
-            <div className="grid grid-cols-4 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-key">
-              {QUICK_PRESETS.map((preset) => (
-                <button
-                  key={preset.minutes}
-                  type="button"
-                  data-testid={`timer-option-${preset.minutes}`}
-                  onClick={() => handleQuickPreset(preset.minutes)}
-                  className="pressable font-mono-tech flex h-10 items-center justify-center text-[13.5px] font-semibold text-ink"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          </section>
+          <div className="grid grid-cols-4 gap-2">
+            {QUICK_PRESETS.map((preset) => (
+              <button
+                key={preset.minutes}
+                type="button"
+                data-testid={`timer-option-${preset.minutes}`}
+                onClick={() => handleQuickPreset(preset.minutes)}
+                className="btn-tonal tabular-nums flex h-11 items-center justify-center rounded-[14px] text-[14px] font-semibold"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
 
           {/* Произвольное время: Через время | В точное время */}
-          <section className="space-y-3 border-t border-line pt-3.5">
+          <section className="space-y-3">
             <fieldset
               data-testid="timer-mode-switch"
-              className="m-0 grid grid-cols-2 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-well p-0"
+              className="m-0 grid grid-cols-2 gap-1 rounded-[15px] border-0 bg-canvas/65 p-1"
             >
               <legend className="sr-only">Режим задания таймера</legend>
               <label
                 data-testid="timer-tab-duration"
-                className={`pressable flex h-9 cursor-pointer items-center justify-center gap-1.5 text-[13.5px] has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-[-2px] has-[:focus-visible]:outline-accent-bright ${
+                className={`pressable flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] text-[13.5px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
                   tab === 'duration'
-                    ? 'bg-accent-soft font-semibold text-accent-bright'
+                    ? 'bg-surface-2 font-semibold text-ink'
                     : 'font-medium text-ink-muted'
                 }`}
               >
@@ -267,9 +259,9 @@ export const TimerSheet = memo(function TimerSheet({
               </label>
               <label
                 data-testid="timer-tab-clock"
-                className={`pressable flex h-9 cursor-pointer items-center justify-center gap-1.5 text-[13.5px] has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-[-2px] has-[:focus-visible]:outline-accent-bright ${
+                className={`pressable flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-[11px] text-[13.5px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
                   tab === 'clock'
-                    ? 'bg-accent-soft font-semibold text-accent-bright'
+                    ? 'bg-surface-2 font-semibold text-ink'
                     : 'font-medium text-ink-muted'
                 }`}
               >
@@ -288,19 +280,17 @@ export const TimerSheet = memo(function TimerSheet({
 
             {tab === 'duration' ? (
               <div data-testid="timer-duration-picker" className="grid grid-cols-2 gap-2.5">
-                {/* Часы 0–12 */}
-                <div className="recessed-well rounded-[10px] p-2.5">
-                  <div className="flex items-center justify-between text-[13px] text-ink-muted">
-                    <label htmlFor="timer-hours-input">Часы</label>
-                    <span className="font-mono-tech text-ink-subtle">0–12</span>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-1.5">
+                <div className="rounded-[18px] bg-surface-2 p-3">
+                  <label htmlFor="timer-hours-input" className="block text-[13px] text-ink-muted">
+                    Часы
+                  </label>
+                  <div className="mt-2 flex items-center justify-between gap-1">
                     <button
                       type="button"
                       data-testid="timer-hours-dec"
                       aria-label="Уменьшить часы"
                       onClick={() => stepHours(-1)}
-                      className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                      className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                     >
                       <Minus className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -317,33 +307,31 @@ export const TimerSheet = memo(function TimerSheet({
                         setHours(val);
                         if (val === 12) setMinutes(0);
                       }}
-                      className="no-spinner font-mono-tech w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                      className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
                     />
                     <button
                       type="button"
                       data-testid="timer-hours-inc"
                       aria-label="Увеличить часы"
                       onClick={() => stepHours(1)}
-                      className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                      className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                     >
                       <Plus className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
 
-                {/* Минуты 0–59 */}
-                <div className="recessed-well rounded-[10px] p-2.5">
-                  <div className="flex items-center justify-between text-[13px] text-ink-muted">
-                    <label htmlFor="timer-minutes-input">Минуты</label>
-                    <span className="font-mono-tech text-ink-subtle">0–59</span>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-1.5">
+                <div className="rounded-[18px] bg-surface-2 p-3">
+                  <label htmlFor="timer-minutes-input" className="block text-[13px] text-ink-muted">
+                    Минуты
+                  </label>
+                  <div className="mt-2 flex items-center justify-between gap-1">
                     <button
                       type="button"
                       data-testid="timer-minutes-dec"
                       aria-label="Уменьшить минуты"
                       onClick={() => stepMinutes(-1)}
-                      className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                      className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                     >
                       <Minus className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -359,14 +347,14 @@ export const TimerSheet = memo(function TimerSheet({
                         const val = clampInt(Number(e.target.value), 0, 59);
                         setMinutes(hours === 12 ? 0 : val);
                       }}
-                      className="no-spinner font-mono-tech w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                      className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
                     />
                     <button
                       type="button"
                       data-testid="timer-minutes-inc"
                       aria-label="Увеличить минуты"
                       onClick={() => stepMinutes(1)}
-                      className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                      className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                     >
                       <Plus className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -374,21 +362,19 @@ export const TimerSheet = memo(function TimerSheet({
                 </div>
               </div>
             ) : (
-              <div data-testid="timer-clock-picker" className="space-y-2">
+              <div data-testid="timer-clock-picker" className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-2.5">
-                  {/* Час суток 00–23 */}
-                  <div className="recessed-well rounded-[10px] p-2.5">
-                    <div className="flex items-center justify-between text-[13px] text-ink-muted">
-                      <label htmlFor="timer-clock-hour">Час</label>
-                      <span className="font-mono-tech text-ink-subtle">00–23</span>
-                    </div>
-                    <div className="mt-2 flex items-center justify-between gap-1.5">
+                  <div className="rounded-[18px] bg-surface-2 p-3">
+                    <label htmlFor="timer-clock-hour" className="block text-[13px] text-ink-muted">
+                      Час
+                    </label>
+                    <div className="mt-2 flex items-center justify-between gap-1">
                       <button
                         type="button"
                         data-testid="timer-clock-hour-dec"
                         aria-label="Уменьшить час выключения"
                         onClick={() => stepClockHour(-1)}
-                        className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                        className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                       >
                         <Minus className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -401,33 +387,34 @@ export const TimerSheet = memo(function TimerSheet({
                         max={23}
                         value={String(clockHour).padStart(2, '0')}
                         onChange={(e) => setClockHour(clampInt(Number(e.target.value), 0, 23))}
-                        className="no-spinner font-mono-tech w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                        className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
                       />
                       <button
                         type="button"
                         data-testid="timer-clock-hour-inc"
                         aria-label="Увеличить час выключения"
                         onClick={() => stepClockHour(1)}
-                        className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                        className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                       >
                         <Plus className="h-4 w-4" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
 
-                  {/* Минута суток 00–59 */}
-                  <div className="recessed-well rounded-[10px] p-2.5">
-                    <div className="flex items-center justify-between text-[13px] text-ink-muted">
-                      <label htmlFor="timer-clock-minute">Минуты</label>
-                      <span className="font-mono-tech text-ink-subtle">00–59</span>
-                    </div>
-                    <div className="mt-2 flex items-center justify-between gap-1.5">
+                  <div className="rounded-[18px] bg-surface-2 p-3">
+                    <label
+                      htmlFor="timer-clock-minute"
+                      className="block text-[13px] text-ink-muted"
+                    >
+                      Минуты
+                    </label>
+                    <div className="mt-2 flex items-center justify-between gap-1">
                       <button
                         type="button"
                         data-testid="timer-clock-minute-dec"
                         aria-label="Уменьшить минуты выключения"
                         onClick={() => stepClockMinute(-5)}
-                        className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                        className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                       >
                         <Minus className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -440,14 +427,14 @@ export const TimerSheet = memo(function TimerSheet({
                         max={59}
                         value={String(clockMinute).padStart(2, '0')}
                         onChange={(e) => setClockMinute(clampInt(Number(e.target.value), 0, 59))}
-                        className="no-spinner font-mono-tech w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
+                        className="no-spinner font-mono-timer w-full min-w-0 bg-transparent text-center text-[24px] font-semibold text-ink outline-none"
                       />
                       <button
                         type="button"
                         data-testid="timer-clock-minute-inc"
                         aria-label="Увеличить минуты выключения"
                         onClick={() => stepClockMinute(5)}
-                        className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-ink"
+                        className="pressable flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-ink"
                       >
                         <Plus className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -457,21 +444,20 @@ export const TimerSheet = memo(function TimerSheet({
 
                 <p
                   data-testid="timer-clock-hint"
-                  className="font-mono-tech text-center text-[13px] font-medium text-ink-muted"
+                  className="text-center text-[13.5px] text-ink-muted"
                 >
                   Выключится {clockPreview.isTomorrow ? 'завтра' : 'сегодня'} в{' '}
-                  <span className="text-ink">{clockPreview.clockLabel}</span>
+                  <span className="font-mono-timer font-semibold text-ink">
+                    {clockPreview.clockLabel}
+                  </span>
                 </p>
               </div>
             )}
 
-            {/* Опция мягкого погашения за последние 2 минуты */}
-            <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-well/65 px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-3 rounded-[16px] bg-surface-2 px-4 py-3">
               <div className="min-w-0">
-                <p className="text-[13.5px] font-semibold text-ink">Плавное затухание</p>
-                <p className="text-[13px] text-ink-muted">
-                  Мягко снизит яркость за последние 2 минуты
-                </p>
+                <p className="text-[14px] font-semibold text-ink">Плавное затухание</p>
+                <p className="text-[13px] text-ink-muted">Мягко гасит яркость за 2 минуты</p>
               </div>
               <ToggleSwitch
                 testId="timer-soft-fade-toggle"
@@ -483,7 +469,7 @@ export const TimerSheet = memo(function TimerSheet({
 
             {tab === 'duration' && !durationValid ? (
               <p className="text-center text-[13px] text-terracotta-bright">
-                Минимальный интервал таймера: 1 минута
+                Минимальный интервал: 1 минута
               </p>
             ) : null}
 
@@ -492,13 +478,13 @@ export const TimerSheet = memo(function TimerSheet({
               data-testid="timer-apply-button"
               disabled={tab === 'duration' && !durationValid}
               onClick={handleConfirmCustom}
-              className="btn-primary flex h-11 w-full items-center justify-center rounded-[10px] px-4 text-[14px] font-semibold disabled:opacity-45"
+              className="btn-primary flex h-12 w-full items-center justify-center rounded-[16px] px-4 text-[14.5px] font-semibold disabled:opacity-45"
             >
               {tab === 'duration'
                 ? durationValid
                   ? `Включить таймер · ${formatDurationSummary(hours, minutes)}`
                   : 'Выберите время'
-                : `Включить ${clockPreview.isTomorrow ? 'завтра ' : ''}в ${clockPreview.clockLabel}`}
+                : `Выключить ${clockPreview.isTomorrow ? 'завтра ' : ''}в ${clockPreview.clockLabel}`}
             </button>
           </section>
         </div>

@@ -7,7 +7,7 @@ interface ToggleSwitchProps {
   testId?: string;
 }
 
-/** Аппаратный ползунковый переключатель (120 Гц, только GPU transform) */
+/** Мягкий минималистичный переключатель (Apple Home / 120 Гц GPU transform) */
 export const ToggleSwitch = memo(function ToggleSwitch({
   checked,
   onChange,
@@ -22,12 +22,12 @@ export const ToggleSwitch = memo(function ToggleSwitch({
       aria-checked={checked}
       aria-label={label}
       onClick={onChange}
-      className={`pressable relative inline-flex h-[26px] w-[46px] shrink-0 items-center rounded-[7px] border p-[3px] ${
-        checked ? 'border-accent/80 bg-accent' : 'recessed-well border-line-strong'
+      className={`pressable relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full p-[3px] ${
+        checked ? 'bg-accent' : 'bg-surface-pressed'
       }`}
     >
       <span
-        className={`block h-[18px] w-[18px] rounded-[4px] transition-transform duration-160 ease-[var(--ease-out)] ${
+        className={`block h-[22px] w-[22px] rounded-full transition-transform duration-180 ease-[var(--ease-out)] ${
           checked ? 'translate-x-[20px] bg-accent-on' : 'translate-x-0 bg-ink-muted'
         }`}
       />

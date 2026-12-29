@@ -13,17 +13,18 @@ export interface PresetSwatch {
 export const PRESET_SWATCHES: readonly PresetSwatch[] = [
   { id: 'warm-white', name: 'Тёплый белый', hex: '#FFE1B3' },
   { id: 'cool-white', name: 'Холодный белый', hex: '#E8F3FF' },
-  { id: 'red', name: 'Красный', hex: '#FF2D20' },
-  { id: 'orange', name: 'Оранжевый', hex: '#FF7A14' },
-  { id: 'blue', name: 'Синий', hex: '#246BFF' },
-  { id: 'violet', name: 'Фиолетовый', hex: '#8E3DFF' },
-  { id: 'turquoise', name: 'Бирюзовый', hex: '#00CFD5' },
-  { id: 'mint', name: 'Мятный', hex: '#2EE59D' },
+  { id: 'red', name: 'Красный', hex: '#FF3B30' },
+  { id: 'orange', name: 'Оранжевый', hex: '#FF8426' },
+  { id: 'blue', name: 'Синий', hex: '#2B72FF' },
+  { id: 'violet', name: 'Фиолетовый', hex: '#9347FF' },
+  { id: 'turquoise', name: 'Бирюзовый', hex: '#0CD0D6' },
+  { id: 'mint', name: 'Мятный', hex: '#34E39B' },
 ] as const;
 
 interface ColorSwatchesProps {
   currentColor: RgbColor;
   customSwatches: CustomSwatch[];
+  dimmed?: boolean;
   onSelectColor: (rgb: RgbColor) => void;
   onAddCurrent: () => void;
   onRemoveCustom: (id: string) => void;
@@ -31,9 +32,14 @@ interface ColorSwatchesProps {
 
 const LONG_PRESS_MS = 460;
 
+/**
+ * Одна чистая горизонтальная строка цветовых точек (без рамок, лотков и лишних подписей).
+ * Долгое нажатие на пользовательскую точку удаляет её из избранного.
+ */
 export const ColorSwatches = memo(function ColorSwatches({
   currentColor,
   customSwatches,
+  dimmed = false,
   onSelectColor,
   onAddCurrent,
   onRemoveCustom,
@@ -52,12 +58,15 @@ export const ColorSwatches = memo(function ColorSwatches({
   };
 
   return (
-    <section aria-label="Быстрые цвета" className="w-full">
+    <section
+      aria-label="Избранные цвета"
+      className="w-full transition-opacity duration-200 ease-[var(--ease-out)]"
+      style={{ opacity: dimmed ? 0.42 : 1 }}
+    >
       <div
         data-testid="swatches-rail"
-        className="recessed-well flex flex-wrap items-center justify-center gap-[5px] rounded-[10px] p-1.5"
+        className="flex flex-wrap items-center justify-between gap-y-2 py-0.5"
       >
-        {/* Пользовательские избранные клавиши (долгое нажатие 460 мс удаляет) */}
         {customSwatches.map((swatch) => {
           const active = swatch.hex === currentHex;
           return (
@@ -99,26 +108,16 @@ export const ColorSwatches = memo(function ColorSwatches({
                 }
                 onSelectColor(hexToRgb(swatch.hex));
               }}
-              className={`pressable relative flex h-[29px] w-[29px] shrink-0 select-none items-center justify-center rounded-[6px] border ${
-                active
-                  ? 'scale-[1.06] border-ink ring-2 ring-ink ring-offset-1 ring-offset-well'
-                  : 'border-black/25'
+              className={`pressable relative flex h-[30px] w-[30px] shrink-0 select-none items-center justify-center rounded-full ${
+                active ? 'scale-[1.1] ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
               }`}
-              style={{
-                backgroundColor: swatch.hex,
-                WebkitTouchCallout: 'none',
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
-              }}
+              style={{ backgroundColor: swatch.hex, WebkitTouchCallout: 'none' }}
             >
-              <span
-                aria-hidden="true"
-                className="h-[5px] w-[5px] rounded-[2px] bg-black/50 ring-1 ring-white/75"
-              />
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-black/45" />
             </button>
           );
         })}
 
-        {/* 8 тактильных цветовых клавиш-свотчей */}
         {PRESET_SWATCHES.map((swatch) => {
           const active = swatch.hex === currentHex;
           return (
@@ -129,28 +128,22 @@ export const ColorSwatches = memo(function ColorSwatches({
               aria-label={swatch.name}
               aria-pressed={active}
               onClick={() => onSelectColor(hexToRgb(swatch.hex))}
-              className={`pressable h-[29px] w-[29px] shrink-0 rounded-[6px] border ${
-                active
-                  ? 'scale-[1.06] border-ink ring-2 ring-ink ring-offset-1 ring-offset-well'
-                  : 'border-black/25'
+              className={`pressable h-[30px] w-[30px] shrink-0 rounded-full ${
+                active ? 'scale-[1.1] ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
               }`}
-              style={{
-                backgroundColor: swatch.hex,
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
-              }}
+              style={{ backgroundColor: swatch.hex }}
             />
           );
         })}
 
-        {/* Клавиша «+» для сохранения текущего оттенка в лоток */}
         <button
           type="button"
           data-testid="add-swatch-button"
-          aria-label="Сохранить текущий цвет в избранные"
+          aria-label="Сохранить текущий цвет"
           onClick={onAddCurrent}
-          className="hw-key flex h-[29px] w-[29px] shrink-0 items-center justify-center rounded-[6px] text-ink"
+          className="pressable flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-surface text-ink-muted"
         >
-          <Plus className="h-[16px] w-[16px]" aria-hidden="true" />
+          <Plus className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
     </section>

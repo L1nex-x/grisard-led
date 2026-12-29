@@ -1,7 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import { memo, useCallback, useEffect, useRef } from 'react';
 
-interface TactileSliderProps {
+interface BrightnessBarProps {
   label: string;
   value: number;
   min?: number;
@@ -16,12 +16,12 @@ interface TactileSliderProps {
 }
 
 /**
- * Приборный 120 Гц фейдер с утопленным жёлобом, калиброванной шкалой и фрезерованной кареткой:
- * — Тап в любую точку мгновенно выставляет уровень;
- * — 0 React setState, 0 forced reflow, строго GPU scaleX + translate3d;
- * — Финальное значение фиксируется на pointerup.
+ * Монолитный тактильный бар яркости / скорости / чувствительности (Apple Home / iOS Control Center):
+ * — Без рамок, без делений и без внешних подписей: иконка, название и крупный процент живут прямо внутри бара;
+ * — Тап в любую точку сразу ставит уровень;
+ * — 0 React setState в драге, строго GPU scaleX + translate3d на 120 Гц + ResizeObserver.
  */
-export const TactileSlider = memo(function TactileSlider({
+export const BrightnessBar = memo(function BrightnessBar({
   label,
   value,
   min = 1,
@@ -33,15 +33,13 @@ export const TactileSlider = memo(function TactileSlider({
   dimmed = false,
   onDrag,
   onCommit,
-}: TactileSliderProps) {
+}: BrightnessBarProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const fillRef = useRef<HTMLDivElement | null>(null);
-  const thumbRef = useRef<HTMLSpanElement | null>(null);
   const valueLabelRef = useRef<HTMLSpanElement | null>(null);
 
   const currentValRef = useRef<number>(value);
   const rectRef = useRef<DOMRect | null>(null);
-  const trackWidthRef = useRef<number>(320);
   const activePointerIdRef = useRef<number | null>(null);
   const rafRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
@@ -54,15 +52,9 @@ export const TactileSlider = memo(function TactileSlider({
   const paintDom = useCallback(() => {
     const val = currentValRef.current;
     const ratio = (val - min) / Math.max(1, max - min);
-    const width = trackWidthRef.current;
 
     if (fillRef.current) {
-      fillRef.current.style.transform = `scaleX(${Math.max(0.015, ratio).toFixed(4)})`;
-    }
-    if (thumbRef.current) {
-      const pad = 11;
-      const thumbX = pad + ratio * Math.max(1, width - pad * 2);
-      thumbRef.current.style.transform = `translate3d(${thumbX.toFixed(1)}px, -50%, 0) translateX(-50%)`;
+      fillRef.current.style.transform = `scaleX(${Math.max(0.02, ratio).toFixed(4)})`;
     }
     if (valueLabelRef.current) {
       valueLabelRef.current.textContent = `${val}${unit}`;
@@ -84,22 +76,8 @@ export const TactileSlider = memo(function TactileSlider({
   }, [paintDom]);
 
   useEffect(() => {
-    const el = trackRef.current;
-    if (!el) return;
     paintDom();
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver((entries) => {
-        const entry = entries[0];
-        if (entry && entry.contentRect.width > 0) {
-          trackWidthRef.current = entry.contentRect.width;
-          paintDom();
-        }
-      });
-      ro.observe(el);
-    }
     return () => {
-      ro?.disconnect();
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
   }, [paintDom]);
@@ -124,9 +102,7 @@ export const TactileSlider = memo(function TactileSlider({
     if (activePointerIdRef.current !== null) return;
     e.preventDefault();
     activePointerIdRef.current = e.pointerId;
-    const rect = e.currentTarget.getBoundingClientRect();
-    rectRef.current = rect;
-    if (rect.width > 0) trackWidthRef.current = rect.width;
+    rectRef.current = e.currentTarget.getBoundingClientRect();
     e.currentTarget.setPointerCapture(e.pointerId);
 
     const next = valueFromClientX(e.clientX);
@@ -179,68 +155,49 @@ export const TactileSlider = memo(function TactileSlider({
 
   return (
     <div
-      className="w-full space-y-1 transition-opacity duration-200 ease-[var(--ease-out)]"
-      style={{ opacity: dimmed ? 0.45 : 1 }}
+      ref={trackRef}
+      data-testid={testId}
+      role="slider"
+      tabIndex={0}
+      aria-label={label}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onKeyDown={handleKeyDown}
+      className={`relative w-full cursor-pointer select-none overflow-hidden transition-opacity duration-200 ease-[var(--ease-out)] ${
+        compact ? 'h-[42px] rounded-[14px] bg-surface-2' : 'h-[54px] rounded-[20px] bg-surface'
+      }`}
+      style={{
+        opacity: dimmed ? 0.42 : 1,
+        touchAction: 'none',
+      }}
     >
-      <div className="flex items-baseline justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink-muted">
-          <Icon className="h-[15px] w-[15px] text-accent-bright" aria-hidden="true" />
+      {/* Живая заливка в цвете света (строго GPU scaleX, чистый срез без палочек поверх иконок) */}
+      <div
+        ref={fillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 origin-left bg-accent/34 will-change-transform"
+      />
+
+      {/* Подпись и крупный процент прямо внутри монолитного бара */}
+      <div className="pointer-events-none relative z-10 flex h-full items-center justify-between px-4">
+        <div className="flex items-center gap-2 text-[14px] font-medium text-ink">
+          <Icon className="h-[17px] w-[17px] text-accent-bright" aria-hidden="true" />
           <span>{label}</span>
         </div>
         <span
           ref={valueLabelRef}
           data-testid={`${testId}-value`}
-          className={`font-mono-tech font-semibold leading-none text-ink ${
-            compact ? 'text-[16px]' : 'text-[19px]'
+          className={`tabular-nums font-semibold leading-none text-ink ${
+            compact ? 'text-[15px]' : 'text-[18px]'
           }`}
         >
           {value}
           {unit}
-        </span>
-      </div>
-
-      <div
-        ref={trackRef}
-        data-testid={testId}
-        role="slider"
-        tabIndex={0}
-        aria-label={label}
-        aria-valuemin={min}
-        aria-valuemax={max}
-        aria-valuenow={value}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
-        onKeyDown={handleKeyDown}
-        className={`recessed-well fader-ticks relative w-full cursor-pointer select-none overflow-hidden rounded-[9px] ${
-          compact ? 'h-8' : 'h-10'
-        }`}
-        style={{ touchAction: 'none' }}
-      >
-        {/* Анодированная шкала заполнения (строго GPU scaleX) */}
-        <div
-          ref={fillRef}
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 origin-left bg-accent/26 will-change-transform"
-        />
-
-        {/* Фрезерованная каретка-ползунок с центральной риской (строго GPU translate3d) */}
-        <span
-          ref={thumbRef}
-          aria-hidden="true"
-          className={`pointer-events-none absolute top-1/2 left-0 flex w-[13px] items-center justify-center rounded-[4px] will-change-transform ${
-            compact ? 'h-[20px]' : 'h-[26px]'
-          }`}
-          style={{
-            backgroundColor: 'var(--fader-cap-bg)',
-            boxShadow: '0 1px 3px rgba(0, 0, 0, 0.36)',
-          }}
-        >
-          <span
-            className={`w-[2px] rounded-[1px] ${compact ? 'h-2.5' : 'h-3.5'}`}
-            style={{ backgroundColor: 'var(--fader-cap-groove)' }}
-          />
         </span>
       </div>
     </div>

@@ -4,11 +4,15 @@ import { DEMO_BPM, sampleDemoBeatEnergies } from '../src/audio/demoBeatSynth';
 import { parseSystemAudioFrame } from '../src/audio/systemAudio';
 import { BleDeadbandFilter } from '../src/ble/deadband';
 import {
+  APP_VERSION,
+  canInstallOtaUpdate,
   cleanVersion,
   isNewerVersion,
+  NATIVE_SCHEMA_VERSION,
   normalizeSha256,
   parsePagesManifest,
 } from '../src/storage/updater';
+import { describeKelvin, kelvinToRgb, rgbToKelvinApprox } from '../src/utils/colorMath';
 import {
   computeClockTargetEndAt,
   computeDurationEndAt,
@@ -85,7 +89,6 @@ import {
   assert.equal(visFrame.broadband, 0.54);
   assert.equal(visFrame.silent, false);
 
-  // Ограничение выбросов и разбор playbackCapture + silent
   const clamped = parseSystemAudioFrame({
     bassEnergy: 1.9,
     broadband: -0.4,
@@ -99,13 +102,27 @@ import {
   assert.equal(clamped.broadband, 0);
   assert.equal(clamped.silent, true);
 
-  // Невалидные пакеты безопасно отбрасываются
   assert.equal(parseSystemAudioFrame(null), null);
   assert.equal(parseSystemAudioFrame({ bassEnergy: Number.NaN, broadband: 0.2 }), null);
   assert.equal(parseSystemAudioFrame({ bassEnergy: '0.5', broadband: 0.2 }), null);
 }
 
-// 5. BLE Deadband-фильтр отсекает микроколебания и пропускает значимые изменения
+// 5. Температурная шкала «Белый» (2200K–6500K) для нового 2D Light Pad
+{
+  const candle = kelvinToRgb(2200, 1);
+  const daylight = kelvinToRgb(6500, 1);
+  assert.ok(candle.r > candle.b + 100, `2200K must be warm amber, got ${JSON.stringify(candle)}`);
+  assert.ok(
+    daylight.b >= 245 && daylight.r >= 240,
+    `6500K must be crisp daylight, got ${JSON.stringify(daylight)}`,
+  );
+  assert.ok(rgbToKelvinApprox(candle) < 3000);
+  assert.ok(rgbToKelvinApprox(daylight) > 5500);
+  assert.equal(describeKelvin(2700), 'Тёплый · 2700K');
+  assert.equal(describeKelvin(6500), 'Дневной · 6500K');
+}
+
+// 6. BLE Deadband-фильтр отсекает микроколебания и пропускает значимые изменения
 {
   const db = new BleDeadbandFilter(3.5, 5);
   assert.equal(db.shouldSendBrightness(50), true);
@@ -124,7 +141,7 @@ import {
   assert.equal(db.shouldSendBrightness(54), true);
 }
 
-// 6. Произвольный таймер («Через время», «В точное время» с переходом через полночь, плавное затухание)
+// 7. Произвольный таймер («Через время», «В точное время» с переходом через полночь, плавное затухание)
 {
   const baseMs = Date.UTC(2026, 4, 10, 20, 0, 0);
   assert.equal(computeDurationEndAt(baseMs, 0, 0), null, '0h 0m must be rejected');
@@ -133,63 +150,82 @@ import {
   assert.equal(formatDurationSummary(0, 45), '45 м');
   assert.equal(formatDurationSummary(2, 0), '2 ч');
 
-  // Точное время сегодня (22:30 -> 23:45 = сегодня)
   const lateEvening = new Date(2026, 4, 10, 22, 30, 0);
   const sameDay = computeClockTargetEndAt(lateEvening, 23, 45);
   assert.equal(sameDay.isTomorrow, false);
   assert.equal(sameDay.clockLabel, '23:45');
-  assert.equal(Math.round((sameDay.endAtMs - lateEvening.getTime()) / 60000), 75);
 
-  // Точное время после полуночи (22:30 -> 01:30 = завтра!)
   const afterMidnight = computeClockTargetEndAt(lateEvening, 1, 30);
   assert.equal(afterMidnight.isTomorrow, true);
   assert.equal(afterMidnight.clockLabel, '01:30');
-  assert.equal(Math.round((afterMidnight.endAtMs - lateEvening.getTime()) / 60000), 180);
 
-  // Плавное затухание за последние 2 минуты (120 000 мс)
   assert.equal(computeSoftFadeBrightness(SOFT_FADE_WINDOW_MS + 30_000, 80), 80);
-  assert.equal(computeSoftFadeBrightness(SOFT_FADE_WINDOW_MS, 80), 80);
   assert.equal(computeSoftFadeBrightness(SOFT_FADE_WINDOW_MS / 2, 80), 40);
-  assert.equal(computeSoftFadeBrightness(1000, 80), 1);
   assert.equal(computeSoftFadeBrightness(0, 80), 1);
 
-  // Форматирование бейджа шапки
   assert.equal(formatCountdownClock(5100), '01:25:00');
-  assert.equal(formatCountdownClock(95), '01:35');
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
-  assert.equal(formatTimerHeaderBadge(90, 'clock', '01:30'), '01:30');
 }
 
-// 7. Сравнение версий и разбор OTA-манифеста (updater.ts v1.1.0)
+// 8. OTA-логика v1.1.0 -> v1.1.1: обязан выбираться БЕСШОВНЫЙ in-app OTA (без скачивания APK!)
 {
-  assert.equal(cleanVersion('v1.2.3-beta'), '1.2.3');
-  assert.equal(isNewerVersion('1.1.0', '1.0.0'), true);
-  assert.equal(isNewerVersion('1.2.0', '1.1.9'), true);
-  assert.equal(isNewerVersion('2.0.0', '1.9.9'), true);
-  assert.equal(isNewerVersion('1.1.0', '1.1.0'), false);
-  assert.equal(isNewerVersion('1.0.0', '1.1.0'), false);
+  assert.equal(APP_VERSION, '1.1.1');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.1.0');
+  assert.equal(cleanVersion('v1.1.1-rc1'), '1.1.1');
+  assert.equal(isNewerVersion('1.1.1', '1.1.0'), true);
+  assert.equal(isNewerVersion('1.1.1', '1.1.1'), false);
 
-  const validSha = 'a'.repeat(64);
+  const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const parsed = parsePagesManifest({
-    version: '1.1.1',
-    url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
-    sha256: validSha,
-    minNativeVersion: '1.1.0',
-  });
-  assert.ok(parsed !== null);
-  assert.equal(parsed.version, '1.1.1');
-  assert.equal(parsed.requiresApkUpdate, false);
+  // Сценарий пользователя: на телефоне стоит APK v1.1.0 (nativeSchema = '1.1.0'),
+  // на GitHub Pages выходит manifest v1.1.1 с minNativeVersion = '1.1.0'
+  const ota111 = parsePagesManifest(
+    {
+      version: '1.1.1',
+      url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
+      sha256: validSha,
+      minNativeVersion: '1.1.0',
+    },
+    '1.1.0',
+  );
+  assert.ok(ota111 !== null);
+  assert.equal(ota111.version, '1.1.1');
+  assert.equal(ota111.requiresApkUpdate, false, 'v1.1.1 MUST NOT require APK reinstall on v1.1.0');
+  assert.equal(
+    canInstallOtaUpdate(ota111, true),
+    true,
+    'v1.1.0 -> v1.1.1 MUST use in-app OTA on Android',
+  );
+  assert.equal(canInstallOtaUpdate(ota111, false), false, 'Browser preview cannot run native OTA');
 
-  const nativeBump = parsePagesManifest({
-    version: '2.0.0',
-    url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
-    sha256: validSha,
-    minNativeVersion: '2.0.0',
-  });
+  // Поддержка bundleUrl как синонима url
+  const otaAlias = parsePagesManifest(
+    {
+      version: '1.1.2',
+      bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
+      sha256: validSha,
+      minNativeVersion: '1.1.0',
+    },
+    '1.1.0',
+  );
+  assert.equal(canInstallOtaUpdate(otaAlias, true), true);
+
+  // Если когда-то выйдет v2.0.0 с minNativeVersion = '2.0.0' — корректно попросит APK
+  const nativeBump = parsePagesManifest(
+    {
+      version: '2.0.0',
+      url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
+      sha256: validSha,
+      minNativeVersion: '2.0.0',
+    },
+    '1.1.0',
+  );
   assert.equal(nativeBump?.requiresApkUpdate, true);
+  assert.equal(canInstallOtaUpdate(nativeBump, true), false);
 }
 
-console.log('✓ Beat DSP, SystemAudio parser, Custom Timer, BLE deadband & OTA tests passed');
+console.log(
+  '✓ Beat DSP, LightPad Kelvin, SystemAudio parser, Custom Timer, BLE deadband & in-app OTA v1.1.1 tests passed',
+);

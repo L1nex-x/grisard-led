@@ -1,17 +1,22 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
+/**
+ * НЕ поднимать при веб/UI-релизах!
+ * Пока minNativeVersion <= NATIVE_SCHEMA_VERSION ("1.1.0"), обновление прилетает
+ * по воздуху (OTA) прямо внутри приложения без переустановки APK.
+ */
 export const NATIVE_SCHEMA_VERSION = '1.1.0';
 
-/** Прямой канал OTA на GitHub Pages (HTTP 200 без редиректов и rate-limit GitHub API) */
+/** Прямой канал OTA на GitHub Pages (HTTP 200 без 302-редиректов и без rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';
 export const GITHUB_RELEASES_API =
   'https://api.github.com/repos/L1nex-x/grisard-led/releases/latest';
 export const GITHUB_LATEST_RELEASE_URL = 'https://github.com/L1nex-x/grisard-led/releases/latest';
 
-const CACHE_KEY = 'grisard_update_check_v1';
-const CHECK_TTL_MS = 3 * 60 * 60 * 1000;
+const CACHE_KEY = 'grisard_update_check_v2';
+const CHECK_TTL_MS = 10 * 60 * 1000; // Тихая автопроверка не чаще раза в 10 минут
 
 export type OtaInstallStage = 'downloading' | 'extracting' | 'applying';
 
@@ -25,7 +30,7 @@ export interface AppUpdateInfo {
   otaZipUrl: string | null;
   /** 64-символьный hex SHA-256 архива — обязателен для @capgo/capacitor-updater v9 */
   otaSha256: string | null;
-  /** Если обновление требует нативных изменений (AndroidManifest/MainActivity), нужен APK */
+  /** true только если релиз требует новой нативной оболочки (minNativeVersion > NATIVE_SCHEMA_VERSION) */
   requiresApkUpdate: boolean;
   source: 'pages' | 'github-release';
   publishedAt: string | null;
@@ -36,9 +41,10 @@ interface CachedCheck {
   latest: AppUpdateInfo | null;
 }
 
-interface PagesOtaManifest {
+export interface PagesOtaManifest {
   version?: string;
   url?: string;
+  bundleUrl?: string;
   sha256?: string;
   minNativeVersion?: string;
   notes?: string;
@@ -92,17 +98,25 @@ export function isNewerVersion(remote: string, current: string): boolean {
   return false;
 }
 
-/** Обязательно вызывается при запуске, чтобы Capgo подтвердил исправность текущего OTA-бандла */
+/** Проверяет, может ли обновление быть установлено бесшовно внутри приложения через OTA */
+export function canInstallOtaUpdate(
+  update: AppUpdateInfo | null,
+  isNative = Capacitor.isNativePlatform(),
+): boolean {
+  return Boolean(isNative && update?.otaZipUrl && update?.otaSha256 && !update?.requiresApkUpdate);
+}
+
+/** Обязательно вызывается при старте, чтобы Capgo подтвердил исправность текущего OTA-бандла */
 export async function notifyNativeAppReady(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
   try {
     await CapacitorUpdater.notifyAppReady();
   } catch {
-    // Игнорируем вне нативной среды
+    // Безопасно игнорируем вне поддерживаемой среды
   }
 }
 
-/** Возвращает актуальную запущенную версию с учётом применённого OTA-бандла */
+/** Возвращает текущую активную версию с учётом применённого OTA-бандла */
 export async function getRunningAppVersion(): Promise<string> {
   if (!Capacitor.isNativePlatform()) return APP_VERSION;
   try {
@@ -142,7 +156,7 @@ function writeCache(data: CachedCheck): void {
 async function fetchJsonWithTimeout<T>(
   url: string,
   headers?: Record<string, string>,
-  timeoutMs = 6500,
+  timeoutMs = 7000,
 ): Promise<{ ok: boolean; status: number; data?: T }> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -160,22 +174,26 @@ async function fetchJsonWithTimeout<T>(
   }
 }
 
-export function parsePagesManifest(data: PagesOtaManifest): AppUpdateInfo | null {
+export function parsePagesManifest(
+  data: PagesOtaManifest,
+  currentNativeSchema = NATIVE_SCHEMA_VERSION,
+): AppUpdateInfo | null {
   if (!data?.version) return null;
   const version = cleanVersion(data.version);
   if (!version) return null;
 
   const sha256 = normalizeSha256(data.sha256);
-  const url = typeof data.url === 'string' && data.url.startsWith('https://') ? data.url : null;
+  const rawUrl = data.url ?? data.bundleUrl;
+  const url = typeof rawUrl === 'string' && rawUrl.startsWith('https://') ? rawUrl : null;
   const requiresApkUpdate = Boolean(
-    data.minNativeVersion && isNewerVersion(data.minNativeVersion, NATIVE_SCHEMA_VERSION),
+    data.minNativeVersion && isNewerVersion(data.minNativeVersion, currentNativeSchema),
   );
 
   return {
     version,
     tagName: `v${version}`,
     title: `Grisard LED v${version}`,
-    notes: (data.notes || 'Улучшения BLE-движка, музыкального режима и стабильности.').trim(),
+    notes: (data.notes || 'Обновление интерфейса, контроллера света и стабильности.').trim(),
     releaseUrl:
       data.releaseUrl || `https://github.com/L1nex-x/grisard-led/releases/tag/v${version}`,
     apkUrl:
@@ -236,8 +254,8 @@ async function fetchFromGitHubReleases(): Promise<{ info: AppUpdateInfo | null; 
 }
 
 /**
- * Проверяет наличие свежего обновления:
- * 1) прямой манифест GitHub Pages (ota/manifest.json с SHA-256 без rate-limit);
+ * Проверяет наличие свежего обновления (1 в 1 со схемой «Формы»):
+ * 1) прямой манифест GitHub Pages (ota/manifest.json с SHA-256 и cache-busting);
  * 2) резервно — GitHub Releases API.
  */
 export async function checkForAppUpdate(force = false): Promise<{
@@ -314,6 +332,32 @@ export async function checkForAppUpdate(force = false): Promise<{
   }
 }
 
+function extractErrorDetails(err: unknown): string {
+  if (!err) return 'Неизвестная ошибка';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error) {
+    const extra = err as Error & { code?: string };
+    const codePart = extra.code ? `[${extra.code}] ` : '';
+    return `${codePart}${err.message}`;
+  }
+  if (typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    const code = typeof obj.code === 'string' ? `[${obj.code}] ` : '';
+    const msg =
+      typeof obj.message === 'string'
+        ? obj.message
+        : typeof obj.errorMessage === 'string'
+          ? obj.errorMessage
+          : JSON.stringify(obj);
+    return `${code}${msg}`;
+  }
+  return String(err);
+}
+
+/**
+ * Скачивает веб-бандл через @capgo/capacitor-updater@9 с обязательной проверкой SHA-256
+ * и применяет обновление прямо внутри приложения без переустановки APK.
+ */
 export async function installOtaUpdate(
   update: AppUpdateInfo,
   onProgress?: (percent: number, stage: OtaInstallStage) => void,
@@ -330,7 +374,7 @@ export async function installOtaUpdate(
   if (!update.otaZipUrl || !update.otaSha256) {
     return {
       ok: false,
-      error: 'В этом релизе нет OTA-пакета с SHA-256. Скачайте APK напрямую ниже.',
+      error: 'В манифесте нет OTA-пакета с SHA-256. Можно установить APK напрямую.',
     };
   }
 
@@ -364,6 +408,7 @@ export async function installOtaUpdate(
       listener = null;
     }
 
+    // Применяем бандл — Capgo v9 сразу перезагружает WebView на новую версию
     await CapacitorUpdater.set({ id: bundle.id });
     return { ok: true };
   } catch (err) {
@@ -374,11 +419,20 @@ export async function installOtaUpdate(
         // ignore
       }
     }
-    const details = err instanceof Error ? err.message : String(err);
+    const details = extractErrorDetails(err);
+    const fullDetails = [
+      details,
+      lastNativeFailure ? `Event: ${lastNativeFailure}` : null,
+      `Source: ${update.source} (${update.otaZipUrl})`,
+      `Version: ${update.version}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
     return {
       ok: false,
       error: 'Не удалось применить OTA-обновление. Можно скачать APK напрямую ниже.',
-      technicalDetails: [details, lastNativeFailure].filter(Boolean).join('\n'),
+      technicalDetails: fullDetails,
     };
   }
 }

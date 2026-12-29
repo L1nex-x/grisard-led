@@ -3,7 +3,6 @@ import {
   Bluetooth,
   BluetoothSearching,
   Check,
-  Download,
   Info,
   Radio,
   RefreshCw,
@@ -23,12 +22,7 @@ import type {
 } from '../ble/types';
 import { ModalDialog } from '../design-system/ModalDialog';
 import { ToggleSwitch } from '../design-system/ToggleSwitch';
-import {
-  type AppUpdateInfo,
-  checkForAppUpdate,
-  GITHUB_LATEST_RELEASE_URL,
-} from '../storage/updater';
-import { isNativeAndroid } from '../utils/native';
+import { type AppUpdateInfo, checkForAppUpdate } from '../storage/updater';
 
 interface DeviceSheetProps {
   open: boolean;
@@ -53,6 +47,10 @@ interface DeviceSheetProps {
   onToggleHaptics: () => void;
 }
 
+/**
+ * Шторка подключения, калибровки и обновлений — все технические детали
+ * (протоколы BLE, порядок RGB-каналов, HEX-пакет, версия и OTA) собраны здесь.
+ */
 export const DeviceSheet = memo(function DeviceSheet({
   open,
   onClose,
@@ -98,7 +96,6 @@ export const DeviceSheet = memo(function DeviceSheet({
   };
 
   const visibleDevices = showAllBle ? ble.scanResults : ble.scanResults.filter((d) => d.isKnownLed);
-
   const previewPacketHex = bytesToHex(
     buildColorPacket(ble.protocol, currentColor, brightness, channelOrder),
   );
@@ -107,23 +104,23 @@ export const DeviceSheet = memo(function DeviceSheet({
     <ModalDialog
       open={open}
       onClose={onClose}
-      title="Лента и калибровка"
+      title="Лента и настройки"
       subtitle={
         ble.device
-          ? `${ble.isDemo ? 'Демо' : 'Подключено'}: ${ble.device.name} (${ble.protocol})`
+          ? `${ble.isDemo ? 'Демо-режим' : 'Подключено'}: ${ble.device.name}`
           : 'Выберите Bluetooth-контроллер ленты'
       }
     >
       {() => (
         <div className="space-y-5">
-          {/* Блок подключения и сканера */}
-          <section className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
+          {/* Подключение и сканер */}
+          <section className="space-y-2.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 data-testid="scan-ble-button"
                 onClick={ble.isScanning ? onStopScan : onStartScan}
-                className="btn-primary inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-[10px] px-4 text-[13.5px] font-semibold"
+                className="btn-primary inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[14px] px-4 text-[14px] font-semibold"
               >
                 {ble.isScanning ? (
                   <>
@@ -143,7 +140,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                   type="button"
                   data-testid="disconnect-ble-button"
                   onClick={onDisconnect}
-                  className="btn-subtle inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] px-3.5 text-[13.5px] font-semibold"
+                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[14px] px-4 text-[14px] font-semibold"
                 >
                   <Unplug className="h-4 w-4" aria-hidden="true" />
                   Отключить
@@ -153,10 +150,10 @@ export const DeviceSheet = memo(function DeviceSheet({
                   type="button"
                   data-testid="enable-demo-button"
                   onClick={onEnableDemo}
-                  className="btn-subtle inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] px-3.5 text-[13.5px] font-semibold"
+                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[14px] px-4 text-[14px] font-semibold"
                 >
                   <Radio className="h-4 w-4" aria-hidden="true" />
-                  Демо-режим
+                  Демо
                 </button>
               )}
             </div>
@@ -165,7 +162,7 @@ export const DeviceSheet = memo(function DeviceSheet({
               <button
                 type="button"
                 onClick={onConnectWebBluetooth}
-                className="btn-outline flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13.5px] font-semibold"
+                className="btn-tonal flex h-10 w-full items-center justify-center gap-2 rounded-[14px] text-[13.5px] font-semibold"
               >
                 <Bluetooth className="h-4 w-4" aria-hidden="true" />
                 Подключить через Web Bluetooth
@@ -173,16 +170,15 @@ export const DeviceSheet = memo(function DeviceSheet({
             ) : null}
 
             {ble.lastError ? (
-              <div className="rounded-[10px] border border-terracotta/40 bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
+              <div className="rounded-[14px] bg-terracotta-soft px-4 py-3 text-[13px] text-terracotta-bright">
                 {ble.lastError}
               </div>
             ) : null}
 
-            {/* Тумблер «Показать все BLE-устройства» */}
-            <div className="recessed-well flex items-center justify-between gap-3 rounded-[10px] px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-3 rounded-[16px] bg-surface-2 px-4 py-3">
               <div className="min-w-0">
-                <p className="text-[13.5px] font-semibold text-ink">Показать все BLE-устройства</p>
-                <p className="text-[13px] text-ink-muted">Если контроллер назван нестандартно</p>
+                <p className="text-[14px] font-semibold text-ink">Показать все BLE-устройства</p>
+                <p className="text-[13px] text-ink-muted">Если лента названа нестандартно</p>
               </div>
               <ToggleSwitch
                 checked={showAllBle}
@@ -191,7 +187,6 @@ export const DeviceSheet = memo(function DeviceSheet({
               />
             </div>
 
-            {/* Список найденных устройств */}
             {visibleDevices.length > 0 ? (
               <ul className="space-y-2" data-testid="ble-device-list">
                 {visibleDevices.map((dev) => {
@@ -202,32 +197,32 @@ export const DeviceSheet = memo(function DeviceSheet({
                         type="button"
                         data-testid={`ble-device-${dev.deviceId}`}
                         onClick={() => onConnectDevice(dev)}
-                        className={`pressable flex w-full items-center justify-between gap-3 rounded-[10px] border px-3.5 py-3 text-left ${
-                          isCurrent ? 'border-accent/60 bg-accent-soft' : 'border-line bg-well/75'
+                        className={`pressable flex w-full items-center justify-between gap-3 rounded-[16px] px-4 py-3 text-left ${
+                          isCurrent ? 'bg-accent-soft' : 'bg-surface-2'
                         }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[14px] font-semibold text-ink">
+                            <span className="truncate text-[14.5px] font-semibold text-ink">
                               {dev.name}
                             </span>
                             {dev.detectedProtocol ? (
-                              <span className="font-mono-tech shrink-0 text-[12.5px] text-ink-muted">
+                              <span className="shrink-0 text-[12.5px] text-ink-muted">
                                 {dev.detectedProtocol}
                               </span>
                             ) : null}
                           </div>
-                          <p className="font-mono-tech mt-0.5 truncate text-[12.5px] text-ink-subtle">
+                          <p className="font-mono-timer mt-0.5 truncate text-[12px] text-ink-subtle">
                             {dev.deviceId}
                             {typeof dev.rssi === 'number' ? ` · ${dev.rssi} дБм` : ''}
                           </p>
                         </div>
                         {isCurrent ? (
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-accent text-accent-on">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-accent-on">
                             <Check className="h-4 w-4 stroke-[2.6]" aria-hidden="true" />
                           </span>
                         ) : (
-                          <span className="shrink-0 text-[13px] font-semibold text-accent-bright">
+                          <span className="shrink-0 text-[13.5px] font-semibold text-accent-bright">
                             Выбрать
                           </span>
                         )}
@@ -239,50 +234,36 @@ export const DeviceSheet = memo(function DeviceSheet({
             ) : ble.scanCompleted && !ble.isScanning ? (
               <div
                 data-testid="ble-not-found-hint"
-                className="recessed-well space-y-1.5 rounded-[10px] p-3.5 text-[13px] leading-relaxed text-ink-muted"
+                className="space-y-1.5 rounded-[16px] bg-surface-2 p-4 text-[13px] leading-relaxed text-ink-muted"
               >
                 <div className="flex items-center gap-2 font-semibold text-ink">
                   <Info className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
                   <span>Лента не найдена</span>
                 </div>
                 <p>
-                  Проверьте, что лента подключена к питанию, на телефоне включён Bluetooth, а на
-                  блоке контроллера есть значок Bluetooth или QR-код приложения. Если контроллер
-                  работает только от ИК-пульта, по Bluetooth он не появится.
+                  Проверьте питание ленты, включённый Bluetooth и наличие значка Bluetooth или QR на
+                  блоке контроллера. Если контроллер работает только от ИК-пульта, по Bluetooth он
+                  не появится.
                 </p>
               </div>
-            ) : null}
-
-            {visibleDevices.length > 0 ? (
-              <details className="disclosure rounded-[10px] border border-line px-3.5 py-2.5 text-[13px] text-ink-muted">
-                <summary className="flex items-center justify-between gap-2 font-semibold text-ink-muted">
-                  <span>Не видите свою ленту Grisard?</span>
-                  <Info className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
-                </summary>
-                <p className="mt-2 leading-relaxed">
-                  Проверьте питание ленты, включённый Bluetooth и наличие значка Bluetooth или QR на
-                  белом блоке контроллера. Если на контроллере только ИК-датчик под пульт, по
-                  Bluetooth она не определяется.
-                </p>
-              </details>
             ) : null}
           </section>
 
-          {/* Калибровка порядка каналов RGB (в 1 тап) */}
-          <section className="space-y-2.5 border-t border-line pt-4">
-            <div className="flex items-center justify-between gap-2">
+          {/* Калибровка порядка каналов RGB */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
               <div className="flex items-center gap-2">
                 <SlidersHorizontal className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-                <h3 className="text-[14px] font-semibold text-ink">Порядок каналов RGB</h3>
+                <h3 className="text-[14.5px] font-semibold text-ink">Калибровка каналов</h3>
               </div>
-              <span className="font-mono-tech text-[13px] font-semibold text-accent-bright">
+              <span className="font-mono-timer text-[13px] font-semibold text-accent-bright">
                 {channelOrder}
               </span>
             </div>
-            <p className="text-[13px] text-ink-muted">
-              Если нажимаете зелёный, а горит синий или красный, переключите раскладку каналов:
+            <p className="px-0.5 text-[13px] text-ink-muted">
+              Если на экране зелёный, а лента светится синим, выберите нужный порядок:
             </p>
-            <fieldset className="m-0 grid grid-cols-3 gap-px overflow-hidden rounded-[10px] border border-line bg-line p-0">
+            <fieldset className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0">
               <legend className="sr-only">Калибровка порядка каналов RGB</legend>
               {CHANNEL_ORDERS.map((order) => {
                 const active = channelOrder === order;
@@ -290,8 +271,8 @@ export const DeviceSheet = memo(function DeviceSheet({
                   <label
                     key={order}
                     data-testid={`channel-order-${order}`}
-                    className={`pressable font-mono-tech flex h-10 cursor-pointer items-center justify-center text-[13.5px] font-semibold has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-[-2px] has-[:focus-visible]:outline-accent-bright ${
-                      active ? 'bg-accent-soft text-accent-bright' : 'bg-well text-ink'
+                    className={`pressable font-mono-timer flex h-10 cursor-pointer items-center justify-center rounded-[12px] text-[13.5px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+                      active ? 'bg-accent-soft text-accent-bright' : 'bg-surface-2 text-ink'
                     }`}
                   >
                     <input
@@ -307,51 +288,55 @@ export const DeviceSheet = memo(function DeviceSheet({
                 );
               })}
             </fieldset>
-            <p
-              data-testid="packet-preview-hex"
-              className="recessed-well font-mono-tech rounded-[9px] px-3 py-2 text-[12.5px] text-ink-muted"
-            >
-              Пакет: <span className="font-semibold text-ink">{previewPacketHex}</span>
-            </p>
-          </section>
 
-          {/* Выбор протокола контроллера */}
-          <section className="space-y-2.5 border-t border-line pt-4">
-            <h3 className="text-[14px] font-semibold text-ink">Протокол контроллера</h3>
-            <fieldset className="m-0 grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-line bg-line p-0">
-              <legend className="sr-only">Протокол контроллера</legend>
-              {(
-                [
-                  { id: 'auto' as const, label: 'Авто' },
-                  ...PROTOCOL_LIST.map((p) => ({ id: p.id, label: p.shortLabel })),
-                ] as const
-              ).map((item) => {
-                const active = protocolOverride === item.id;
-                return (
-                  <label
-                    key={item.id}
-                    data-testid={`protocol-${item.id}`}
-                    className={`pressable flex h-10 cursor-pointer items-center justify-center px-3 text-[13px] font-semibold has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-[-2px] has-[:focus-visible]:outline-accent-bright ${
-                      active ? 'bg-accent-soft text-accent-bright' : 'bg-well text-ink'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="protocol-override"
-                      value={item.id}
-                      checked={active}
-                      onChange={() => onChangeProtocol(item.id)}
-                      className="sr-only"
-                    />
-                    <span>{item.label}</span>
-                  </label>
-                );
-              })}
-            </fieldset>
+            <details className="disclosure rounded-[14px] bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
+              <summary className="flex items-center justify-between gap-2 font-medium text-ink-muted">
+                <span>Протокол и диагностика пакетов</span>
+                <Info className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
+              </summary>
+              <div className="mt-3 space-y-2.5">
+                <fieldset className="m-0 grid grid-cols-2 gap-1.5 border-0 p-0">
+                  <legend className="sr-only">Протокол контроллера</legend>
+                  {(
+                    [
+                      { id: 'auto' as const, label: 'Авто' },
+                      ...PROTOCOL_LIST.map((p) => ({ id: p.id, label: p.shortLabel })),
+                    ] as const
+                  ).map((item) => {
+                    const active = protocolOverride === item.id;
+                    return (
+                      <label
+                        key={item.id}
+                        data-testid={`protocol-${item.id}`}
+                        className={`pressable flex h-9 cursor-pointer items-center justify-center rounded-[11px] px-2.5 text-[13px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
+                          active ? 'bg-accent-soft text-accent-bright' : 'bg-canvas/70 text-ink'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="protocol-override"
+                          value={item.id}
+                          checked={active}
+                          onChange={() => onChangeProtocol(item.id)}
+                          className="sr-only"
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    );
+                  })}
+                </fieldset>
+                <p
+                  data-testid="packet-preview-hex"
+                  className="font-mono-timer rounded-[11px] bg-canvas/70 px-3 py-2 text-[12px] text-ink-muted"
+                >
+                  Пакет ({ble.protocol}): <span className="text-ink">{previewPacketHex}</span>
+                </p>
+              </div>
+            </details>
           </section>
 
           {/* Виброотклик */}
-          <section className="flex items-center justify-between gap-3 border-t border-line pt-4">
+          <section className="flex items-center justify-between gap-3 rounded-[16px] bg-surface-2 px-4 py-3">
             <div className="flex items-center gap-2.5">
               <Vibrate className="h-4 w-4 text-accent-bright" aria-hidden="true" />
               <span className="text-[14px] font-semibold text-ink">Тактильный отклик</span>
@@ -363,25 +348,23 @@ export const DeviceSheet = memo(function DeviceSheet({
             />
           </section>
 
-          {/* Версия и OTA / APK обновления */}
+          {/* Обновления внутри приложения (OTA как в «Форме») */}
           <section
             data-testid="ota-update-section"
-            className="space-y-2.5 border-t border-line pt-4"
+            className="space-y-2.5 rounded-[18px] bg-surface-2 p-4"
           >
             <div className="flex items-center justify-between gap-2.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-accent-soft text-accent-bright">
-                  <ArrowUpCircle className="h-4 w-4" aria-hidden="true" />
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-bright">
+                  <ArrowUpCircle className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
-                  <p className="font-mono-tech truncate text-[13.5px] font-semibold text-ink">
+                  <p className="truncate text-[14px] font-semibold text-ink tabular-nums">
                     {availableUpdate
                       ? `Доступна v${availableUpdate.version}`
                       : `Grisard LED v${runningVersion}`}
                   </p>
-                  <p className="text-[13px] text-ink-muted">
-                    {isNativeAndroid() ? 'OTA-обновления и APK' : 'Релизы и Android APK'}
-                  </p>
+                  <p className="text-[13px] text-ink-muted">Обновление прямо в приложении</p>
                 </div>
               </div>
               <button
@@ -389,7 +372,9 @@ export const DeviceSheet = memo(function DeviceSheet({
                 data-testid="check-updates-button"
                 disabled={checkingUpdate}
                 onClick={() => void handleCheckUpdates()}
-                className="btn-subtle inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[9px] px-3 text-[13px] font-semibold disabled:opacity-60"
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold disabled:opacity-60 ${
+                  availableUpdate ? 'btn-primary' : 'btn-tonal bg-surface'
+                }`}
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
@@ -402,24 +387,11 @@ export const DeviceSheet = memo(function DeviceSheet({
             {updateNote ? (
               <p
                 data-testid="update-note"
-                className="recessed-well rounded-[9px] px-3 py-2 text-[13px] text-ink-muted"
+                className="rounded-[12px] bg-canvas/65 px-3 py-2 text-[13px] text-ink-muted"
               >
                 {updateNote}
               </p>
             ) : null}
-
-            <a
-              href={availableUpdate?.apkUrl ?? GITHUB_LATEST_RELEASE_URL}
-              target="_blank"
-              rel="noreferrer"
-              data-testid="download-apk-link"
-              className="btn-outline flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13px] font-semibold text-ink-muted"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              {availableUpdate
-                ? `Скачать Grisard-LED-v${availableUpdate.version}.apk`
-                : 'Скачать Android APK (GitHub Releases)'}
-            </a>
           </section>
         </div>
       )}

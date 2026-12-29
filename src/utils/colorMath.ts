@@ -91,20 +91,20 @@ export function rgbToHsv({ r, g, b }: RgbColor): HsvColor {
   return { h: Math.round(h) % 360, s: Math.round(s), v: Math.round(v) };
 }
 
-/** Человеческое русское название оттенка по RGB для спокойной подписи под цветовым кругом */
+/** Человеческое русское название оттенка по RGB */
 export function describeRgbColor(rgb: RgbColor): string {
   const { h, s, v } = rgbToHsv(rgb);
   if (v <= 8) return 'Выключен';
-  if (s <= 11) return 'Чистый белый';
-  if (s <= 26) {
-    if (h >= 20 && h <= 65) return 'Тёплый белый';
-    if (h >= 190 && h <= 245) return 'Холодный белый';
+  if (s <= 11) return 'Нейтральный белый';
+  if (s <= 28) {
+    if (h >= 18 && h <= 68) return 'Тёплый белый';
+    if (h >= 190 && h <= 245) return 'Дневной белый';
     return 'Мягкий свет';
   }
   if (h < 14 || h >= 346) return 'Красный';
   if (h < 34) return 'Оранжевый';
   if (h < 54) return 'Янтарный';
-  if (h < 76) return 'Жёлтый';
+  if (h < 76) return 'Тёплое золото';
   if (h < 118) return 'Лаймовый';
   if (h < 152) return 'Зелёный';
   if (h < 176) return 'Мятный';
@@ -114,6 +114,59 @@ export function describeRgbColor(rgb: RgbColor): string {
   if (h < 292) return 'Фиолетовый';
   if (h < 326) return 'Пурпурный';
   return 'Розовый';
+}
+
+export const MIN_KELVIN = 2200;
+export const MAX_KELVIN = 6500;
+
+/**
+ * Переводит цветовую температуру по Кельвину (2200K свеча .. 6500K дневной) в RGB,
+ * адаптированный под светодиодные RGB-ленты (метод Tanner Helland + тонкая подстройка чистоты).
+ */
+export function kelvinToRgb(kelvin: number, warmthDepth = 0.65): RgbColor {
+  const k = Math.max(MIN_KELVIN, Math.min(MAX_KELVIN, kelvin));
+  const temp = k / 100;
+
+  let r: number;
+  let g: number;
+  let b: number;
+
+  if (temp <= 66) {
+    r = 255;
+    g = 99.4708025861 * Math.log(temp) - 161.1195681661;
+    b = temp <= 19 ? 0 : 138.5177312231 * Math.log(temp - 10) - 305.0447927307;
+  } else {
+    r = 329.698727446 * (temp - 60) ** -0.1332047592;
+    g = 288.1221695283 * (temp - 60) ** -0.0755148492;
+    b = 255;
+  }
+
+  const baseR = Math.max(0, Math.min(255, r));
+  const baseG = Math.max(0, Math.min(255, g));
+  const baseB = Math.max(0, Math.min(255, b));
+
+  // По вертикали полотна «Белый» можно мягко сдвигать оттенок от чистого белого к насыщенному
+  const depth = Math.max(0.25, Math.min(1, warmthDepth));
+  return {
+    r: Math.round(255 + (baseR - 255) * depth),
+    g: Math.round(255 + (baseG - 255) * depth),
+    b: Math.round(255 + (baseB - 255) * depth),
+  };
+}
+
+/** Приблизительно восстанавливает температуру Кельвина по RGB для позиции линзы в режиме «Белый» */
+export function rgbToKelvinApprox(rgb: RgbColor): number {
+  const diff = (rgb.b - rgb.r) / 255; // -1 (очень тёплый) .. +0.25 (холодный)
+  const norm = Math.max(0, Math.min(1, (diff + 0.68) / 0.78));
+  return Math.round((MIN_KELVIN + norm * (MAX_KELVIN - MIN_KELVIN)) / 50) * 50;
+}
+
+export function describeKelvin(kelvin: number): string {
+  const k = Math.round(kelvin / 100) * 100;
+  if (k <= 2600) return `Свечной · ${k}K`;
+  if (k <= 3300) return `Тёплый · ${k}K`;
+  if (k <= 4600) return `Нейтральный · ${k}K`;
+  return `Дневной · ${k}K`;
 }
 
 /* ==================== OKLab / OKLCH перцептивная гармония (в духе «Формы») ==================== */
@@ -274,20 +327,20 @@ export function computeHarmonizedAccent(
   powerOn: boolean,
 ): AccentTokens {
   const isDark = theme === 'dark';
-  const surfaceRgb = hexToRgb(isDark ? '#17181b' : '#f6f4ef');
-  const raisedRgb = hexToRgb(isDark ? '#212328' : '#e3dfd6');
+  const surfaceRgb = hexToRgb(isDark ? '#151518' : '#eae8e2');
+  const raisedRgb = hexToRgb(isDark ? '#1f1f24' : '#ffffff');
 
   const rawOklch = rgbToOklch(rgb);
   // Для почти ахроматичных цветов (белый/холодный белый) или выключенной ленты держим тёплый янтарь
   const useFallback = !powerOn || rawOklch.c < 0.035;
   const sourceOklch: OklchColor = useFallback
-    ? { l: isDark ? 0.7 : 0.52, c: 0.14, h: 56 }
+    ? { l: isDark ? 0.72 : 0.52, c: 0.135, h: 62 }
     : rawOklch;
 
   const accentOklch: OklchColor = isDark
     ? {
-        l: Math.max(0.62, Math.min(0.76, sourceOklch.l)),
-        c: Math.min(0.16, Math.max(0.08, sourceOklch.c * 0.8)),
+        l: Math.max(0.64, Math.min(0.77, sourceOklch.l)),
+        c: Math.min(0.155, Math.max(0.08, sourceOklch.c * 0.82)),
         h: sourceOklch.h,
       }
     : {
@@ -295,12 +348,12 @@ export function computeHarmonizedAccent(
           0.42,
           Math.min(0.54, sourceOklch.l > 0.56 ? sourceOklch.l - 0.16 : sourceOklch.l),
         ),
-        c: Math.min(0.155, Math.max(0.08, sourceOklch.c * 0.84)),
+        c: Math.min(0.15, Math.max(0.08, sourceOklch.c * 0.84)),
         h: sourceOklch.h,
       };
 
   const accentRgb = oklchToRgb(accentOklch);
-  const softRgb = mixOklab(surfaceRgb, accentRgb, isDark ? 0.2 : 0.15);
+  const softRgb = mixOklab(surfaceRgb, accentRgb, isDark ? 0.2 : 0.16);
 
   const brightSeed: OklchColor = isDark
     ? { l: Math.min(0.86, accentOklch.l + 0.09), c: accentOklch.c * 0.9, h: accentOklch.h }
@@ -329,7 +382,7 @@ export function applyRootThemeAndAccent(theme: AppTheme, rgb: RgbColor, powerOn:
   }
   const themeColorMeta = document.querySelector('meta[name="theme-color"]');
   if (themeColorMeta) {
-    themeColorMeta.setAttribute('content', theme === 'light' ? '#eae7e0' : '#0e0f11');
+    themeColorMeta.setAttribute('content', theme === 'light' ? '#f5f4f0' : '#0b0b0d');
   }
 
   const tokens = computeHarmonizedAccent(rgb, theme, powerOn);

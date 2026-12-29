@@ -184,33 +184,33 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
-      <div className="flex shrink-0 justify-center pt-2.5 pb-1" aria-hidden="true">
-        <span className="h-[3px] w-9 rounded-[2px] bg-line-strong" />
+      <div className="flex shrink-0 justify-center pt-3 pb-1" aria-hidden="true">
+        <span className="h-1 w-9 rounded-full bg-ink-subtle/45" />
       </div>
 
-      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 pt-1.5 pb-3.5">
+      <div className="flex shrink-0 items-start justify-between gap-3 px-5 pt-2 pb-3.5">
         <div className="min-w-0 flex-1">
           <h2
             id={titleId}
-            className="text-[19px] leading-tight font-semibold tracking-[-0.02em] text-ink"
+            className="text-[20px] leading-tight font-semibold tracking-[-0.02em] text-ink"
           >
             {title}
           </h2>
           {subtitle ? (
-            <p className="mt-0.5 text-[13px] leading-snug text-ink-muted">{subtitle}</p>
+            <p className="mt-0.5 text-[13.5px] leading-snug text-ink-muted">{subtitle}</p>
           ) : null}
         </div>
         <button
           type="button"
           onClick={requestClose}
           aria-label="Закрыть"
-          className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] text-ink-muted"
+          className="btn-tonal flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-muted"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div ref={bodyRef} className="safe-bottom-sheet overflow-y-auto px-5 pt-4">
+      <div ref={bodyRef} className="safe-bottom-sheet overflow-y-auto px-5 pt-1">
         {mounted ? (typeof children === 'function' ? children() : children) : null}
       </div>
     </dialog>

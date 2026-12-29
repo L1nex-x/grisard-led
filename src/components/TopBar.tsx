@@ -1,4 +1,4 @@
-import { ChevronDown, Moon, Power, Sun, Timer } from 'lucide-react';
+import { ArrowUpCircle, ChevronDown, Moon, Power, Sun, Timer } from 'lucide-react';
 import { memo } from 'react';
 import type { BleStateSnapshot } from '../ble/types';
 import type { AppTheme } from '../storage/storage';
@@ -11,8 +11,9 @@ interface TopBarProps {
   timerRemainingSec: number | null;
   timerMode: TimerMode | null;
   timerClockLabel: string | null;
-  hasUpdateAvailable?: boolean;
+  updateVersion: string | null;
   onOpenDeviceSheet: () => void;
+  onOpenUpdateSheet: () => void;
   onOpenTimerSheet: () => void;
   onToggleTheme: () => void;
   onTogglePower: () => void;
@@ -25,8 +26,9 @@ export const TopBar = memo(function TopBar({
   timerRemainingSec,
   timerMode,
   timerClockLabel,
-  hasUpdateAvailable = false,
+  updateVersion,
   onOpenDeviceSheet,
+  onOpenUpdateSheet,
   onOpenTimerSheet,
   onToggleTheme,
   onTogglePower,
@@ -40,16 +42,15 @@ export const TopBar = memo(function TopBar({
           ? 'bg-accent status-pulse'
           : 'bg-ink-subtle';
 
-  const statusText =
+  // Спокойное человеческое название без технического мусора (протокол и ID живут в шторке настроек)
+  const titleText =
     ble.status === 'connected'
       ? (ble.device?.name ?? 'Лента')
-      : ble.status === 'demo'
-        ? `Демо · ${ble.device?.name ?? 'BLEDOM'}`
-        : ble.status === 'scanning'
-          ? 'Поиск…'
-          : ble.status === 'connecting'
-            ? 'Подключение…'
-            : 'Подключить';
+      : ble.status === 'scanning'
+        ? 'Поиск…'
+        : ble.status === 'connecting'
+          ? 'Подключение…'
+          : 'Лента';
 
   const hasTimer = timerRemainingSec !== null && timerRemainingSec > 0;
   const timerLabel = hasTimer
@@ -57,49 +58,51 @@ export const TopBar = memo(function TopBar({
     : null;
 
   return (
-    <header className="safe-top-header flex w-full shrink-0 items-center justify-between gap-2 px-4 pb-2">
-      {/* Углублённый аппаратный дисплей подключения и калибровки */}
+    <header className="safe-top-header flex w-full shrink-0 items-center justify-between gap-2 px-5 pb-2">
+      {/* Левая спокойная кнопка подключения и настроек (0 рамок) */}
       <button
         type="button"
         data-testid="connection-capsule"
         onClick={onOpenDeviceSheet}
-        aria-label={
-          hasUpdateAvailable
-            ? 'Устройство, калибровка Bluetooth и доступное обновление'
-            : 'Устройство и калибровка Bluetooth'
-        }
-        className="pressable recessed-well flex h-9 min-w-0 flex-1 max-w-[206px] items-center gap-2 rounded-[9px] px-2.5 text-left"
+        aria-label="Подключение ленты и настройки"
+        className="pressable -ml-1.5 flex h-10 min-w-0 max-w-[180px] items-center gap-2 rounded-full px-2 text-left"
       >
-        <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
-        <span className="truncate text-[13px] font-medium text-ink">{statusText}</span>
-        {hasUpdateAvailable ? (
-          <span
-            data-testid="update-dot"
-            aria-hidden="true"
-            className="h-[6px] w-[6px] shrink-0 rounded-full bg-accent-bright"
-          />
-        ) : null}
-        <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />
+        <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+        <span className="truncate text-[17px] font-semibold tracking-[-0.02em] text-ink">
+          {titleText}
+        </span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
       </button>
 
-      {/* Правая группа клавиш: Таймер, Тема и физический тумблер Питания */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* Правая группа: OTA-индикатор (если есть), Таймер, Тема и выразительная кнопка Питания */}
+      <div className="flex shrink-0 items-center gap-2">
+        {updateVersion ? (
+          <button
+            type="button"
+            data-testid="header-update-button"
+            onClick={onOpenUpdateSheet}
+            aria-label={`Доступно обновление v${updateVersion}`}
+            title={`Доступно обновление v${updateVersion}`}
+            className="pressable flex h-10 w-10 items-center justify-center rounded-full bg-accent-soft text-accent-bright"
+          >
+            <ArrowUpCircle className="h-[19px] w-[19px]" aria-hidden="true" />
+          </button>
+        ) : null}
+
         <button
           type="button"
           data-testid="timer-button"
           onClick={onOpenTimerSheet}
           aria-label={timerLabel ? `Таймер выключения: ${timerLabel}` : 'Таймер выключения'}
-          className={`pressable flex h-9 items-center justify-center gap-1.5 rounded-[9px] ${
-            hasTimer
-              ? 'border border-accent/60 bg-accent-soft px-2.5 text-accent-bright'
-              : 'hw-key w-9 text-ink-muted'
+          className={`pressable flex h-10 items-center justify-center gap-1.5 rounded-full ${
+            hasTimer ? 'bg-accent-soft px-3 text-accent-bright' : 'w-10 bg-surface text-ink-muted'
           }`}
         >
-          <Timer className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
+          <Timer className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
           {timerLabel ? (
             <span
               data-testid="timer-badge"
-              className="font-mono-tech text-[13px] font-medium leading-none"
+              className="font-mono-timer text-[13px] font-medium leading-none"
             >
               {timerLabel}
             </span>
@@ -111,12 +114,12 @@ export const TopBar = memo(function TopBar({
           data-testid="theme-toggle"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
-          className="hw-key flex h-9 w-9 items-center justify-center rounded-[9px] text-ink-muted"
+          className="pressable flex h-10 w-10 items-center justify-center rounded-full bg-surface text-ink-muted"
         >
           {theme === 'dark' ? (
-            <Sun className="h-[17px] w-[17px]" aria-hidden="true" />
+            <Sun className="h-[18px] w-[18px]" aria-hidden="true" />
           ) : (
-            <Moon className="h-[17px] w-[17px]" aria-hidden="true" />
+            <Moon className="h-[18px] w-[18px]" aria-hidden="true" />
           )}
         </button>
 
@@ -127,15 +130,9 @@ export const TopBar = memo(function TopBar({
           aria-pressed={power}
           aria-label={power ? 'Выключить ленту' : 'Включить ленту'}
           onClick={onTogglePower}
-          className="power-rocker flex h-9 min-w-[52px] items-center justify-center gap-1.5 rounded-[9px] px-3"
+          className="power-pill flex h-10 w-12 items-center justify-center rounded-full"
         >
-          <span
-            aria-hidden="true"
-            className={`h-[6px] w-[6px] rounded-full ${
-              power ? 'bg-accent-on/80' : 'bg-ink-subtle/60'
-            }`}
-          />
-          <Power className="h-[17px] w-[17px] stroke-[2.3]" aria-hidden="true" />
+          <Power className="h-[18px] w-[18px] stroke-[2.3]" aria-hidden="true" />
         </button>
       </div>
     </header>

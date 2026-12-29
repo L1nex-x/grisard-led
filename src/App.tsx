@@ -1,4 +1,4 @@
-import { Gauge, MoonStar, SunMedium } from 'lucide-react';
+import { SunMedium } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { audioEngine } from './audio/AudioEngine';
 import type { AudioSourceKind, MusicPaletteId, MusicSubMode } from './audio/types';
@@ -10,18 +10,18 @@ import type {
   RgbColor,
   StripMode,
 } from './ble/types';
+import { BottomDock, type DockTab } from './components/BottomDock';
+import { BrightnessBar } from './components/BrightnessBar';
 import { ColorSwatches } from './components/ColorSwatches';
 import { DeviceSheet } from './components/DeviceSheet';
-import { ModeStrip } from './components/ModeStrip';
+import { DynamicPanel } from './components/DynamicPanel';
+import { LightPad } from './components/LightPad';
 import { MusicPanel } from './components/MusicPanel';
-import { RgbColorWheel } from './components/RgbColorWheel';
-import { SceneStrip } from './components/SceneStrip';
-import { TactileSlider } from './components/TactileSlider';
+import { ScenesPanel } from './components/ScenesPanel';
 import { TimerSheet } from './components/TimerSheet';
 import { TopBar } from './components/TopBar';
 import { UpdateSheet } from './components/UpdateSheet';
 import { findMatchingScene, type ScenePreset } from './data/scenes';
-import { ToggleSwitch } from './design-system/ToggleSwitch';
 import { loadPersistedState, type PersistedAppState, savePersistedState } from './storage/storage';
 import { APP_VERSION, type AppUpdateInfo, checkForAppUpdate } from './storage/updater';
 import { applyRootThemeAndAccent, describeRgbColor, hexToRgb, rgbToHex } from './utils/colorMath';
@@ -39,21 +39,36 @@ import {
   SOFT_FADE_WINDOW_MS,
 } from './utils/timerMath';
 
+declare global {
+  interface Window {
+    __GRISARD_ENABLE_OTA_IN_PREVIEW__?: boolean;
+  }
+}
+
 export default function App() {
   const [state, setState] = useState<PersistedAppState>(() => loadPersistedState());
   const ble = useSyncExternalStore(bleManager.subscribe, bleManager.getSnapshot);
   const audio = useSyncExternalStore(audioEngine.subscribe, audioEngine.getSnapshot);
 
+  // Нижний док: Свет (по умолчанию — сверхчистый экран) · Сцены · Динамика · Музыка
+  const [dockTab, setDockTab] = useState<DockTab>(() => {
+    if (state.mode === 'music') return 'music';
+    if (state.mode !== 'static') return 'dynamic';
+    return 'light';
+  });
+  const lastDynamicModeRef = useRef<StripMode>(
+    state.mode !== 'static' && state.mode !== 'music' ? state.mode : 'smooth',
+  );
+
   const [deviceSheetOpen, setDeviceSheetOpen] = useState(false);
   const [timerSheetOpen, setTimerSheetOpen] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
 
-  // Встроенная проверка обновлений (GitHub Pages OTA + GitHub Releases APK)
+  // Бесшовная проверка OTA-обновлений (1 в 1 с «Формой»)
   const [runningVersion, setRunningVersion] = useState(APP_VERSION);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateSheetTarget, setUpdateSheetTarget] = useState<AppUpdateInfo | null>(null);
 
-  // Живой остаток активного таймера (в секундах)
   const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(() => {
     const t = state.activeTimer;
     if (!t) return null;
@@ -61,7 +76,6 @@ export default function App() {
     return rem > 0 ? rem : null;
   });
 
-  // Актуальные refs для 0-rerender колбэков драга на 120 Гц
   const stateRef = useRef(state);
   stateRef.current = state;
   const toastTimerRef = useRef<number | null>(null);
@@ -152,7 +166,7 @@ export default function App() {
     void syncNativeStatusBar(state.theme);
   }, [state.theme, state.color, state.power]);
 
-  // Отложенное сохранение в localStorage (не блокирует 120 Гц кадр) + flush при сворачивании
+  // Отложенное сохранение в localStorage + flush при сворачивании
   useEffect(() => {
     const timer = window.setTimeout(() => {
       savePersistedState(state);
@@ -171,22 +185,24 @@ export default function App() {
     void bleManager.autoConnectLastDevice(stateRef.current.lastDevice);
   }, []);
 
-  // Тихая фоновая проверка обновлений (пропускаем на localhost/127.0.0.1 для чистой сети в превью)
+  // Тихая фоновая проверка OTA-обновлений (пропускаем на localhost в обычном превью)
   useEffect(() => {
     const isLocalPreview =
       !isNativeAndroid() &&
       typeof window !== 'undefined' &&
+      !window.__GRISARD_ENABLE_OTA_IN_PREVIEW__ &&
       (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
     if (isLocalPreview) return;
 
+    const delay = window.__GRISARD_ENABLE_OTA_IN_PREVIEW__ ? 120 : 2200;
     const timer = window.setTimeout(() => {
-      void checkForAppUpdate(false).then((res) => {
+      void checkForAppUpdate(Boolean(window.__GRISARD_ENABLE_OTA_IN_PREVIEW__)).then((res) => {
         setRunningVersion(res.currentVersion);
         if (res.update) {
           setAvailableUpdate(res.update);
         }
       });
-    }, 2500);
+    }, delay);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -210,7 +226,7 @@ export default function App() {
     });
   }, [ble.device, ble.status, ble.protocol]);
 
-  // Перехват системной кнопки «Назад» Android для закрытия открытой шторки
+  // Перехват системной кнопки «Назад» Android
   useEffect(() => {
     return registerAndroidBackHandler(() => {
       if (updateSheetTarget) {
@@ -296,13 +312,52 @@ export default function App() {
     setState((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }));
   }, []);
 
-  /** 0-rerender троттлинг отправки RGB при движении пальца по кругу */
-  const handleWheelDrag = useCallback((rgb: RgbColor) => {
+  const handleDockChange = useCallback((nextTab: DockTab) => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setToastText(null);
+    setDockTab(nextTab);
+
+    if (nextTab === 'light' || nextTab === 'scenes') {
+      if (stateRef.current.mode !== 'static') {
+        setState((prev) => ({ ...prev, mode: 'static' }));
+        bleManager.sendMode(
+          'static',
+          stateRef.current.speed,
+          stateRef.current.color,
+          stateRef.current.brightness,
+        );
+      }
+      return;
+    }
+
+    if (nextTab === 'dynamic') {
+      const targetMode =
+        stateRef.current.mode !== 'static' && stateRef.current.mode !== 'music'
+          ? stateRef.current.mode
+          : lastDynamicModeRef.current;
+      lastDynamicModeRef.current = targetMode;
+      setState((prev) => ({ ...prev, mode: targetMode }));
+      bleManager.sendMode(
+        targetMode,
+        stateRef.current.speed,
+        stateRef.current.color,
+        stateRef.current.brightness,
+      );
+      return;
+    }
+
+    if (nextTab === 'music') {
+      setState((prev) => ({ ...prev, mode: 'music' }));
+    }
+  }, []);
+
+  /** 0-rerender троттлинг отправки RGB при движении пальца по 2D полотну */
+  const handlePadDrag = useCallback((rgb: RgbColor) => {
     bleManager.sendColor(rgb, stateRef.current.brightness, false);
   }, []);
 
-  /** Фиксация цвета и гарантированная финальная отправка пакета на pointerup */
-  const handleWheelCommit = useCallback((rgb: RgbColor) => {
+  /** Фиксация цвета и гарантированный flush на pointerup */
+  const handlePadCommit = useCallback((rgb: RgbColor) => {
     bleManager.sendColor(rgb, stateRef.current.brightness, true);
     setState((prev) => ({
       ...prev,
@@ -334,7 +389,7 @@ export default function App() {
       bleManager.sendPower(true);
       bleManager.sendColor(scene.color, scene.brightness, true);
       bleManager.sendBrightness(scene.color, scene.brightness, true);
-      showToast(`Сцена: ${scene.label} (${scene.brightness}%)`);
+      showToast(`${scene.label} · ${scene.brightness}%`);
     },
     [showToast],
   );
@@ -344,7 +399,7 @@ export default function App() {
     if (stateRef.current.activeTimer !== null) {
       fadeStartBrightnessRef.current = null;
       setState((prev) => ({ ...prev, activeTimer: null }));
-      showToast('Таймер затухания отменён');
+      showToast('Затухание отменено');
       return;
     }
     const endAtMs = computeDurationEndAt(Date.now(), 0, 15);
@@ -360,7 +415,7 @@ export default function App() {
         fadeStartBrightness: null,
       },
     }));
-    showToast('Ночник погаснет через 15 мин с затуханием');
+    showToast('Ночник погаснет через 15 мин');
   }, [showToast]);
 
   const handleAddCurrentSwatch = useCallback(() => {
@@ -368,7 +423,7 @@ export default function App() {
     const exists = stateRef.current.customSwatches.some((s) => s.hex === currentHex);
     if (exists) {
       triggerHaptic('light', stateRef.current.hapticsEnabled);
-      showToast('Этот цвет уже в избранных');
+      showToast('Этот цвет уже сохранён');
       return;
     }
     triggerHaptic('success', stateRef.current.hapticsEnabled);
@@ -391,12 +446,11 @@ export default function App() {
         ...prev,
         customSwatches: prev.customSwatches.filter((item) => item.id !== id),
       }));
-      showToast('Цвет удалён из избранных');
+      showToast('Цвет удалён');
     },
     [showToast],
   );
 
-  /** 0-rerender троттлинг яркости во время перетаскивания */
   const handleBrightnessDrag = useCallback((val: number) => {
     if (stateRef.current.mode === 'music') {
       audioEngine.updateRuntimeParams({ baseBrightness: val });
@@ -412,21 +466,18 @@ export default function App() {
     setState((prev) => ({ ...prev, brightness: val }));
   }, []);
 
-  const handleModeChange = useCallback((nextMode: StripMode) => {
+  const handleDynamicModeChange = useCallback((nextMode: StripMode) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    setToastText(null);
+    lastDynamicModeRef.current = nextMode;
     setState((prev) => ({ ...prev, mode: nextMode }));
-    if (nextMode !== 'music') {
-      bleManager.sendMode(
-        nextMode,
-        stateRef.current.speed,
-        stateRef.current.color,
-        stateRef.current.brightness,
-      );
-    }
+    bleManager.sendMode(
+      nextMode,
+      stateRef.current.speed,
+      stateRef.current.color,
+      stateRef.current.brightness,
+    );
   }, []);
 
-  /** 0-rerender троттлинг скорости динамического режима */
   const handleSpeedDrag = useCallback((val: number) => {
     bleManager.sendSpeed(stateRef.current.mode, val, false);
   }, []);
@@ -436,7 +487,7 @@ export default function App() {
     setState((prev) => ({ ...prev, speed: val }));
   }, []);
 
-  // ==================== ОБРАБОТЧИКИ МУЗЫКАЛЬНОГО РЕЖИМА ====================
+  // ==================== ОБРАБОТЧИКИ МУЗЫКИ ====================
 
   const handleMusicSourceChange = useCallback((source: AudioSourceKind) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
@@ -491,7 +542,7 @@ export default function App() {
         timerSoftFadeDefault: next.softFade,
       }));
       if (next.mode === 'clock' && next.targetClockLabel) {
-        showToast(`Таймер до ${next.targetClockLabel}`);
+        showToast(`Выключение в ${next.targetClockLabel}`);
       } else {
         const totalMin = Math.max(1, Math.round((next.endAtMs - Date.now()) / 60000));
         showToast(
@@ -593,16 +644,14 @@ export default function App() {
     setUpdateSheetTarget(info);
   }, []);
 
-  const isDynamicChipMode = state.mode !== 'static' && state.mode !== 'music';
-  const isMusicMode = state.mode === 'music';
   const activeSceneId = useMemo(
     () => findMatchingScene(state.color, state.brightness, state.mode === 'static'),
     [state.color, state.brightness, state.mode],
   );
 
   return (
-    <div className="chassis-surface flex min-h-dvh w-full justify-center text-ink sm:items-center sm:py-4">
-      <div className="relative flex min-h-dvh w-full max-w-[430px] flex-col sm:min-h-[780px] sm:max-h-[860px] sm:rounded-[18px] sm:border sm:border-line-strong sm:bg-chassis">
+    <div className="flex min-h-dvh w-full justify-center bg-canvas text-ink sm:items-center sm:py-5">
+      <div className="relative flex min-h-dvh w-full max-w-[420px] flex-col sm:min-h-[790px] sm:max-h-[854px] sm:rounded-[32px] sm:bg-canvas sm:ring-1 sm:ring-line">
         <TopBar
           ble={ble}
           power={state.power}
@@ -610,42 +659,39 @@ export default function App() {
           timerRemainingSec={timerRemainingSec}
           timerMode={state.activeTimer?.mode ?? null}
           timerClockLabel={state.activeTimer?.targetClockLabel ?? null}
-          hasUpdateAvailable={availableUpdate !== null}
+          updateVersion={availableUpdate?.version ?? null}
           onOpenDeviceSheet={() => setDeviceSheetOpen(true)}
+          onOpenUpdateSheet={() => {
+            if (availableUpdate) setUpdateSheetTarget(availableUpdate);
+          }}
           onOpenTimerSheet={() => setTimerSheetOpen(true)}
           onToggleTheme={handleToggleTheme}
           onTogglePower={handleTogglePower}
         />
 
-        {/* Единый экран аппаратного контроллера под одну руку (390×844 без скролла) */}
-        <main className="safe-bottom-area flex flex-1 flex-col justify-between gap-2.5 px-4 pt-0.5">
-          {/* Верхняя приборная зона: циферблат RGB, лоток свотчей и полоса сцен */}
-          <div className="my-auto flex flex-col items-center gap-2.5 py-0.5">
-            <RgbColorWheel
+        {/* Сверхчистый главный экран управления одной рукой (390×844 без скролла) */}
+        <main className="safe-bottom-area flex flex-1 flex-col justify-between gap-3 px-5 pt-1">
+          {/* Верхний блок: 2D Световое Полотно (Цвет / Белый), строка точек и монолитный бар яркости */}
+          <div className="flex flex-col gap-3.5">
+            <LightPad
               color={state.color}
               power={state.power}
-              theme={state.theme}
               mode={state.mode}
-              musicSubMode={state.musicSubMode}
-              musicSource={state.musicSource}
-              onDragColor={handleWheelDrag}
-              onCommitColor={handleWheelCommit}
+              expanded={dockTab === 'light'}
+              onDragColor={handlePadDrag}
+              onCommitColor={handlePadCommit}
             />
 
             <ColorSwatches
               currentColor={state.color}
               customSwatches={state.customSwatches}
+              dimmed={!state.power}
               onSelectColor={handleSelectSwatch}
               onAddCurrent={handleAddCurrentSwatch}
               onRemoveCustom={handleRemoveCustomSwatch}
             />
 
-            <SceneStrip activeSceneId={activeSceneId} onSelectScene={handleSelectScene} />
-          </div>
-
-          {/* Нижняя аппаратная консоль: фейдер яркости, матрица режимов 3×2 и контекстная дека */}
-          <div className="flex flex-col gap-2.5 border-t border-line pt-2.5 pb-0.5">
-            <TactileSlider
+            <BrightnessBar
               label="Яркость"
               value={state.brightness}
               min={1}
@@ -656,26 +702,27 @@ export default function App() {
               onDrag={handleBrightnessDrag}
               onCommit={handleBrightnessCommit}
             />
+          </div>
 
-            <ModeStrip mode={state.mode} onChange={handleModeChange} />
-
-            {/* Контекстная панель: Скорость (динамика), Музыка (звук устройства + VU) или Ночник */}
-            {isDynamicChipMode ? (
-              <div className="animate-reveal" data-testid="speed-slider-container">
-                <TactileSlider
-                  label="Скорость"
-                  value={state.speed}
-                  min={1}
-                  max={100}
-                  icon={Gauge}
-                  testId="speed-slider"
-                  compact
-                  dimmed={!state.power}
-                  onDrag={handleSpeedDrag}
-                  onCommit={handleSpeedCommit}
-                />
-              </div>
-            ) : isMusicMode ? (
+          {/* Нижний блок: контекстная область (пустая в «Свет») + компактный 4-кнопочный док */}
+          <div className="flex flex-col gap-3">
+            {dockTab === 'scenes' ? (
+              <ScenesPanel
+                activeSceneId={activeSceneId}
+                nightlightFadeActive={Boolean(state.activeTimer?.softFade)}
+                onSelectScene={handleSelectScene}
+                onToggleNightlightFade={handleToggleNightlightFade}
+              />
+            ) : dockTab === 'dynamic' ? (
+              <DynamicPanel
+                mode={state.mode}
+                speed={state.speed}
+                dimmed={!state.power}
+                onChangeMode={handleDynamicModeChange}
+                onDragSpeed={handleSpeedDrag}
+                onCommitSpeed={handleSpeedCommit}
+              />
+            ) : dockTab === 'music' ? (
               <MusicPanel
                 audio={audio}
                 selectedSource={state.musicSource}
@@ -692,32 +739,19 @@ export default function App() {
                 onStartPlaybackCapture={handleStartPlaybackCapture}
                 onStartDemoBeat={handleStartDemoBeat}
               />
-            ) : activeSceneId === 'nightlight' ? (
-              <div
-                data-testid="nightlight-fade-bar"
-                className="animate-reveal recessed-well flex items-center justify-between gap-3 rounded-[10px] px-3 py-2"
-              >
-                <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-ink">
-                  <MoonStar className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
-                  <span className="truncate">Плавное затухание (15 мин)</span>
-                </div>
-                <ToggleSwitch
-                  checked={Boolean(state.activeTimer?.softFade)}
-                  onChange={handleToggleNightlightFade}
-                  label="Плавное затухание ночника за 15 минут"
-                />
-              </div>
             ) : null}
+
+            <BottomDock activeTab={dockTab} onChangeTab={handleDockChange} />
           </div>
         </main>
 
-        {/* Компактный статус-тост под шапкой (GPU transform + opacity) */}
+        {/* Короткий тихий статус-тост над нижним доком (никогда не перекрывает полотно и шапку) */}
         {toastText ? (
           <div
             role="status"
             aria-live="polite"
             data-testid="status-toast"
-            className="animate-reveal pointer-events-none fixed top-[56px] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-[9px] border border-line-strong bg-key px-3.5 py-1.5 text-[13px] font-medium text-ink"
+            className="animate-reveal pointer-events-none fixed bottom-[76px] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-ink px-4 py-1.5 text-[13px] font-semibold text-canvas"
           >
             {toastText}
           </div>
