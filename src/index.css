@@ -1,39 +1,40 @@
 @import "tailwindcss";
-@import "@fontsource-variable/wix-madefor-display";
-@import "@fontsource-variable/onest";
+@import "@fontsource-variable/unbounded";
+@import "@fontsource-variable/geologica";
 
-/* ==================== Grisard LED v1.2.0 — Living Ambient Instrument (120 Гц, 0 blur) ==================== */
+/* ==================== Grisard LED v1.3.0 — MONOLITH DIAL (B&O Halo × Leica × Braun, 120 Гц) ==================== */
 :root {
   color-scheme: dark light;
 
-  /* Тёмная среда: благородный обсидиан с тонким живым откликом оттенка ленты */
-  --bg-canvas: #09090b;
-  --bg-surface: #141418;
-  --bg-surface-2: #1e1e24;
-  --bg-surface-pressed: #272730;
+  /* Коллекция 1 (Тёмная): Anodized Obsidian & Warm Brass */
+  --bg-canvas: #0a0b0d;
+  --bg-surface: #121418;
+  --bg-surface-2: #1b1e24;
+  --bg-surface-pressed: #242830;
+  --bg-well: #07080a;
 
-  --text-ink: #f5f4f0;
-  --text-muted: #93949e;
-  --text-subtle: #666773;
+  --text-ink: #f3f1ec;
+  --text-muted: #8c9099;
+  --text-subtle: #5c6069;
 
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-hairline: rgba(243, 241, 236, 0.1);
+  --border-strong: rgba(243, 241, 236, 0.22);
 
-  /* Гармонизированный OKLCH-акцент текущего света */
+  /* Живой OKLCH-акцент текущего света */
   --accent: #e59348;
   --accent-bright: #f4b270;
-  --accent-soft: #261d16;
-  --accent-on: #121110;
+  --accent-soft: #241b14;
+  --accent-on: #0c0c0e;
 
-  --sage: #45ad76;
-  --sage-bright: #71c99a;
-  --sage-soft: #13231b;
+  --sage: #3fb276;
+  --sage-bright: #6ad199;
+  --sage-soft: #112319;
 
-  --terracotta: #d66554;
-  --terracotta-bright: #ed8979;
-  --terracotta-soft: #2a1816;
+  --terracotta: #d95d4c;
+  --terracotta-bright: #f08475;
+  --terracotta-soft: #2a1513;
 
-  --backdrop-scrim: rgba(4, 4, 6, 0.74);
+  --backdrop-scrim: rgba(4, 5, 7, 0.78);
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
@@ -43,59 +44,63 @@ html[data-theme="dark"] {
   color-scheme: dark;
 }
 
+/* Коллекция 2 (Светлая): Braun Matte Ceramic & Brushed Aluminum */
 html[data-theme="light"] {
   color-scheme: light;
 
-  /* Светлая среда: матовый тёплый фарфор (Braun / B&O) */
-  --bg-canvas: #f3f1ec;
-  --bg-surface: #e8e5de;
-  --bg-surface-2: #ffffff;
-  --bg-surface-pressed: #dcd8cf;
+  --bg-canvas: #efede7;
+  --bg-surface: #e4e1d8;
+  --bg-surface-2: #f9f8f4;
+  --bg-surface-pressed: #d7d3c8;
+  --bg-well: #dbd8cf;
 
-  --text-ink: #131316;
-  --text-muted: #5d5e66;
-  --text-subtle: #74757f;
+  --text-ink: #141518;
+  --text-muted: #585b63;
+  --text-subtle: #737680;
 
-  --border-hairline: rgba(19, 19, 22, 0.09);
-  --border-strong: rgba(19, 19, 22, 0.2);
+  --border-hairline: rgba(20, 21, 24, 0.11);
+  --border-strong: rgba(20, 21, 24, 0.24);
 
-  --sage: #1e8853;
-  --sage-bright: #166c41;
-  --sage-soft: #dcf2e6;
+  --sage: #1a834d;
+  --sage-bright: #146a3e;
+  --sage-soft: #d7efe2;
 
-  --terracotta: #c24229;
-  --terracotta-bright: #a1321c;
-  --terracotta-soft: #fae4de;
+  --terracotta: #bf3e26;
+  --terracotta-bright: #9e2f1a;
+  --terracotta-soft: #f7dfd9;
 
-  --backdrop-scrim: rgba(14, 14, 18, 0.44);
+  --backdrop-scrim: rgba(15, 16, 20, 0.44);
 }
 
-/* Ночной OLED-пульт: истинный #000000, мягкий приглушённый контраст в тёмной комнате */
+/* Коллекция 3 (Ночной OLED): Pure Zero-Light Instrument (#000000) */
 html[data-oled="true"] {
   color-scheme: dark;
+
   --bg-canvas: #000000;
-  --bg-surface: #0c0c0f;
-  --bg-surface-2: #141418;
-  --bg-surface-pressed: #1d1d22;
+  --bg-surface: #0a0a0c;
+  --bg-surface-2: #121216;
+  --bg-surface-pressed: #1b1b21;
+  --bg-well: #050507;
 
-  --text-ink: #a6a7b0;
-  --text-muted: #6e6f78;
-  --text-subtle: #50515a;
+  --text-ink: #9ea1ab;
+  --text-muted: #666973;
+  --text-subtle: #484a54;
 
-  --border-hairline: rgba(255, 255, 255, 0.06);
-  --border-strong: rgba(255, 255, 255, 0.13);
-  --backdrop-scrim: rgba(0, 0, 0, 0.86);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --backdrop-scrim: rgba(0, 0, 0, 0.88);
 }
 
 @theme inline {
   --font-display:
-    "Wix Madefor Display Variable", "Onest Variable", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-sans: "Onest Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    "Unbounded Variable", "Geologica Variable", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Geologica Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 
   --color-canvas: var(--bg-canvas);
   --color-surface: var(--bg-surface);
   --color-surface-2: var(--bg-surface-2);
   --color-surface-pressed: var(--bg-surface-pressed);
+  --color-well: var(--bg-well);
 
   --color-ink: var(--text-ink);
   --color-ink-muted: var(--text-muted);
@@ -128,7 +133,7 @@ body {
   font-family: var(--font-sans);
   font-optical-sizing: auto;
   font-kerning: normal;
-  line-height: 1.4;
+  line-height: 1.38;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
@@ -150,7 +155,7 @@ summary {
 
 .font-display {
   font-family: var(--font-display);
-  letter-spacing: -0.025em;
+  letter-spacing: -0.03em;
 }
 
 .tabular-nums {
@@ -179,28 +184,27 @@ summary {
 }
 
 .safe-top-header {
-  padding-top: max(0.55rem, env(safe-area-inset-top));
+  padding-top: max(0.5rem, env(safe-area-inset-top));
 }
 
 .safe-bottom-area {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
 }
 
 .safe-bottom-sheet {
   padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
 }
 
-/* В ночном OLED-пульте приглушаем насыщенность цветового полотна, чтобы не резало глаза */
 html[data-oled="true"] .oled-dim-media {
-  opacity: 0.72;
+  opacity: 0.68;
 }
 
-/* ==================== Тактильные контролы (0 blur, 0 glow, строго GPU) ==================== */
+/* ==================== Аппаратные тактильные элементы (0 blur, 0 glow, строго GPU) ==================== */
 @layer components {
   .pressable {
     transform: scale(1);
-    transition-property: transform, background-color, color, opacity;
-    transition-duration: 150ms;
+    transition-property: transform, background-color, color, opacity, border-color;
+    transition-duration: 140ms;
     transition-timing-function: var(--ease-out);
   }
 
@@ -208,25 +212,28 @@ html[data-oled="true"] .oled-dim-media {
     transform: scale(0.965);
   }
 
-  .power-pill {
+  /* Нижняя аппаратная клавиша питания (B&O / Braun Hardware Rocker Key) */
+  .power-rocker {
     transform: scale(1);
-    transition-property: transform, background-color, color, opacity;
+    transition-property: transform, background-color, color, border-color, opacity;
     transition-duration: 160ms;
     transition-timing-function: var(--ease-out);
   }
 
-  .power-pill[data-on="true"] {
-    background-color: var(--accent);
-    color: var(--accent-on);
-  }
-
-  .power-pill[data-on="false"] {
+  .power-rocker[data-on="true"] {
     background-color: var(--bg-surface);
-    color: var(--text-muted);
+    color: var(--text-ink);
+    border-color: var(--border-strong);
   }
 
-  .power-pill:active:not(:disabled) {
-    transform: scale(0.94);
+  .power-rocker[data-on="false"] {
+    background-color: var(--bg-well);
+    color: var(--text-muted);
+    border-color: var(--border-hairline);
+  }
+
+  .power-rocker:active:not(:disabled) {
+    transform: scale(0.982);
   }
 
   .btn-primary {
@@ -235,7 +242,7 @@ html[data-oled="true"] .oled-dim-media {
     border: 0;
     transform: scale(1);
     transition-property: transform, opacity, background-color;
-    transition-duration: 150ms;
+    transition-duration: 140ms;
     transition-timing-function: var(--ease-out);
   }
 
@@ -246,10 +253,10 @@ html[data-oled="true"] .oled-dim-media {
   .btn-tonal {
     background-color: var(--bg-surface-2);
     color: var(--text-ink);
-    border: 0;
+    border: 1px solid var(--border-hairline);
     transform: scale(1);
-    transition-property: transform, background-color, color, opacity;
-    transition-duration: 150ms;
+    transition-property: transform, background-color, color, opacity, border-color;
+    transition-duration: 140ms;
     transition-timing-function: var(--ease-out);
   }
 
@@ -264,13 +271,13 @@ html[data-oled="true"] .oled-dim-media {
     border: 0;
     transform: scale(1);
     transition-property: transform, background-color, color;
-    transition-duration: 150ms;
+    transition-duration: 140ms;
     transition-timing-function: var(--ease-out);
   }
 
   .btn-ghost:active:not(:disabled) {
     transform: scale(0.975);
-    background-color: var(--bg-surface-2);
+    background-color: var(--bg-surface);
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -285,24 +292,7 @@ html[data-oled="true"] .oled-dim-media {
   }
 }
 
-/* ==================== 120 Гц переходы (строго transform + opacity) ==================== */
-@keyframes reveal-in {
-  0% {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .animate-reveal {
-    animation: reveal-in 180ms var(--ease-out) both;
-  }
-}
-
+/* ==================== 120 Гц индикация (строго opacity + transform) ==================== */
 @keyframes pulse-dot {
   0%,
   100% {
@@ -323,12 +313,13 @@ html[data-oled="true"] .oled-dim-media {
   }
 }
 
-/* ==================== Нативная шторка (<dialog>, Modern Web Guidance, 0 blur) ==================== */
+/* ==================== Архитектурная шторка (<dialog>, Modern Web Guidance, 0 blur) ==================== */
 dialog.app-sheet {
   padding: 0;
   margin: auto auto 0 auto;
   border: none;
-  border-radius: 1.75rem 1.75rem 0 0;
+  border-top: 1px solid var(--border-strong);
+  border-radius: 1.25rem 1.25rem 0 0;
   background-color: var(--bg-surface);
   color: var(--text-ink);
   width: min(100vw, 29rem);

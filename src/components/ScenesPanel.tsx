@@ -23,9 +23,9 @@ interface ScenesPanelProps {
 }
 
 /**
- * Контекстная панель «Сцены» (v1.2.0):
- * — 4 атмосферные сцены в 1 тап (Кино, Фокус, Закат, Ночник);
- * — Циркадные программы «Засыпание» (закат до 1% и выкл) и «Рассвет» (мягкий подъём до 4300K).
+ * Архитектурная консоль «Сцены» v1.3.0 (Braun / B&O табличная сетка без 4 плавающих карточек):
+ * — Единый 2×2 блок с 1px швами для 4 атмосферных сцен;
+ * — Под ним — парная циркадная панель «Засыпание · 20 м» | «Рассвет · 20 м» или живой прогресс.
  */
 export const ScenesPanel = memo(function ScenesPanel({
   activeSceneId,
@@ -40,9 +40,11 @@ export const ScenesPanel = memo(function ScenesPanel({
     <section
       data-testid="scenes-panel"
       aria-label="Сцены атмосферы и циркадный свет"
-      className="space-y-2.5"
+      className="flex w-full flex-col gap-3"
+      style={{ contain: 'layout style' }}
     >
-      <div className="grid grid-cols-2 gap-2">
+      {/* Единый табличный блок 2×2 с 1px швами */}
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[12px] border border-line bg-line">
         {SCENE_PRESETS.map((scene) => {
           const active = activeSceneId === scene.id && circadian === null;
           return (
@@ -52,20 +54,20 @@ export const ScenesPanel = memo(function ScenesPanel({
               data-testid={`scene-${scene.id}`}
               aria-pressed={active}
               onClick={() => onSelectScene(scene)}
-              className={`pressable flex items-center justify-between gap-2.5 rounded-[18px] px-3.5 py-2.5 text-left ${
-                active ? 'bg-accent-soft text-accent-bright' : 'bg-surface text-ink'
+              className={`pressable flex h-[50px] cursor-pointer items-center justify-between gap-2 px-3.5 text-left ${
+                active ? 'bg-accent-soft text-accent-bright' : 'bg-surface/80 text-ink'
               }`}
             >
               <div className="flex min-w-0 items-center gap-2.5">
                 <span
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 rounded-full"
+                  className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15"
                   style={{ backgroundColor: scene.hex }}
                 />
-                <span className="truncate text-[14px] font-semibold">{scene.label}</span>
+                <span className="truncate text-[14px] font-medium">{scene.label}</span>
               </div>
               <span
-                className={`tabular-nums shrink-0 text-[13px] font-medium ${
+                className={`font-display tabular-nums shrink-0 text-[13px] font-normal ${
                   active ? 'text-accent-bright' : 'text-ink-muted'
                 }`}
               >
@@ -80,7 +82,7 @@ export const ScenesPanel = memo(function ScenesPanel({
       {circadian ? (
         <div
           data-testid="circadian-active-card"
-          className="animate-reveal space-y-2 rounded-[18px] bg-accent-soft p-3.5"
+          className="space-y-2 rounded-[12px] border border-accent/40 bg-accent-soft p-3"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -89,10 +91,10 @@ export const ScenesPanel = memo(function ScenesPanel({
               ) : (
                 <Sunrise className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
               )}
-              <span className="truncate text-[14px] font-semibold text-ink">
+              <span className="truncate text-[14px] font-medium text-ink">
                 {circadian.kind === 'sleep' ? 'Засыпание' : 'Мягкий рассвет'}
               </span>
-              <span className="tabular-nums shrink-0 text-[13px] font-semibold text-accent-bright">
+              <span className="font-display tabular-nums shrink-0 text-[13.5px] font-medium text-accent-bright">
                 {formatCountdownClock(circadian.remainingSec)}
               </span>
             </div>
@@ -101,44 +103,44 @@ export const ScenesPanel = memo(function ScenesPanel({
               data-testid="circadian-stop-button"
               onClick={onStopCircadian}
               aria-label="Остановить циркадную сцену"
-              className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface text-ink-muted"
+              className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-line bg-surface text-ink-muted"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas/45">
+          <div className="h-1.5 w-full overflow-hidden rounded-[4px] bg-canvas/45">
             <div
-              className="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out)]"
+              className="h-full w-full origin-left bg-accent transition-transform duration-300 ease-[var(--ease-out)]"
               style={{ transform: `scaleX(${Math.max(0.03, circadian.progress01).toFixed(3)})` }}
             />
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 divide-x divide-line overflow-hidden rounded-[12px] border border-line bg-surface/65">
           <button
             type="button"
             data-testid="circadian-sleep-button"
             onClick={() => onStartCircadian('sleep', 20)}
-            className="pressable flex items-center justify-between gap-2 rounded-[18px] bg-surface px-3.5 py-2.5 text-left"
+            className="pressable flex h-[46px] cursor-pointer items-center justify-between gap-2 px-3.5 text-left"
           >
             <div className="flex min-w-0 items-center gap-2">
               <Sunset className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
-              <span className="truncate text-[13.5px] font-semibold text-ink">Засыпание</span>
+              <span className="truncate text-[13.5px] font-medium text-ink">Засыпание</span>
             </div>
-            <span className="tabular-nums shrink-0 text-[13px] text-ink-muted">20 м</span>
+            <span className="tabular-nums shrink-0 text-[12.5px] text-ink-muted">20 м</span>
           </button>
 
           <button
             type="button"
             data-testid="circadian-sunrise-button"
             onClick={() => onStartCircadian('sunrise', 20)}
-            className="pressable flex items-center justify-between gap-2 rounded-[18px] bg-surface px-3.5 py-2.5 text-left"
+            className="pressable flex h-[46px] cursor-pointer items-center justify-between gap-2 px-3.5 text-left"
           >
             <div className="flex min-w-0 items-center gap-2">
               <Sunrise className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
-              <span className="truncate text-[13.5px] font-semibold text-ink">Рассвет</span>
+              <span className="truncate text-[13.5px] font-medium text-ink">Рассвет</span>
             </div>
-            <span className="tabular-nums shrink-0 text-[13px] text-ink-muted">20 м</span>
+            <span className="tabular-nums shrink-0 text-[12.5px] text-ink-muted">20 м</span>
           </button>
         </div>
       )}
@@ -146,7 +148,7 @@ export const ScenesPanel = memo(function ScenesPanel({
       {!circadian && (activeSceneId === 'nightlight' || nightlightFadeActive) ? (
         <div
           data-testid="nightlight-fade-bar"
-          className="animate-reveal flex items-center justify-between gap-3 rounded-[16px] bg-surface px-4 py-2.5"
+          className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface/70 px-3.5 py-2.5"
         >
           <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-ink">
             <MoonStar className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />

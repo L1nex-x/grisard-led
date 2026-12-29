@@ -70,7 +70,7 @@ jobs:
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               bundleUrl: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Grisard LED v" + v + ": калиброванный цветовой круг под Grisard RGB, плавные переходы цвета, конструктор своей Динамики, удержание BLE-связи, цвет по фото и ночной OLED-режим.",
+              notes: "Grisard LED v" + v + ": кардинальный авторский редизайн «Monolith Dial» (вертикальный студийный фейдер яркости, асимметричная типографика Unbounded + Geologica, нижняя аппаратная клавиша питания, типографическая линейка режимов и обновлённые шторки).",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Grisard-LED-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),

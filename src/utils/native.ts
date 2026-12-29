@@ -10,7 +10,7 @@ export function isNativeAndroid(): boolean {
 
 export async function syncNativeStatusBar(theme: AppTheme, oledNightMode = false): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
-  const hex = oledNightMode ? '#000000' : theme === 'light' ? '#f3f1ec' : '#09090b';
+  const hex = oledNightMode ? '#000000' : theme === 'light' ? '#efede7' : '#0a0b0d';
   try {
     await StatusBar.setOverlaysWebView({ overlay: false });
     await StatusBar.setBackgroundColor({ color: hex });

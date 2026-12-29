@@ -1,4 +1,4 @@
-import { ArrowUpCircle, ChevronDown, Eclipse, Moon, Power, Sun, Timer } from 'lucide-react';
+import { ArrowUpCircle, ChevronDown, Eclipse, Moon, Sun, Timer } from 'lucide-react';
 import { memo } from 'react';
 import type { BleStateSnapshot } from '../ble/types';
 import type { AppTheme } from '../storage/storage';
@@ -6,7 +6,6 @@ import { formatTimerHeaderBadge, type TimerMode } from '../utils/timerMath';
 
 interface TopBarProps {
   ble: BleStateSnapshot;
-  power: boolean;
   theme: AppTheme;
   oledNightMode: boolean;
   timerRemainingSec: number | null;
@@ -18,12 +17,15 @@ interface TopBarProps {
   onOpenTimerSheet: () => void;
   onToggleOledNight: () => void;
   onToggleTheme: () => void;
-  onTogglePower: () => void;
 }
 
+/**
+ * Верхняя утилитарная шина v1.3.0 («Monolith Dial»):
+ * — Без кнопки питания (она вынесена вниз под большой палец как аппаратная клавиша);
+ * — Без серых круглых контейнеров-шайб вокруг каждой иконки: чистая графика на едином холсте + 1px hairline снизу.
+ */
 export const TopBar = memo(function TopBar({
   ble,
-  power,
   theme,
   oledNightMode,
   timerRemainingSec,
@@ -35,7 +37,6 @@ export const TopBar = memo(function TopBar({
   onOpenTimerSheet,
   onToggleOledNight,
   onToggleTheme,
-  onTogglePower,
 }: TopBarProps) {
   const dotClass =
     ble.status === 'connected'
@@ -63,24 +64,24 @@ export const TopBar = memo(function TopBar({
     : null;
 
   return (
-    <header className="safe-top-header flex w-full shrink-0 items-center justify-between gap-2 px-4 pb-1.5">
-      {/* Левая кнопка подключения и настроек */}
+    <header className="safe-top-header flex w-full shrink-0 items-center justify-between gap-2 border-b border-line px-5 pb-2">
+      {/* Слева: живой статус-диод и имя контроллера */}
       <button
         type="button"
         data-testid="connection-capsule"
         onClick={onOpenDeviceSheet}
         aria-label="Подключение ленты и настройки"
-        className="pressable -ml-1 flex h-9 min-w-0 max-w-[148px] items-center gap-2 rounded-full px-2 text-left"
+        className="pressable -ml-1 flex h-8 min-w-0 max-w-[180px] items-center gap-2 rounded-[8px] px-1 text-left"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
-        <span className="font-display truncate text-[17px] font-semibold text-ink">
+        <span className="truncate text-[14.5px] font-medium tracking-[-0.01em] text-ink">
           {titleText}
         </span>
-        <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
       </button>
 
-      {/* Правая группа: OTA (если есть), Ночной OLED-пульт, Таймер, Тема и Питание */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* Справа: чистая графика утилит (OTA, Ночной OLED, Таймер, Тема) */}
+      <div className="flex shrink-0 items-center gap-1">
         {updateVersion ? (
           <button
             type="button"
@@ -88,9 +89,9 @@ export const TopBar = memo(function TopBar({
             onClick={onOpenUpdateSheet}
             aria-label={`Доступно обновление v${updateVersion}`}
             title={`Доступно обновление v${updateVersion}`}
-            className="pressable flex h-9 w-9 items-center justify-center rounded-full bg-accent-soft text-accent-bright"
+            className="pressable flex h-8 w-8 items-center justify-center rounded-[8px] bg-accent-soft text-accent-bright"
           >
-            <ArrowUpCircle className="h-[18px] w-[18px]" aria-hidden="true" />
+            <ArrowUpCircle className="h-[17px] w-[17px]" aria-hidden="true" />
           </button>
         ) : null}
 
@@ -101,8 +102,8 @@ export const TopBar = memo(function TopBar({
           onClick={onToggleOledNight}
           aria-label={oledNightMode ? 'Выйти из ночного OLED-пульта' : 'Включить ночной OLED-пульт'}
           title="Ночной OLED-пульт"
-          className={`pressable flex h-9 w-9 items-center justify-center rounded-full ${
-            oledNightMode ? 'bg-accent-soft text-accent-bright' : 'bg-surface text-ink-muted'
+          className={`pressable flex h-8 w-8 items-center justify-center rounded-[8px] ${
+            oledNightMode ? 'bg-accent-soft text-accent-bright' : 'text-ink-muted'
           }`}
         >
           <Eclipse className="h-[17px] w-[17px]" aria-hidden="true" />
@@ -113,15 +114,15 @@ export const TopBar = memo(function TopBar({
           data-testid="timer-button"
           onClick={onOpenTimerSheet}
           aria-label={timerLabel ? `Таймер выключения: ${timerLabel}` : 'Таймер выключения'}
-          className={`pressable flex h-9 items-center justify-center gap-1 rounded-full ${
-            hasTimer ? 'bg-accent-soft px-2.5 text-accent-bright' : 'w-9 bg-surface text-ink-muted'
+          className={`pressable flex h-8 items-center justify-center gap-1.5 rounded-[8px] ${
+            hasTimer ? 'bg-accent-soft px-2.5 text-accent-bright' : 'w-8 text-ink-muted'
           }`}
         >
           <Timer className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
           {timerLabel ? (
             <span
               data-testid="timer-badge"
-              className="tabular-nums text-[13px] font-semibold leading-none"
+              className="tabular-nums text-[13px] font-medium leading-none"
             >
               {timerLabel}
             </span>
@@ -133,25 +134,13 @@ export const TopBar = memo(function TopBar({
           data-testid="theme-toggle"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
-          className="pressable flex h-9 w-9 items-center justify-center rounded-full bg-surface text-ink-muted"
+          className="pressable flex h-8 w-8 items-center justify-center rounded-[8px] text-ink-muted"
         >
           {theme === 'dark' || oledNightMode ? (
             <Sun className="h-[17px] w-[17px]" aria-hidden="true" />
           ) : (
             <Moon className="h-[17px] w-[17px]" aria-hidden="true" />
           )}
-        </button>
-
-        <button
-          type="button"
-          data-testid="power-button"
-          data-on={power ? 'true' : 'false'}
-          aria-pressed={power}
-          aria-label={power ? 'Выключить ленту' : 'Включить ленту'}
-          onClick={onTogglePower}
-          className="power-pill flex h-9 w-11 items-center justify-center rounded-full"
-        >
-          <Power className="h-[17px] w-[17px] stroke-[2.3]" aria-hidden="true" />
         </button>
       </div>
     </header>

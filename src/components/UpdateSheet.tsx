@@ -79,12 +79,12 @@ export const UpdateSheet = memo(function UpdateSheet({
     >
       {shown ? (
         <div className="space-y-4">
-          <div className="flex items-start gap-3 rounded-[18px] bg-accent-soft p-4">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-accent-on">
+          <div className="flex items-start gap-3 rounded-[10px] border border-accent/35 bg-accent-soft p-3.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-accent text-accent-on">
               <ArrowUpCircle className="h-5 w-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <p className="text-[14.5px] font-semibold text-ink">{shown.title}</p>
+              <p className="text-[14px] font-semibold text-ink">{shown.title}</p>
               <p className="mt-1 whitespace-pre-line text-[13px] leading-relaxed text-ink-muted">
                 {shown.notes}
               </p>
@@ -100,17 +100,17 @@ export const UpdateSheet = memo(function UpdateSheet({
           </div>
 
           {installing ? (
-            <div className="animate-reveal space-y-2.5 rounded-[18px] bg-surface-2 p-4">
-              <div className="flex items-center justify-between gap-2 text-[13px] font-semibold text-ink">
+            <div className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5">
+              <div className="flex items-center justify-between gap-2 text-[13px] font-medium text-ink">
                 <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                   <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-accent-bright" />
                   <span className="truncate">{STAGE_LABELS[stage]}</span>
                 </span>
-                <span className="tabular-nums shrink-0">{progress}%</span>
+                <span className="font-display tabular-nums shrink-0">{progress}%</span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-canvas/70">
+              <div className="h-2 w-full overflow-hidden rounded-[4px] bg-canvas">
                 <div
-                  className="h-full w-full origin-left rounded-full bg-accent transition-transform duration-200 ease-[var(--ease-out)]"
+                  className="h-full w-full origin-left bg-accent transition-transform duration-200 ease-[var(--ease-out)]"
                   style={{ transform: `scaleX(${Math.max(0.04, progress / 100)})` }}
                 />
               </div>
@@ -129,15 +129,15 @@ export const UpdateSheet = memo(function UpdateSheet({
           ) : null}
 
           {errorMsg ? (
-            <div className="animate-reveal space-y-2 rounded-[16px] bg-terracotta-soft px-4 py-3 text-[13px]">
-              <p className="font-semibold text-terracotta-bright">{errorMsg}</p>
+            <div className="space-y-2 rounded-[10px] bg-terracotta-soft px-3.5 py-3 text-[13px]">
+              <p className="font-medium text-terracotta-bright">{errorMsg}</p>
               {errorDetails ? (
                 <details className="disclosure">
                   <summary className="flex items-center justify-between gap-2 text-[12.5px] font-medium text-ink-muted">
                     <span>Техническая причина</span>
                     <ChevronDown className="h-4 w-4" aria-hidden="true" />
                   </summary>
-                  <pre className="tabular-nums mt-1.5 overflow-x-auto rounded-[12px] bg-canvas/70 p-2.5 text-[12px] leading-snug whitespace-pre-wrap text-ink-muted">
+                  <pre className="tabular-nums mt-1.5 overflow-x-auto rounded-[8px] border border-line bg-canvas p-2.5 text-[12px] leading-snug whitespace-pre-wrap text-ink-muted">
                     {errorDetails}
                   </pre>
                 </details>
@@ -146,14 +146,13 @@ export const UpdateSheet = memo(function UpdateSheet({
           ) : null}
 
           <div className="space-y-2">
-            {/* Главный бесшовный OTA-путь 1 в 1 с «Формой» */}
             {canOta ? (
               <button
                 type="button"
                 data-testid="ota-install-button"
                 disabled={installing}
                 onClick={() => void handleInstallOta()}
-                className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-[16px] px-4 text-[14.5px] font-semibold disabled:opacity-60"
+                className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold disabled:opacity-60"
               >
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 {installing ? 'Обновляю…' : 'Обновить сейчас'}
@@ -164,16 +163,15 @@ export const UpdateSheet = memo(function UpdateSheet({
                 target="_blank"
                 rel="noreferrer"
                 data-testid="apk-fallback-primary"
-                className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-[16px] px-4 text-[14px] font-semibold"
+                className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
                 Скачать Grisard-LED-v{shown.version}.apk
               </a>
             ) : null}
 
-            {/* Запасной APK спрятан при доступном OTA, чтобы не уводить пользователя в браузер */}
             {canOta && shown.apkUrl ? (
-              <details className="disclosure rounded-[14px] bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
+              <details className="disclosure rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
                 <summary className="flex items-center justify-between gap-2 font-medium">
                   <span>Альтернатива: скачать APK вручную</span>
                   <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -182,7 +180,7 @@ export const UpdateSheet = memo(function UpdateSheet({
                   href={shown.apkUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn-tonal mt-2.5 flex h-10 w-full items-center justify-center gap-2 rounded-[12px] text-[13px] font-semibold text-ink"
+                  className="btn-tonal mt-2.5 flex h-10 w-full items-center justify-center gap-2 rounded-[8px] text-[13px] font-medium text-ink"
                 >
                   <Download className="h-4 w-4" aria-hidden="true" />
                   Grisard-LED-v{shown.version}.apk
@@ -194,7 +192,7 @@ export const UpdateSheet = memo(function UpdateSheet({
               href={shown.releaseUrl}
               target="_blank"
               rel="noreferrer"
-              className="btn-ghost flex h-10 w-full items-center justify-center gap-1.5 rounded-[14px] px-3 text-[13px] font-medium"
+              className="btn-ghost flex h-10 w-full items-center justify-center gap-1.5 rounded-[10px] px-3 text-[13px] font-medium"
             >
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               Список изменений на GitHub

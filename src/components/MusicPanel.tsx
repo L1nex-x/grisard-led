@@ -1,4 +1,4 @@
-import { AlertCircle, Mic, Radio, SlidersHorizontal, Smartphone } from 'lucide-react';
+import { AlertCircle, Mic, Radio, Smartphone } from 'lucide-react';
 import { memo } from 'react';
 import {
   type AudioEngineSnapshot,
@@ -10,8 +10,8 @@ import {
 import type { RgbColor } from '../ble/types';
 import type { AppTheme } from '../storage/storage';
 import { isNativeAndroid } from '../utils/native';
-import { BrightnessBar } from './BrightnessBar';
 import { LightHorizonCanvas } from './LightHorizonCanvas';
+import { PrecisionSlider } from './PrecisionSlider';
 
 interface MusicPanelProps {
   audio: AudioEngineSnapshot;
@@ -45,10 +45,9 @@ const PALETTE_SHORT_LABELS: Record<MusicPaletteId, string> = {
 };
 
 /**
- * Контекстная панель «Музыка» (v1.1.1):
- * — Без столбиков VU и технического шума: органичный световой горизонт (LightHorizonCanvas);
- * — По умолчанию слушает внутренний звук Android-устройства («Устройство»), резерв «Микрофон»;
- * — 0 рамок-клеток, мягкая тональная карточка и монолитный бар чувствительности.
+ * Бескаркасная студийная консоль «Музыка» v1.3.0:
+ * — Разделена чёткими 1px линиями без серой коробки-карточки;
+ * — Широкий органический световой горизонт (LightHorizonCanvas) + плоский фейдер «Чувствительность».
  */
 export const MusicPanel = memo(function MusicPanel({
   audio,
@@ -75,28 +74,30 @@ export const MusicPanel = memo(function MusicPanel({
     <section
       data-testid="music-panel"
       aria-label="Синхронизация с музыкой"
-      className="space-y-2.5 rounded-[22px] bg-surface p-3"
+      className="flex w-full flex-col gap-3"
       style={{ contain: 'layout style' }}
     >
-      {/* Верхняя строка: подрежимы (Пульс / Ритм / Поток) + компактный переключатель источника */}
+      {/* Верхняя строка: подрежимы (Пульс / Ритм / Поток) + источник (Звук / Мик) */}
       <div className="flex items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label="Подрежим музыкального отклика"
-          className="inline-grid flex-1 grid-cols-3 rounded-[12px] bg-canvas/55 p-0.5"
+          className="inline-grid flex-1 grid-cols-3 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/65"
         >
           {SUBMODE_OPTIONS.map((item) => {
-            const active = audio.subMode === item.id;
+            const isSelected = audio.subMode === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 role="tab"
-                aria-selected={active}
+                aria-selected={isSelected}
                 data-testid={`music-submode-${item.id}`}
                 onClick={() => onChangeSubMode(item.id)}
-                className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-[10px] text-[13px] ${
-                  active ? 'bg-surface-2 font-semibold text-ink' : 'font-medium text-ink-muted'
+                className={`pressable flex h-8 cursor-pointer items-center justify-center text-[13px] ${
+                  isSelected
+                    ? 'bg-accent-soft font-semibold text-accent-bright'
+                    : 'font-normal text-ink-muted'
                 }`}
               >
                 {item.label}
@@ -109,7 +110,7 @@ export const MusicPanel = memo(function MusicPanel({
           role="tablist"
           aria-label="Источник звука"
           data-testid="music-source-switch"
-          className="inline-grid shrink-0 grid-cols-2 rounded-[12px] bg-canvas/55 p-0.5"
+          className="inline-grid shrink-0 grid-cols-2 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/65"
         >
           <button
             type="button"
@@ -118,10 +119,10 @@ export const MusicPanel = memo(function MusicPanel({
             data-testid="music-source-device"
             title="Звук устройства"
             onClick={() => onChangeSource('device')}
-            className={`pressable flex h-8 cursor-pointer items-center gap-1 rounded-[10px] px-2 text-[13px] ${
+            className={`pressable flex h-8 cursor-pointer items-center gap-1 px-2.5 text-[13px] ${
               selectedSource === 'device'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
-                : 'font-medium text-ink-muted'
+                : 'font-normal text-ink-muted'
             }`}
           >
             <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -134,10 +135,10 @@ export const MusicPanel = memo(function MusicPanel({
             data-testid="music-source-microphone"
             title="Микрофон"
             onClick={() => onChangeSource('microphone')}
-            className={`pressable flex h-8 cursor-pointer items-center gap-1 rounded-[10px] px-2 text-[13px] ${
+            className={`pressable flex h-8 cursor-pointer items-center gap-1 px-2.5 text-[13px] ${
               selectedSource === 'microphone'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
-                : 'font-medium text-ink-muted'
+                : 'font-normal text-ink-muted'
             }`}
           >
             <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -149,7 +150,7 @@ export const MusicPanel = memo(function MusicPanel({
       {hasErrorBanner ? (
         <div
           data-testid="music-permission-banner"
-          className="animate-reveal space-y-2.5 rounded-[16px] bg-surface-2 p-3"
+          className="space-y-2.5 rounded-[10px] border border-line bg-surface p-3"
         >
           <div className="flex items-start gap-2">
             <AlertCircle
@@ -168,7 +169,7 @@ export const MusicPanel = memo(function MusicPanel({
               type="button"
               data-testid="retry-mic-button"
               onClick={onRetrySource}
-              className="btn-primary inline-flex h-9 flex-1 items-center justify-center rounded-[12px] px-3 text-[13px] font-semibold"
+              className="btn-primary inline-flex h-9 flex-1 items-center justify-center rounded-[8px] px-3 text-[13px] font-semibold"
             >
               Повторить
             </button>
@@ -177,7 +178,7 @@ export const MusicPanel = memo(function MusicPanel({
                 type="button"
                 data-testid="playback-capture-button"
                 onClick={onStartPlaybackCapture}
-                className="btn-tonal inline-flex h-9 items-center justify-center gap-1 rounded-[12px] px-3 text-[13px] font-semibold"
+                className="btn-tonal inline-flex h-9 items-center justify-center gap-1 rounded-[8px] px-3 text-[13px] font-semibold"
               >
                 <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                 Захват
@@ -187,7 +188,7 @@ export const MusicPanel = memo(function MusicPanel({
               type="button"
               data-testid="fallback-demo-beat-button"
               onClick={onStartDemoBeat}
-              className="btn-tonal inline-flex h-9 items-center justify-center rounded-[12px] px-3 text-[13px] font-semibold"
+              className="btn-tonal inline-flex h-9 items-center justify-center rounded-[8px] px-3 text-[13px] font-semibold"
             >
               Тест ритма
             </button>
@@ -195,14 +196,12 @@ export const MusicPanel = memo(function MusicPanel({
         </div>
       ) : (
         <>
-          {/* Живой органичный световой горизонт в цвете ленты (0 столбиков, 0 blur) */}
           <LightHorizonCanvas theme={theme} color={color} power={power} active={active} />
 
-          {/* Подсказка при DRM-тишине на Android */}
           {audio.silenceHint && selectedSource === 'device' ? (
             <div
               data-testid="music-silence-hint"
-              className="animate-reveal space-y-2 rounded-[14px] bg-surface-2 p-2.5 text-[13px] text-ink-muted"
+              className="space-y-2 rounded-[10px] border border-line bg-surface p-2.5 text-[13px] text-ink-muted"
             >
               <p className="leading-snug">
                 Плеер ограничивает захват звука. Можно переключить на микрофон или режим захвата.
@@ -213,7 +212,7 @@ export const MusicPanel = memo(function MusicPanel({
                     type="button"
                     data-testid="switch-playback-capture"
                     onClick={onStartPlaybackCapture}
-                    className="btn-primary h-8 flex-1 rounded-[10px] px-2.5 text-[13px] font-semibold"
+                    className="btn-primary h-8 flex-1 rounded-[8px] px-2.5 text-[13px] font-semibold"
                   >
                     Захват аудио
                   </button>
@@ -222,7 +221,7 @@ export const MusicPanel = memo(function MusicPanel({
                   type="button"
                   data-testid="switch-to-mic-hint"
                   onClick={() => onChangeSource('microphone')}
-                  className="btn-tonal h-8 flex-1 rounded-[10px] px-2.5 text-[13px] font-semibold"
+                  className="btn-tonal h-8 flex-1 rounded-[8px] px-2.5 text-[13px] font-semibold"
                 >
                   Микрофон
                 </button>
@@ -230,29 +229,28 @@ export const MusicPanel = memo(function MusicPanel({
             </div>
           ) : null}
 
-          {/* Палитры в подрежиме «Ритм» */}
           {audio.subMode === 'rhythm' ? (
             <div
               role="tablist"
               aria-label="Палитра для режима Ритм"
               data-testid="music-palette-strip"
-              className="grid grid-cols-4 gap-1 rounded-[12px] bg-canvas/55 p-0.5"
+              className="grid grid-cols-4 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/60"
             >
               {MUSIC_PALETTE_LIST.map((pal) => {
-                const active = audio.palette === pal.id;
+                const isSelected = audio.palette === pal.id;
                 return (
                   <button
                     key={pal.id}
                     type="button"
                     role="tab"
-                    aria-selected={active}
+                    aria-selected={isSelected}
                     data-testid={`music-palette-${pal.id}`}
                     aria-label={pal.label}
                     onClick={() => onChangePalette(pal.id)}
-                    className={`pressable flex h-7 cursor-pointer items-center justify-center rounded-[10px] px-1 text-[13px] ${
-                      active
+                    className={`pressable flex h-7 cursor-pointer items-center justify-center px-1 text-[13px] ${
+                      isSelected
                         ? 'bg-accent-soft font-semibold text-accent-bright'
-                        : 'font-medium text-ink-muted'
+                        : 'font-normal text-ink-muted'
                     }`}
                   >
                     <span className="truncate">{PALETTE_SHORT_LABELS[pal.id]}</span>
@@ -262,14 +260,12 @@ export const MusicPanel = memo(function MusicPanel({
             </div>
           ) : null}
 
-          <BrightnessBar
+          <PrecisionSlider
             label="Чувствительность"
             value={audio.sensitivity}
             min={1}
             max={100}
-            icon={SlidersHorizontal}
             testId="sensitivity-slider"
-            compact
             dimmed={dimmed}
             onDrag={onDragSensitivity}
             onCommit={onCommitSensitivity}

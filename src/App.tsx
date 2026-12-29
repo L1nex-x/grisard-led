@@ -1,4 +1,3 @@
-import { SunMedium } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { audioEngine } from './audio/AudioEngine';
 import type { AudioSourceKind, MusicPaletteId, MusicSubMode } from './audio/types';
@@ -18,14 +17,14 @@ import type {
   StripMode,
   TransitionSpeedMode,
 } from './ble/types';
-import { BottomDock, type DockTab } from './components/BottomDock';
-import { BrightnessBar } from './components/BrightnessBar';
-import { CalibratedColorWheel } from './components/CalibratedColorWheel';
 import { ColorSwatches } from './components/ColorSwatches';
 import { DeviceSheet } from './components/DeviceSheet';
 import { DynamicPanel } from './components/DynamicPanel';
+import { LightStage } from './components/LightStage';
+import { type DockTab, ModeRail } from './components/ModeRail';
 import { MusicPanel } from './components/MusicPanel';
 import { PhotoPaletteSheet } from './components/PhotoPaletteSheet';
+import { PowerKey } from './components/PowerKey';
 import { type ActiveCircadianView, ScenesPanel } from './components/ScenesPanel';
 import { TimerSheet } from './components/TimerSheet';
 import { TopBar } from './components/TopBar';
@@ -71,7 +70,7 @@ export default function App() {
     customDynamicEngine.getSnapshot,
   );
 
-  // Нижний док: Цвет · Динамика · Музыка · Сцены
+  // Типографическая линейка режимов: Цвет · Динамика · Музыка · Сцены
   const [dockTab, setDockTab] = useState<DockTab>(() => {
     if (state.mode === 'music') return 'music';
     if (
@@ -144,7 +143,6 @@ export default function App() {
     }, 2200);
   }, []);
 
-  // Корректируем индекс выбранного шага динамики, если список уменьшился
   useEffect(() => {
     if (selectedDynamicIndex >= state.dynamicColors.length) {
       setSelectedDynamicIndex(Math.max(0, state.dynamicColors.length - 1));
@@ -161,7 +159,7 @@ export default function App() {
     };
   }, []);
 
-  // Синхронизация конфигурации BLE-движка (включая калибровку Grisard и плавную смену цвета)
+  // Синхронизация конфигурации BLE-движка (калибровка Grisard + плавная смена цвета)
   useEffect(() => {
     bleManager.setConfig({
       channelOrder: state.channelOrder,
@@ -200,7 +198,7 @@ export default function App() {
     });
   }, [state.dynamicColors, state.dynamicStyle, state.dynamicStepSeconds, state.brightness]);
 
-  // Жизненный цикл музыкального режима (0 Long Tasks на клике)
+  // Жизненный цикл музыкального режима (2-rAF отложенный старт для 0 Long Tasks)
   useEffect(() => {
     const prevMode = prevModeRef.current;
     prevModeRef.current = state.mode;
@@ -229,7 +227,7 @@ export default function App() {
     }
   }, [state.mode, state.power, state.musicSource, ble.isDemo]);
 
-  // Жизненный цикл кастомной Динамики (2-rAF отложенный старт для 0 Long Tasks)
+  // Жизненный цикл кастомной Динамики (2-rAF отложенный старт)
   useEffect(() => {
     if (state.mode === 'custom-dynamic' && state.power) {
       let innerRaf = 0;
@@ -309,8 +307,7 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [circadianSession, state.mode, state.power, showToast]);
 
-  // Синхронизация живой темы OKLab, ночного OLED-пульта и статус-бара Android
-  // Не дёргаем перекраску :root на шагах динамики (иначе full-DOM style recalc под 4× CPU)
+  // Синхронизация 3 материальных тем, OKLab-акцента и статус-бара Android
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
       applyRootThemeAndAccent(state.theme, state.color, state.power, state.oledNightMode);
@@ -333,7 +330,7 @@ export default function App() {
     return () => window.removeEventListener('pagehide', flushState);
   }, []);
 
-  // Мгновенное тихое автоподключение при холодном старте (watchdog привязан в BleManager)
+  // Мгновенное тихое автоподключение при холодном старте
   useEffect(() => {
     void bleManager.autoConnectLastDevice(stateRef.current.lastDevice);
   }, []);
@@ -493,7 +490,7 @@ export default function App() {
     setToastText(null);
     setDockTab(nextTab);
 
-    // Разводим мгновенный UI-показ панели и запуск фонового BLE/DSP-режима на соседний кадр (0 Long Tasks при 4× CPU)
+    // Разводим мгновенный UI-показ панели и запуск фонового режима на соседний кадр (0 Long Tasks при 4× CPU)
     window.requestAnimationFrame(() => {
       if (dockTabRef.current !== nextTab) return;
 
@@ -538,16 +535,7 @@ export default function App() {
     });
   }, []);
 
-  /**
-   * 0-rerender троттлинг при перетаскивании круга:
-   * — В «Цвет» / «Музыка» / «Сцены» шлёт напрямую в BLE;
-   * — В «Динамика» («Свои цвета») в реальном времени обновляет цвет выбранного шага цепочки!
-   */
   const handleWheelDrag = useCallback((rgb: RgbColor) => {
-    if (dockTabRef.current === 'dynamic' && stateRef.current.dynamicSource === 'custom') {
-      bleManager.sendColor(rgb, stateRef.current.brightness, false);
-      return;
-    }
     bleManager.sendColor(rgb, stateRef.current.brightness, false);
   }, []);
 
@@ -649,11 +637,7 @@ export default function App() {
         endsAtMs: now + durationMin * 60 * 1000,
         startBrightness: startBr,
       });
-      setState((prev) => ({
-        ...prev,
-        power: true,
-        mode: 'circadian',
-      }));
+      setState((prev) => ({ ...prev, power: true, mode: 'circadian' }));
       showToast(
         kind === 'sleep' ? `Засыпание · ${durationMin} мин` : `Рассвет · ${durationMin} мин`,
       );
@@ -821,10 +805,10 @@ export default function App() {
   const handleRemoveColorStep = useCallback((index: number) => {
     if (stateRef.current.dynamicColors.length <= 2) return;
     triggerHaptic('medium', stateRef.current.hapticsEnabled);
-    setState((prev) => {
-      const next = prev.dynamicColors.filter((_, i) => i !== index);
-      return { ...prev, dynamicColors: next };
-    });
+    setState((prev) => ({
+      ...prev,
+      dynamicColors: prev.dynamicColors.filter((_, i) => i !== index),
+    }));
     setSelectedDynamicIndex((prevIdx) => Math.max(0, Math.min(prevIdx, index - 1)));
   }, []);
 
@@ -1139,7 +1123,6 @@ export default function App() {
     [state.color, state.brightness, state.mode],
   );
 
-  // Какой цвет сейчас показывает и редактирует круговая диаграмма
   const isEditingCustomDynamic = dockTab === 'dynamic' && state.dynamicSource === 'custom';
   const wheelDisplayColor = useMemo(() => {
     if (isEditingCustomDynamic) {
@@ -1165,10 +1148,10 @@ export default function App() {
 
   return (
     <div className="flex min-h-dvh w-full justify-center bg-canvas text-ink sm:items-center sm:py-5">
-      <div className="relative flex min-h-dvh w-full max-w-[420px] flex-col sm:min-h-[790px] sm:max-h-[854px] sm:rounded-[32px] sm:bg-canvas sm:ring-1 sm:ring-line">
+      <div className="relative flex min-h-dvh w-full max-w-[420px] flex-col bg-canvas sm:min-h-[820px] sm:max-h-[860px] sm:rounded-[24px] sm:border sm:border-line">
+        {/* 1. Верхняя утилитарная строка (без кнопки питания) */}
         <TopBar
           ble={ble}
-          power={state.power}
           theme={state.theme}
           oledNightMode={state.oledNightMode}
           timerRemainingSec={timerRemainingSec}
@@ -1180,126 +1163,118 @@ export default function App() {
           onOpenTimerSheet={handleOpenTimerSheet}
           onToggleOledNight={handleToggleOledNight}
           onToggleTheme={handleToggleTheme}
+        />
+
+        {/* 2. Главная студийная сцена: гигантская цифра 82%, калиброванный диск Leica и вертикальный фейдер яркости */}
+        <LightStage
+          color={wheelDisplayColor}
+          brightness={state.brightness}
+          power={state.power}
+          mode={state.mode}
+          overrideTitle={wheelOverrideTitle}
+          overrideHint={wheelOverrideHint}
+          onDragColor={handleWheelDrag}
+          onTapColor={handleWheelTap}
+          onCommitColor={handleWheelCommit}
+          onPoleCross={handleWheelPoleCross}
+          onDragBrightness={handleBrightnessDrag}
+          onCommitBrightness={handleBrightnessCommit}
+        />
+
+        {/* 3. Архитектурная типографическая линейка режимов */}
+        <ModeRail activeTab={dockTab} onChangeTab={handleDockChange} />
+
+        {/* 4. Бескаркасная контекстная зона (Цвет / Динамика / Музыка / Сцены; предсмонтирована для 0 Long Tasks) */}
+        <main className="flex flex-1 flex-col justify-center px-5 py-3">
+          <div className={dockTab === 'light' ? undefined : 'hidden'}>
+            <ColorSwatches
+              currentColor={state.color}
+              customSwatches={state.customSwatches}
+              dimmed={!state.power}
+              onSelectColor={handleSelectSwatch}
+              onAddCurrent={handleAddCurrentSwatch}
+              onRemoveCustom={handleRemoveCustomSwatch}
+              onOpenPhotoPalette={handleOpenPhotoSheet}
+            />
+          </div>
+
+          <div className={dockTab === 'dynamic' ? undefined : 'hidden'}>
+            <DynamicPanel
+              source={state.dynamicSource}
+              mode={state.mode}
+              speed={state.speed}
+              dimmed={!state.power}
+              colors={state.dynamicColors}
+              selectedIndex={selectedDynamicIndex}
+              runningIndex={dynamicSnap.activeIndex}
+              style={state.dynamicStyle}
+              stepSeconds={state.dynamicStepSeconds}
+              savedPresets={state.savedDynamicPresets}
+              onChangeSource={handleDynamicSourceChange}
+              onSelectColorStep={handleSelectColorStep}
+              onAddColorStep={handleAddColorStep}
+              onRemoveColorStep={handleRemoveColorStep}
+              onMoveColorStep={handleMoveColorStep}
+              onChangeStyle={handleDynamicStyleChange}
+              onDragStepSeconds={handleDynamicTempoDrag}
+              onCommitStepSeconds={handleDynamicTempoCommit}
+              onApplyPreset={handleApplyDynamicPreset}
+              onSaveCurrentPreset={handleSaveDynamicPreset}
+              onDeleteSavedPreset={handleDeleteSavedDynamicPreset}
+              onChangeHardwareMode={handleHardwareDynamicModeChange}
+              onDragSpeed={handleSpeedDrag}
+              onCommitSpeed={handleSpeedCommit}
+            />
+          </div>
+
+          <div className={dockTab === 'music' ? undefined : 'hidden'}>
+            <MusicPanel
+              audio={audio}
+              selectedSource={state.musicSource}
+              theme={state.oledNightMode ? 'dark' : state.theme}
+              color={state.color}
+              power={state.power}
+              dimmed={!state.power}
+              active={dockTab === 'music'}
+              onChangeSource={handleMusicSourceChange}
+              onChangeSubMode={handleMusicSubMode}
+              onChangePalette={handleMusicPalette}
+              onDragSensitivity={handleSensitivityDrag}
+              onCommitSensitivity={handleSensitivityCommit}
+              onRetrySource={handleRetryAudioSource}
+              onStartPlaybackCapture={handleStartPlaybackCapture}
+              onStartDemoBeat={handleStartDemoBeat}
+            />
+          </div>
+
+          {dockTab === 'scenes' ? (
+            <ScenesPanel
+              activeSceneId={activeSceneId}
+              nightlightFadeActive={Boolean(state.activeTimer?.softFade)}
+              circadian={circadianView}
+              onSelectScene={handleSelectScene}
+              onToggleNightlightFade={handleToggleNightlightFade}
+              onStartCircadian={handleStartCircadian}
+              onStopCircadian={handleStopCircadian}
+            />
+          ) : null}
+        </main>
+
+        {/* 5. Нижняя аппаратная клавиша питания под большой палец */}
+        <PowerKey
+          power={state.power}
+          color={wheelDisplayColor}
+          mode={state.mode}
           onTogglePower={handleTogglePower}
         />
 
-        {/* Один экран управления одной рукой (390×844 без скролла на всех 4 вкладках) */}
-        <main className="safe-bottom-area flex flex-1 flex-col justify-between gap-2.5 px-5 pt-1">
-          {/* Неподвижный верхний блок: калиброванный циферблат 244px + бар яркости (0 прыжков и 0 repaint круга) */}
-          <div className="flex flex-col gap-3.5">
-            <CalibratedColorWheel
-              color={wheelDisplayColor}
-              power={state.power}
-              mode={state.mode}
-              compact={false}
-              overrideTitle={wheelOverrideTitle}
-              overrideHint={wheelOverrideHint}
-              onDragColor={handleWheelDrag}
-              onTapColor={handleWheelTap}
-              onCommitColor={handleWheelCommit}
-              onPoleCross={handleWheelPoleCross}
-            />
-
-            <BrightnessBar
-              label="Яркость"
-              value={state.brightness}
-              min={1}
-              max={100}
-              icon={SunMedium}
-              testId="brightness-slider"
-              compact={false}
-              dimmed={!state.power}
-              onDrag={handleBrightnessDrag}
-              onCommit={handleBrightnessCommit}
-            />
-          </div>
-
-          {/* Нижний блок: «Цвет» и «Динамика» держатся смонтированными (0 DOM-пересоздания и 0 Long Tasks при 4× CPU) */}
-          <div className="flex flex-col gap-2.5">
-            <div className={dockTab === 'light' ? 'pb-1' : 'hidden'}>
-              <ColorSwatches
-                currentColor={state.color}
-                customSwatches={state.customSwatches}
-                dimmed={!state.power}
-                onSelectColor={handleSelectSwatch}
-                onAddCurrent={handleAddCurrentSwatch}
-                onRemoveCustom={handleRemoveCustomSwatch}
-                onOpenPhotoPalette={handleOpenPhotoSheet}
-              />
-            </div>
-
-            <div className={dockTab === 'dynamic' ? undefined : 'hidden'}>
-              <DynamicPanel
-                source={state.dynamicSource}
-                mode={state.mode}
-                speed={state.speed}
-                dimmed={!state.power}
-                colors={state.dynamicColors}
-                selectedIndex={selectedDynamicIndex}
-                runningIndex={dynamicSnap.activeIndex}
-                style={state.dynamicStyle}
-                stepSeconds={state.dynamicStepSeconds}
-                savedPresets={state.savedDynamicPresets}
-                onChangeSource={handleDynamicSourceChange}
-                onSelectColorStep={handleSelectColorStep}
-                onAddColorStep={handleAddColorStep}
-                onRemoveColorStep={handleRemoveColorStep}
-                onMoveColorStep={handleMoveColorStep}
-                onChangeStyle={handleDynamicStyleChange}
-                onDragStepSeconds={handleDynamicTempoDrag}
-                onCommitStepSeconds={handleDynamicTempoCommit}
-                onApplyPreset={handleApplyDynamicPreset}
-                onSaveCurrentPreset={handleSaveDynamicPreset}
-                onDeleteSavedPreset={handleDeleteSavedDynamicPreset}
-                onChangeHardwareMode={handleHardwareDynamicModeChange}
-                onDragSpeed={handleSpeedDrag}
-                onCommitSpeed={handleSpeedCommit}
-              />
-            </div>
-
-            <div className={dockTab === 'music' ? undefined : 'hidden'}>
-              <MusicPanel
-                audio={audio}
-                selectedSource={state.musicSource}
-                theme={state.oledNightMode ? 'dark' : state.theme}
-                color={state.color}
-                power={state.power}
-                dimmed={!state.power}
-                active={dockTab === 'music'}
-                onChangeSource={handleMusicSourceChange}
-                onChangeSubMode={handleMusicSubMode}
-                onChangePalette={handleMusicPalette}
-                onDragSensitivity={handleSensitivityDrag}
-                onCommitSensitivity={handleSensitivityCommit}
-                onRetrySource={handleRetryAudioSource}
-                onStartPlaybackCapture={handleStartPlaybackCapture}
-                onStartDemoBeat={handleStartDemoBeat}
-              />
-            </div>
-
-            {dockTab === 'scenes' ? (
-              <ScenesPanel
-                activeSceneId={activeSceneId}
-                nightlightFadeActive={Boolean(state.activeTimer?.softFade)}
-                circadian={circadianView}
-                onSelectScene={handleSelectScene}
-                onToggleNightlightFade={handleToggleNightlightFade}
-                onStartCircadian={handleStartCircadian}
-                onStopCircadian={handleStopCircadian}
-              />
-            ) : null}
-
-            <BottomDock activeTab={dockTab} onChangeTab={handleDockChange} />
-          </div>
-        </main>
-
-        {/* Короткий тихий статус-тост в верхней безопасной зоне (никогда не перекрывает динамику, сцены и круг) */}
+        {/* Тихий статус-тост прямо над нижней клавишей питания (не перекрывает шапку и таймер) */}
         {toastText ? (
           <div
             role="status"
             aria-live="polite"
             data-testid="status-toast"
-            className="animate-reveal pointer-events-none fixed top-[10px] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-ink px-4 py-1.5 text-[13px] font-semibold text-canvas"
+            className="pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+76px)] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-[8px] bg-ink px-3.5 py-1.5 text-[13px] font-medium text-canvas"
           >
             {toastText}
           </div>

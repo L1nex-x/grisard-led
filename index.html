@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#09090b" />
+    <meta name="theme-color" content="#0a0b0d" />
     <script>
       try {
         var raw = localStorage.getItem('grisard_led_state_v1');
@@ -20,13 +20,13 @@
         if (cs) cs.setAttribute('content', theme);
         var tc = document.querySelector('meta[name="theme-color"]');
         if (tc) {
-          tc.setAttribute('content', oled ? '#000000' : theme === 'light' ? '#f3f1ec' : '#09090b');
+          tc.setAttribute('content', oled ? '#000000' : theme === 'light' ? '#efede7' : '#0a0b0d');
         }
       } catch (e) {}
     </script>
     <meta
       name="description"
-      content="Офлайн-управление Bluetooth RGB-лентой Grisard Electric."
+      content="Офлайн-пульт управления Bluetooth RGB-лентой Grisard Electric."
     />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <title>Grisard LED</title>

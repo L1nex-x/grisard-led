@@ -18,6 +18,7 @@ export const PRESET_SWATCHES: readonly PresetSwatch[] = [
   { id: 'blue', name: 'Синий', hex: '#2B72FF' },
   { id: 'violet', name: 'Фиолетовый', hex: '#9347FF' },
   { id: 'turquoise', name: 'Бирюзовый', hex: '#0CD0D6' },
+  { id: 'mint', name: 'Мятный', hex: '#34E39B' },
 ] as const;
 
 interface ColorSwatchesProps {
@@ -33,7 +34,9 @@ interface ColorSwatchesProps {
 const LONG_PRESS_MS = 460;
 
 /**
- * Одна чистая строка цветовых капель + кнопка «+» (сохранить цвет) + кнопка «Цвет по фото».
+ * Студийная палитра избранного v1.3.0 (вкладка «Цвет»):
+ * — Крупные 34px цветовые диски без коробки-контейнера;
+ * — Под палитрой — чёткая архитектурная пара инструментов: «Сохранить оттенок» и «Подобрать по фото».
  */
 export const ColorSwatches = memo(function ColorSwatches({
   currentColor,
@@ -60,12 +63,12 @@ export const ColorSwatches = memo(function ColorSwatches({
   return (
     <section
       aria-label="Избранные цвета"
-      className="w-full transition-opacity duration-200 ease-[var(--ease-out)]"
-      style={{ opacity: dimmed ? 0.42 : 1 }}
+      className="flex w-full flex-col gap-4 transition-opacity duration-200 ease-[var(--ease-out)]"
+      style={{ opacity: dimmed ? 0.38 : 1 }}
     >
       <div
         data-testid="swatches-rail"
-        className="flex flex-wrap items-center justify-between gap-y-2 py-0.5"
+        className="flex flex-wrap items-center justify-between gap-y-2.5"
       >
         {customSwatches.map((swatch) => {
           const active = swatch.hex === currentHex;
@@ -108,12 +111,12 @@ export const ColorSwatches = memo(function ColorSwatches({
                 }
                 onSelectColor(hexToRgb(swatch.hex));
               }}
-              className={`pressable relative flex h-[30px] w-[30px] shrink-0 select-none items-center justify-center rounded-full ${
-                active ? 'scale-[1.1] ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
+              className={`pressable relative flex h-[34px] w-[34px] shrink-0 select-none items-center justify-center rounded-full ${
+                active ? 'scale-[1.08] ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
               }`}
               style={{ backgroundColor: swatch.hex, WebkitTouchCallout: 'none' }}
             >
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-black/45" />
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-black/50" />
             </button>
           );
         })}
@@ -128,34 +131,35 @@ export const ColorSwatches = memo(function ColorSwatches({
               aria-label={swatch.name}
               aria-pressed={active}
               onClick={() => onSelectColor(hexToRgb(swatch.hex))}
-              className={`pressable h-[30px] w-[30px] shrink-0 rounded-full ${
-                active ? 'scale-[1.1] ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
+              className={`pressable h-[34px] w-[34px] shrink-0 rounded-full ${
+                active ? 'scale-[1.08] ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
               }`}
               style={{ backgroundColor: swatch.hex }}
             />
           );
         })}
+      </div>
 
+      {/* Инструментальная строка с hairline-разделителем (без плавающих серых карточек) */}
+      <div className="grid grid-cols-2 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface/65">
         <button
           type="button"
           data-testid="add-swatch-button"
-          aria-label="Сохранить текущий цвет"
-          title="Сохранить текущий цвет"
           onClick={onAddCurrent}
-          className="pressable flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-surface text-ink-muted"
+          className="pressable flex h-10 cursor-pointer items-center justify-center gap-2 px-3 text-[13.5px] font-medium text-ink"
         >
-          <Plus className="h-4 w-4" aria-hidden="true" />
+          <Plus className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+          <span>В избранное</span>
         </button>
 
         <button
           type="button"
           data-testid="open-photo-palette"
-          aria-label="Подобрать цвет по фото"
-          title="Цвет по фото"
           onClick={onOpenPhotoPalette}
-          className="pressable flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full bg-surface text-accent-bright"
+          className="pressable flex h-10 cursor-pointer items-center justify-center gap-2 px-3 text-[13.5px] font-medium text-ink"
         >
-          <ImageIcon className="h-4 w-4" aria-hidden="true" />
+          <ImageIcon className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+          <span>По фото</span>
         </button>
       </div>
     </section>

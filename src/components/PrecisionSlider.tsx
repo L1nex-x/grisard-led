@@ -1,7 +1,6 @@
-import type { LucideIcon } from 'lucide-react';
 import { memo, useCallback, useEffect, useRef } from 'react';
 
-interface BrightnessBarProps {
+interface PrecisionSliderProps {
   label: string;
   value: number;
   min?: number;
@@ -9,19 +8,18 @@ interface BrightnessBarProps {
   step?: number;
   unit?: string;
   formatValue?: (val: number) => string;
-  icon: LucideIcon;
   testId: string;
-  compact?: boolean;
   dimmed?: boolean;
   onDrag: (value: number) => void;
   onCommit: (value: number) => void;
 }
 
 /**
- * Монолитный тактильный бар яркости / темпа / скорости / чувствительности (120 Гц, 0 setState в драге).
- * Поддерживает дробные шаги (например, step = 0.1 для темпа динамики 0.8..15 с).
+ * Прецизионный студийный горизонтальный фейдер v1.3.0 (для Темпа, Скорости, Чувствительности):
+ * — Без пухлой овальной капсулы: чёткая подпись + значение и утопленный 10px канал с вертикальной кареткой;
+ * — 120 Гц, 0 React setState в драге, строго GPU scaleX + translate3d.
  */
-export const BrightnessBar = memo(function BrightnessBar({
+export const PrecisionSlider = memo(function PrecisionSlider({
   label,
   value,
   min = 1,
@@ -29,13 +27,11 @@ export const BrightnessBar = memo(function BrightnessBar({
   step = 1,
   unit = '%',
   formatValue,
-  icon: Icon,
   testId,
-  compact = false,
   dimmed = false,
   onDrag,
   onCommit,
-}: BrightnessBarProps) {
+}: PrecisionSliderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const fillRef = useRef<HTMLDivElement | null>(null);
   const valueLabelRef = useRef<HTMLSpanElement | null>(null);
@@ -45,13 +41,13 @@ export const BrightnessBar = memo(function BrightnessBar({
   const activePointerIdRef = useRef<number | null>(null);
   const rafRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(false);
 
   const snapVal = useCallback(
     (v: number) => {
       const clamped = Math.max(min, Math.min(max, v));
       if (step >= 1) return Math.round(clamped / step) * step;
-      const snapped = Math.round(clamped / step) * step;
-      return Math.round(snapped * 100) / 100;
+      return Math.round(Math.round(clamped / step) * step * 100) / 100;
     },
     [min, max, step],
   );
@@ -64,7 +60,6 @@ export const BrightnessBar = memo(function BrightnessBar({
   const paintDom = useCallback(() => {
     const val = currentValRef.current;
     const ratio = (val - min) / Math.max(0.0001, max - min);
-
     if (fillRef.current) {
       fillRef.current.style.transform = `scaleX(${Math.max(0.02, ratio).toFixed(4)})`;
     }
@@ -86,8 +81,6 @@ export const BrightnessBar = memo(function BrightnessBar({
       paintDom();
     });
   }, [paintDom]);
-
-  const mountedRef = useRef<boolean>(false);
 
   useEffect(() => {
     return () => {
@@ -163,7 +156,6 @@ export const BrightnessBar = memo(function BrightnessBar({
     else if (e.key === 'Home') delta = min - currentValRef.current;
     else if (e.key === 'End') delta = max - currentValRef.current;
     else return;
-
     e.preventDefault();
     const next = snapVal(currentValRef.current + delta);
     currentValRef.current = next;
@@ -171,52 +163,61 @@ export const BrightnessBar = memo(function BrightnessBar({
     onCommit(next);
   };
 
+  const initialRatio = Math.max(0.02, (value - min) / Math.max(0.0001, max - min));
+
   return (
     <div
-      ref={trackRef}
-      data-testid={testId}
-      role="slider"
-      tabIndex={0}
-      aria-label={label}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      aria-valuenow={value}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={finishDrag}
-      onPointerCancel={finishDrag}
-      onKeyDown={handleKeyDown}
-      className={`relative w-full cursor-pointer select-none overflow-hidden transition-opacity duration-200 ease-[var(--ease-out)] ${
-        compact ? 'h-[42px] rounded-[14px] bg-surface-2' : 'h-[54px] rounded-[20px] bg-surface'
-      }`}
-      style={{
-        opacity: dimmed ? 0.42 : 1,
-        touchAction: 'none',
-      }}
+      className="space-y-1.5 transition-opacity duration-200 ease-[var(--ease-out)]"
+      style={{ opacity: dimmed ? 0.4 : 1 }}
     >
-      <div
-        ref={fillRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 origin-left bg-accent/32 will-change-transform"
-        style={{
-          transform: `scaleX(${Math.max(0.02, (value - min) / Math.max(0.0001, max - min)).toFixed(4)})`,
-        }}
-      />
-
-      <div className="pointer-events-none relative z-10 flex h-full items-center justify-between px-4">
-        <div className="flex items-center gap-2 text-[14px] font-medium text-ink">
-          <Icon className="h-[17px] w-[17px] text-accent-bright" aria-hidden="true" />
-          <span>{label}</span>
-        </div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[13px] font-medium text-ink-muted">{label}</span>
         <span
           ref={valueLabelRef}
           data-testid={`${testId}-value`}
-          className={`font-display tabular-nums font-semibold leading-none text-ink ${
-            compact ? 'text-[16px]' : 'text-[20px]'
-          }`}
+          className="font-display tabular-nums text-[14px] font-medium text-ink"
         >
           {displayText(value)}
         </span>
+      </div>
+
+      <div
+        ref={trackRef}
+        data-testid={testId}
+        role="slider"
+        tabIndex={0}
+        aria-label={label}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={value}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        onKeyDown={handleKeyDown}
+        className="relative flex h-7 w-full cursor-pointer select-none items-center"
+        style={{ touchAction: 'none' }}
+      >
+        <div className="relative h-2.5 w-full overflow-hidden rounded-[6px] border border-line bg-well">
+          <div
+            ref={fillRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 origin-left bg-accent will-change-transform"
+            style={{ transform: `scaleX(${initialRatio.toFixed(4)})` }}
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 bottom-0 left-[25%] w-[1px] bg-canvas/35"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 bottom-0 left-[50%] w-[1px] bg-canvas/45"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 bottom-0 left-[75%] w-[1px] bg-canvas/35"
+          />
+        </div>
       </div>
     </div>
   );

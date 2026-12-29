@@ -206,10 +206,10 @@ importers:
       '@capgo/capacitor-updater':
         specifier: ^9.1.9
         version: 9.1.9(@capacitor/core@9.2.1)
-      '@fontsource-variable/onest':
+      '@fontsource-variable/geologica':
         specifier: ^6.0.1
         version: 6.0.1
-      '@fontsource-variable/wix-madefor-display':
+      '@fontsource-variable/unbounded':
         specifier: ^6.0.1
         version: 6.0.1
       lucide-react:
@@ -609,11 +609,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@fontsource-variable/onest@6.0.1':
-    resolution: {integrity: sha512-ymKWxa6+mKh7KUeYizYFyLdnNVj0NiM/QdaYMpHNOS/ePFyw5lw8uFesgjWZ7LZiCzRWQQFX0wR0khcVhlzCUw==}
+  '@fontsource-variable/geologica@6.0.1':
+    resolution: {integrity: sha512-nVZ6QO0ghTG5O6bJ9v8mjVwcBAw8DyjD85TPYvz6KSwhKqXLdWcqiIAcg/ryjw1q78uAOGtXUjwEET6L0EUrkA==}
 
-  '@fontsource-variable/wix-madefor-display@6.0.1':
-    resolution: {integrity: sha512-jth9ZWRoS/V95sUZ44X5rWIHJ2X319H5EOozpYMu7Ej6Pui9BSvxpTdYh9bkaHrr3KkcnpVX2aR7qkcS46b2Lw==}
+  '@fontsource-variable/unbounded@6.0.1':
+    resolution: {integrity: sha512-aaDZu2l9bA++xvcAwsgMe38dqDE7Zz6QT9dD4FinDJQQHIxJz6ZzHWJKb3YgB9MMWxa+H68blW2BkupmAdjvKw==}
 
   '@ionic/cli-framework-output@2.2.8':
     resolution: {integrity: sha512-TshtaFQsovB4NWRBydbNFawql6yul7d5bMiW1WYYf17hd99V6xdDdk3vtF51bw6sLkxON3bDQpWsnUc9/hVo3g==}
@@ -1814,9 +1814,9 @@ snapshots:
   '@esbuild/win32-x64@0.25.12':
     optional: true
 
-  '@fontsource-variable/onest@6.0.1': {}
+  '@fontsource-variable/geologica@6.0.1': {}
 
-  '@fontsource-variable/wix-madefor-display@6.0.1': {}
+  '@fontsource-variable/unbounded@6.0.1': {}
 
   '@ionic/cli-framework-output@2.2.8':
     dependencies:

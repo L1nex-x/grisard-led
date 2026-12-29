@@ -24,10 +24,7 @@ function sceneToSwatches(colors: readonly string[]): ExtractedSwatch[] {
 }
 
 /**
- * Шторка «Цвет по фото» (100% офлайн, локальный Canvas k-means++):
- * — Извлекает 5 диодных оттенков из любой фотографии пользователя;
- * — 3 встроенных атмосферных кадра для мгновенного применения в 1 тап;
- * — Тап по оттенку плавно применяет его к ленте; кнопка внизу загружает всю палитру в Динамику.
+ * Шторка «Цвет по фото» v1.3.0 (архитектурный стиль Monolith Dial, 100% офлайн).
  */
 export const PhotoPaletteSheet = memo(function PhotoPaletteSheet({
   open,
@@ -97,19 +94,18 @@ export const PhotoPaletteSheet = memo(function PhotoPaletteSheet({
             data-testid="pick-photo-button"
             disabled={busy}
             onClick={() => inputRef.current?.click()}
-            className="btn-tonal flex h-12 w-full items-center justify-center gap-2 rounded-[16px] px-4 text-[14.5px] font-semibold"
+            className="btn-tonal flex h-11 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-medium"
           >
             <ImagePlus className="h-4 w-4 text-accent-bright" aria-hidden="true" />
             {busy ? 'Считываю палитру…' : 'Выбрать фото из галереи'}
           </button>
 
           {errorText ? (
-            <p className="rounded-[14px] bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
+            <p className="rounded-[10px] bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
               {errorText}
             </p>
           ) : null}
 
-          {/* 3 встроенных атмосферных кадра */}
           <div className="grid grid-cols-3 gap-2">
             {BUILTIN_PHOTO_SCENES.map((scene) => {
               const active = activeSceneId === scene.id;
@@ -120,8 +116,8 @@ export const PhotoPaletteSheet = memo(function PhotoPaletteSheet({
                   data-testid={`photo-scene-${scene.id}`}
                   aria-pressed={active}
                   onClick={() => handlePickBuiltin(scene)}
-                  className={`pressable overflow-hidden rounded-[16px] text-left ${
-                    active ? 'ring-2 ring-accent-bright' : ''
+                  className={`pressable overflow-hidden rounded-[10px] border text-left ${
+                    active ? 'border-accent' : 'border-line'
                   }`}
                 >
                   <div
@@ -130,17 +126,16 @@ export const PhotoPaletteSheet = memo(function PhotoPaletteSheet({
                     aria-hidden="true"
                   />
                   <div className="bg-surface-2 px-2.5 py-2">
-                    <p className="truncate text-[13px] font-semibold text-ink">{scene.label}</p>
+                    <p className="truncate text-[13px] font-medium text-ink">{scene.label}</p>
                   </div>
                 </button>
               );
             })}
           </div>
 
-          {/* 5 извлечённых диодных цветов (крупные чистые капли без обрезанных подписей) */}
-          <section className="space-y-2">
-            <p className="text-[13.5px] font-medium text-ink-muted">
-              Палитра: <span className="font-semibold text-ink">{activeLabel}</span>
+          <section className="space-y-2 border-t border-line pt-3">
+            <p className="text-[13.5px] text-ink-muted">
+              Палитра: <span className="font-medium text-ink">{activeLabel}</span>
             </p>
             <div data-testid="photo-extracted-swatches" className="grid grid-cols-5 gap-2">
               {swatches.map((swatch, idx) => (
@@ -154,11 +149,11 @@ export const PhotoPaletteSheet = memo(function PhotoPaletteSheet({
                     onApplyColor(swatch.rgb);
                     onClose();
                   }}
-                  className="pressable flex h-14 items-center justify-center rounded-[16px] bg-surface-2"
+                  className="pressable flex h-14 items-center justify-center rounded-[10px] border border-line bg-surface-2"
                 >
                   <span
                     aria-hidden="true"
-                    className="h-9 w-9 rounded-full ring-1 ring-black/15"
+                    className="h-8 w-8 rounded-full ring-1 ring-black/15"
                     style={{ backgroundColor: swatch.hex }}
                   />
                 </button>
@@ -177,7 +172,7 @@ export const PhotoPaletteSheet = memo(function PhotoPaletteSheet({
               );
               onClose();
             }}
-            className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-[16px] px-4 text-[14.5px] font-semibold disabled:opacity-45"
+            className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold disabled:opacity-45"
           >
             <Play className="h-4 w-4 fill-current" aria-hidden="true" />
             Запустить в Динамике ({swatches.length} цв.)

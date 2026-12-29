@@ -327,8 +327,8 @@ export function computeHarmonizedAccent(
   powerOn: boolean,
 ): AccentTokens {
   const isDark = theme === 'dark';
-  const surfaceRgb = hexToRgb(isDark ? '#151518' : '#eae8e2');
-  const raisedRgb = hexToRgb(isDark ? '#1f1f24' : '#ffffff');
+  const surfaceRgb = hexToRgb(isDark ? '#121418' : '#e4e1d8');
+  const raisedRgb = hexToRgb(isDark ? '#1b1e24' : '#f9f8f4');
 
   const rawOklch = rgbToOklch(rgb);
   // Для почти ахроматичных цветов (белый/холодный белый) или выключенной ленты держим тёплый янтарь
@@ -401,39 +401,40 @@ export function applyRootThemeAndAccent(
   const accentRgb = hexToRgb(tokens.accent);
 
   if (oledNightMode) {
-    // В ночном OLED-пульте держим чистый #000000 и мягкий приглушённый акцент
+    // Коллекция 3 (Ночной OLED): чистый #000000 и мягкий притушённый акцент
     root.style.setProperty('--bg-canvas', '#000000');
-    root.style.setProperty('--bg-surface', '#0c0c0f');
-    root.style.setProperty('--bg-surface-2', '#141418');
-    root.style.setProperty('--bg-surface-pressed', '#1d1d22');
-    const mutedAccent = mixOklab(hexToRgb('#141418'), accentRgb, 0.56);
-    const mutedBright = mixOklab(hexToRgb('#24242b'), hexToRgb(tokens.accentBright), 0.72);
-    const mutedSoft = mixOklab(hexToRgb('#09090b'), accentRgb, 0.16);
+    root.style.setProperty('--bg-surface', '#0a0a0c');
+    root.style.setProperty('--bg-surface-2', '#121216');
+    root.style.setProperty('--bg-surface-pressed', '#1b1b21');
+    root.style.setProperty('--bg-well', '#050507');
+    const mutedAccent = mixOklab(hexToRgb('#121216'), accentRgb, 0.56);
+    const mutedBright = mixOklab(hexToRgb('#222228'), hexToRgb(tokens.accentBright), 0.72);
+    const mutedSoft = mixOklab(hexToRgb('#070709'), accentRgb, 0.16);
     root.style.setProperty('--accent', rgbToHex(mutedAccent));
     root.style.setProperty('--accent-bright', rgbToHex(mutedBright));
     root.style.setProperty('--accent-soft', rgbToHex(mutedSoft));
-    root.style.setProperty('--accent-on', '#0a0a0c');
+    root.style.setProperty('--accent-on', '#08080a');
   } else {
     const isDark = effectiveTheme === 'dark';
-    const baseCanvas = hexToRgb(isDark ? '#09090b' : '#f3f1ec');
-    const baseSurface = hexToRgb(isDark ? '#141418' : '#e8e5de');
-    const baseSurface2 = hexToRgb(isDark ? '#1e1e24' : '#ffffff');
-    const basePressed = hexToRgb(isDark ? '#272730' : '#dcd8cf');
+    const baseCanvas = hexToRgb(isDark ? '#0a0b0d' : '#efede7');
+    const baseSurface = hexToRgb(isDark ? '#121418' : '#e4e1d8');
+    const baseSurface2 = hexToRgb(isDark ? '#1b1e24' : '#f9f8f4');
+    const basePressed = hexToRgb(isDark ? '#242830' : '#d7d3c8');
+    const baseWell = hexToRgb(isDark ? '#07080a' : '#dbd8cf');
 
-    // Живая световая среда: при включённой ленте фон и поверхности едва уловимо дышат оттенком света
-    const canvasMix = powerOn ? (isDark ? 0.055 : 0.032) : 0;
-    const surfMix = powerOn ? (isDark ? 0.075 : 0.045) : 0;
-    const surf2Mix = powerOn ? (isDark ? 0.06 : 0.016) : 0;
+    // Живая световая среда: тончайшее OKLab-дыхание материала от активного света
+    const canvasMix = powerOn ? (isDark ? 0.052 : 0.03) : 0;
+    const surfMix = powerOn ? (isDark ? 0.072 : 0.04) : 0;
+    const surf2Mix = powerOn ? (isDark ? 0.055 : 0.015) : 0;
 
-    const canvasHex = rgbToHex(mixOklab(baseCanvas, accentRgb, canvasMix));
-    const surfaceHex = rgbToHex(mixOklab(baseSurface, accentRgb, surfMix));
-    const surface2Hex = rgbToHex(mixOklab(baseSurface2, accentRgb, surf2Mix));
-    const pressedHex = rgbToHex(mixOklab(basePressed, accentRgb, surf2Mix));
-
-    root.style.setProperty('--bg-canvas', canvasHex);
-    root.style.setProperty('--bg-surface', surfaceHex);
-    root.style.setProperty('--bg-surface-2', surface2Hex);
-    root.style.setProperty('--bg-surface-pressed', pressedHex);
+    root.style.setProperty('--bg-canvas', rgbToHex(mixOklab(baseCanvas, accentRgb, canvasMix)));
+    root.style.setProperty('--bg-surface', rgbToHex(mixOklab(baseSurface, accentRgb, surfMix)));
+    root.style.setProperty('--bg-surface-2', rgbToHex(mixOklab(baseSurface2, accentRgb, surf2Mix)));
+    root.style.setProperty(
+      '--bg-surface-pressed',
+      rgbToHex(mixOklab(basePressed, accentRgb, surf2Mix)),
+    );
+    root.style.setProperty('--bg-well', rgbToHex(mixOklab(baseWell, accentRgb, canvasMix)));
 
     root.style.setProperty('--accent', tokens.accent);
     root.style.setProperty('--accent-bright', tokens.accentBright);
@@ -447,7 +448,7 @@ export function applyRootThemeAndAccent(
     themeColorMeta.setAttribute(
       'content',
       appliedCanvas ||
-        (oledNightMode ? '#000000' : effectiveTheme === 'light' ? '#f3f1ec' : '#09090b'),
+        (oledNightMode ? '#000000' : effectiveTheme === 'light' ? '#efede7' : '#0a0b0d'),
     );
   }
 }

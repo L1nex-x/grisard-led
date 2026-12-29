@@ -171,43 +171,43 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.1.1 -> v1.2.0: обязан выбираться БЕСШОВНЫЙ in-app OTA (без скачивания APK!)
+// 8. OTA-логика v1.2.0 -> v1.3.0: обязан выбираться БЕСШОВНЫЙ in-app OTA (без скачивания APK!)
 {
-  assert.equal(APP_VERSION, '1.2.0');
+  assert.equal(APP_VERSION, '1.3.0');
   assert.equal(NATIVE_SCHEMA_VERSION, '1.1.0');
-  assert.equal(cleanVersion('v1.2.0-rc1'), '1.2.0');
-  assert.equal(isNewerVersion('1.2.0', '1.1.1'), true);
-  assert.equal(isNewerVersion('1.2.0', '1.2.0'), false);
+  assert.equal(cleanVersion('v1.3.0-rc1'), '1.3.0');
+  assert.equal(isNewerVersion('1.3.0', '1.2.0'), true);
+  assert.equal(isNewerVersion('1.3.0', '1.3.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
   // Сценарий пользователя: на телефоне стоит APK v1.1.0 (nativeSchema = '1.1.0'),
-  // на GitHub Pages выходит manifest v1.2.0 с minNativeVersion = '1.1.0'
-  const ota120 = parsePagesManifest(
+  // на GitHub Pages выходит manifest v1.3.0 с minNativeVersion = '1.1.0'
+  const ota130 = parsePagesManifest(
     {
-      version: '1.2.0',
+      version: '1.3.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
       minNativeVersion: '1.1.0',
     },
     '1.1.0',
   );
-  assert.ok(ota120 !== null);
-  assert.equal(ota120.version, '1.2.0');
-  assert.equal(ota120.requiresApkUpdate, false, 'v1.2.0 MUST NOT require APK reinstall on v1.1.0');
+  assert.ok(ota130 !== null);
+  assert.equal(ota130.version, '1.3.0');
+  assert.equal(ota130.requiresApkUpdate, false, 'v1.3.0 MUST NOT require APK reinstall on v1.1.0');
   assert.equal(
-    canInstallOtaUpdate(ota120, true),
+    canInstallOtaUpdate(ota130, true),
     true,
-    'v1.1.1 -> v1.2.0 MUST use in-app OTA on Android',
+    'v1.2.0 -> v1.3.0 MUST use in-app OTA on Android',
   );
-  assert.equal(canInstallOtaUpdate(ota120, false), false, 'Browser preview cannot run native OTA');
+  assert.equal(canInstallOtaUpdate(ota130, false), false, 'Browser preview cannot run native OTA');
 
   // Поддержка bundleUrl как синонима url
   const otaAlias = parsePagesManifest(
     {
-      version: '1.2.1',
+      version: '1.3.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
       minNativeVersion: '1.1.0',
@@ -294,5 +294,5 @@ import {
 }
 
 console.log(
-  '✓ Beat DSP, Kelvin, SystemAudio, Custom Timer, BLE deadband, Custom Dynamic, Circadian, Photo Palette & in-app OTA v1.2.0 tests passed',
+  '✓ Beat DSP, Kelvin, SystemAudio, Custom Timer, BLE deadband, Custom Dynamic, Circadian, Photo Palette & in-app OTA v1.3.0 tests passed',
 );

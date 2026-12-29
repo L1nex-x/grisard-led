@@ -188,29 +188,26 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
         <span className="h-1 w-9 rounded-full bg-ink-subtle/45" />
       </div>
 
-      <div className="flex shrink-0 items-start justify-between gap-3 px-5 pt-2 pb-3.5">
+      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 pt-2 pb-3.5">
         <div className="min-w-0 flex-1">
-          <h2
-            id={titleId}
-            className="font-display text-[21px] leading-tight font-semibold text-ink"
-          >
+          <h2 id={titleId} className="font-display text-[19px] leading-tight font-medium text-ink">
             {title}
           </h2>
           {subtitle ? (
-            <p className="mt-0.5 text-[13.5px] leading-snug text-ink-muted">{subtitle}</p>
+            <p className="mt-0.5 text-[13px] leading-snug text-ink-muted">{subtitle}</p>
           ) : null}
         </div>
         <button
           type="button"
           onClick={requestClose}
           aria-label="Закрыть"
-          className="btn-tonal flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-muted"
+          className="btn-tonal flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-ink-muted"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div ref={bodyRef} className="safe-bottom-sheet overflow-y-auto px-5 pt-1">
+      <div ref={bodyRef} className="safe-bottom-sheet overflow-y-auto px-5 pt-4">
         {mounted ? (typeof children === 'function' ? children() : children) : null}
       </div>
     </dialog>

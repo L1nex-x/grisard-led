@@ -77,10 +77,8 @@ const BALANCE_CHANNELS: readonly { key: keyof LedRgbBalance; label: string; dot:
 ] as const;
 
 /**
- * Шторка ленты и настроек (v1.2.0):
- * — Автоподключение, live RSSI и статус удержания связи;
- * — Калибровка диодов под Grisard Electric 20 м RGB (профили + баланс R/G/B) и скорость перелива;
- * — Порядок каналов (RGB..BGR), протокол, виброотклик и встроенные OTA-обновления.
+ * Архитектурная шторка ленты и настроек v1.3.0 (Monolith Dial):
+ * — Единый язык 1px hairline-секций, чёткая иерархия без вложенных карточек.
  */
 export const DeviceSheet = memo(function DeviceSheet({
   open,
@@ -157,12 +155,12 @@ export const DeviceSheet = memo(function DeviceSheet({
           {/* Статус удержания связи и RSSI */}
           <section
             data-testid="ble-connection-health"
-            className="space-y-2 rounded-[18px] bg-surface-2 p-3.5"
+            className="space-y-1.5 rounded-[10px] border border-line bg-surface-2 p-3.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <Signal className="h-4 w-4 shrink-0 text-sage-bright" aria-hidden="true" />
-                <span className="truncate text-[14px] font-semibold text-ink">
+                <span className="truncate text-[14px] font-medium text-ink">
                   {ble.status === 'reconnecting'
                     ? `Переподключение (${ble.reconnectAttempt})…`
                     : 'Автоподключение активно'}
@@ -171,7 +169,7 @@ export const DeviceSheet = memo(function DeviceSheet({
               {typeof ble.rssi === 'number' ? (
                 <span
                   data-testid="ble-rssi-readout"
-                  className="tabular-nums shrink-0 text-[13px] font-semibold text-accent-bright"
+                  className="font-display tabular-nums shrink-0 text-[13px] font-medium text-accent-bright"
                 >
                   {ble.rssi} дБм
                 </span>
@@ -190,7 +188,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                 type="button"
                 data-testid="scan-ble-button"
                 onClick={ble.isScanning ? onStopScan : onStartScan}
-                className="btn-primary inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[14px] px-4 text-[14px] font-semibold"
+                className="btn-primary inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold"
               >
                 {ble.isScanning ? (
                   <>
@@ -210,7 +208,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                   type="button"
                   data-testid="disconnect-ble-button"
                   onClick={onDisconnect}
-                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[14px] px-4 text-[14px] font-semibold"
+                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium"
                 >
                   <Unplug className="h-4 w-4" aria-hidden="true" />
                   Отключить
@@ -220,7 +218,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                   type="button"
                   data-testid="enable-demo-button"
                   onClick={onEnableDemo}
-                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[14px] px-4 text-[14px] font-semibold"
+                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium"
                 >
                   <Radio className="h-4 w-4" aria-hidden="true" />
                   Демо
@@ -232,7 +230,7 @@ export const DeviceSheet = memo(function DeviceSheet({
               <button
                 type="button"
                 onClick={onConnectWebBluetooth}
-                className="btn-tonal flex h-10 w-full items-center justify-center gap-2 rounded-[14px] text-[13.5px] font-semibold"
+                className="btn-tonal flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13.5px] font-medium"
               >
                 <Bluetooth className="h-4 w-4" aria-hidden="true" />
                 Подключить через Web Bluetooth
@@ -240,15 +238,15 @@ export const DeviceSheet = memo(function DeviceSheet({
             ) : null}
 
             {ble.lastError ? (
-              <div className="rounded-[14px] bg-terracotta-soft px-4 py-3 text-[13px] text-terracotta-bright">
+              <div className="rounded-[10px] bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
                 {ble.lastError}
               </div>
             ) : null}
 
-            <div className="flex items-center justify-between gap-3 rounded-[16px] bg-surface-2 px-4 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5">
               <div className="min-w-0">
-                <p className="text-[14px] font-semibold text-ink">Показать все BLE-устройства</p>
-                <p className="text-[13px] text-ink-muted">Если лента названа нестандартно</p>
+                <p className="text-[13.5px] font-medium text-ink">Показать все BLE-устройства</p>
+                <p className="text-[12.5px] text-ink-muted">Если лента названа нестандартно</p>
               </div>
               <ToggleSwitch
                 checked={showAllBle}
@@ -258,7 +256,7 @@ export const DeviceSheet = memo(function DeviceSheet({
             </div>
 
             {visibleDevices.length > 0 ? (
-              <ul className="space-y-2" data-testid="ble-device-list">
+              <ul className="space-y-1.5" data-testid="ble-device-list">
                 {visibleDevices.map((dev) => {
                   const isCurrent = ble.device?.deviceId === dev.deviceId;
                   return (
@@ -267,13 +265,13 @@ export const DeviceSheet = memo(function DeviceSheet({
                         type="button"
                         data-testid={`ble-device-${dev.deviceId}`}
                         onClick={() => onConnectDevice(dev)}
-                        className={`pressable flex w-full items-center justify-between gap-3 rounded-[16px] px-4 py-3 text-left ${
-                          isCurrent ? 'bg-accent-soft' : 'bg-surface-2'
+                        className={`pressable flex w-full items-center justify-between gap-3 rounded-[10px] border px-3.5 py-2.5 text-left ${
+                          isCurrent ? 'border-accent/45 bg-accent-soft' : 'border-line bg-surface-2'
                         }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-[14.5px] font-semibold text-ink">
+                            <span className="truncate text-[14px] font-medium text-ink">
                               {dev.name}
                             </span>
                             {dev.detectedProtocol ? (
@@ -282,17 +280,17 @@ export const DeviceSheet = memo(function DeviceSheet({
                               </span>
                             ) : null}
                           </div>
-                          <p className="tabular-nums mt-0.5 truncate text-[12.5px] text-ink-subtle">
+                          <p className="tabular-nums mt-0.5 truncate text-[12px] text-ink-subtle">
                             {dev.deviceId}
                             {typeof dev.rssi === 'number' ? ` · ${dev.rssi} дБм` : ''}
                           </p>
                         </div>
                         {isCurrent ? (
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-accent-on">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-accent text-accent-on">
                             <Check className="h-4 w-4 stroke-[2.6]" aria-hidden="true" />
                           </span>
                         ) : (
-                          <span className="shrink-0 text-[13.5px] font-semibold text-accent-bright">
+                          <span className="shrink-0 text-[13px] font-semibold text-accent-bright">
                             Выбрать
                           </span>
                         )}
@@ -304,9 +302,9 @@ export const DeviceSheet = memo(function DeviceSheet({
             ) : ble.scanCompleted && !ble.isScanning ? (
               <div
                 data-testid="ble-not-found-hint"
-                className="space-y-1.5 rounded-[16px] bg-surface-2 p-4 text-[13px] leading-relaxed text-ink-muted"
+                className="space-y-1.5 rounded-[10px] border border-line bg-surface-2 p-3.5 text-[13px] leading-relaxed text-ink-muted"
               >
-                <div className="flex items-center gap-2 font-semibold text-ink">
+                <div className="flex items-center gap-2 font-medium text-ink">
                   <Info className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
                   <span>Лента не найдена</span>
                 </div>
@@ -320,8 +318,11 @@ export const DeviceSheet = memo(function DeviceSheet({
           </section>
 
           {/* Калибровка ленты Grisard Electric 20 м RGB */}
-          <section data-testid="grisard-calibration-section" className="space-y-3">
-            <div className="flex items-center justify-between gap-2 px-0.5">
+          <section
+            data-testid="grisard-calibration-section"
+            className="space-y-3 border-t border-line pt-4"
+          >
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-accent-bright" aria-hidden="true" />
                 <h3 className="text-[14.5px] font-semibold text-ink">Калибровка ленты Grisard</h3>
@@ -341,38 +342,39 @@ export const DeviceSheet = memo(function DeviceSheet({
               ) : null}
             </div>
 
-            <fieldset className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0">
-              <legend className="sr-only">Профиль диодов ленты</legend>
+            <div
+              role="tablist"
+              aria-label="Профиль диодов ленты"
+              className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
+            >
               {CALIBRATION_PROFILES.map((prof) => {
                 const active = calibration.profile === prof.id;
                 return (
-                  <label
+                  <button
                     key={prof.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
                     data-testid={`calibration-profile-${prof.id}`}
-                    className={`pressable flex h-10 cursor-pointer items-center justify-center rounded-[12px] px-2 text-[13.5px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
-                      active ? 'bg-accent-soft text-accent-bright' : 'bg-surface-2 text-ink'
+                    onClick={() => onChangeCalibrationProfile(prof.id)}
+                    className={`pressable flex h-10 cursor-pointer items-center justify-center px-2 text-[13.5px] ${
+                      active
+                        ? 'bg-accent-soft font-semibold text-accent-bright'
+                        : 'font-normal text-ink'
                     }`}
                   >
-                    <input
-                      type="radio"
-                      name="calibration-profile"
-                      value={prof.id}
-                      checked={active}
-                      onChange={() => onChangeCalibrationProfile(prof.id)}
-                      className="sr-only"
-                    />
-                    <span>{prof.shortLabel}</span>
-                  </label>
+                    {prof.shortLabel}
+                  </button>
                 );
               })}
-            </fieldset>
+            </div>
 
-            <p className="px-0.5 text-[12.5px] leading-snug text-ink-muted">
+            <p className="text-[12.5px] leading-snug text-ink-muted">
               {activeProfileMeta.description}
             </p>
 
             {/* Тонкий баланс R / G / B под цвет стен */}
-            <div className="space-y-2 rounded-[16px] bg-surface-2 p-3.5">
+            <div className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5">
               {BALANCE_CHANNELS.map((ch) => {
                 const val = calibration.balance[ch.key];
                 return (
@@ -404,7 +406,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                       }
                       className="h-1.5 flex-1 cursor-pointer accent-accent"
                     />
-                    <span className="tabular-nums w-10 shrink-0 text-right text-[13px] font-semibold text-ink-muted">
+                    <span className="tabular-nums w-10 shrink-0 text-right text-[13px] font-medium text-ink-muted">
                       {val}%
                     </span>
                   </div>
@@ -414,80 +416,86 @@ export const DeviceSheet = memo(function DeviceSheet({
 
             {/* Скорость плавной смены цвета */}
             <div className="space-y-1.5">
-              <p className="px-0.5 text-[13.5px] font-semibold text-ink">Плавная смена цвета</p>
-              <fieldset className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0">
-                <legend className="sr-only">Скорость плавной смены цвета</legend>
+              <p className="text-[13.5px] font-medium text-ink">Плавная смена цвета</p>
+              <div
+                role="tablist"
+                aria-label="Скорость плавной смены цвета"
+                className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
+              >
                 {TRANSITION_OPTIONS.map((opt) => {
                   const active = transitionSpeed === opt.id;
                   return (
-                    <label
+                    <button
                       key={opt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
                       data-testid={`transition-speed-${opt.id}`}
-                      className={`pressable flex h-9 cursor-pointer items-center justify-center rounded-[12px] text-[13px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
-                        active ? 'bg-accent-soft text-accent-bright' : 'bg-surface-2 text-ink'
+                      onClick={() => onChangeTransitionSpeed(opt.id)}
+                      className={`pressable flex h-9 cursor-pointer items-center justify-center text-[13px] ${
+                        active
+                          ? 'bg-accent-soft font-semibold text-accent-bright'
+                          : 'font-normal text-ink'
                       }`}
                     >
-                      <input
-                        type="radio"
-                        name="transition-speed"
-                        value={opt.id}
-                        checked={active}
-                        onChange={() => onChangeTransitionSpeed(opt.id)}
-                        className="sr-only"
-                      />
-                      <span>{opt.label}</span>
-                    </label>
+                      {opt.label}
+                    </button>
                   );
                 })}
-              </fieldset>
+              </div>
             </div>
           </section>
 
-          {/* Калибровка порядка каналов RGB */}
-          <section className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2 px-0.5">
+          {/* Порядок каналов RGB */}
+          <section className="space-y-2.5 border-t border-line pt-4">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <SlidersHorizontal className="h-4 w-4 text-accent-bright" aria-hidden="true" />
                 <h3 className="text-[14.5px] font-semibold text-ink">Порядок каналов</h3>
               </div>
-              <span className="tabular-nums text-[13px] font-semibold text-accent-bright">
+              <span className="font-display tabular-nums text-[13px] font-medium text-accent-bright">
                 {channelOrder}
               </span>
             </div>
-            <fieldset className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0">
-              <legend className="sr-only">Калибровка порядка каналов RGB</legend>
+
+            <div
+              role="tablist"
+              aria-label="Калибровка порядка каналов RGB"
+              className="grid grid-cols-3 gap-px overflow-hidden rounded-[10px] border border-line bg-line"
+            >
               {CHANNEL_ORDERS.map((order) => {
                 const active = channelOrder === order;
                 return (
-                  <label
+                  <button
                     key={order}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
                     data-testid={`channel-order-${order}`}
-                    className={`pressable tabular-nums flex h-10 cursor-pointer items-center justify-center rounded-[12px] text-[13.5px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
-                      active ? 'bg-accent-soft text-accent-bright' : 'bg-surface-2 text-ink'
+                    onClick={() => onChangeChannelOrder(order)}
+                    className={`pressable tabular-nums flex h-10 cursor-pointer items-center justify-center text-[13.5px] ${
+                      active
+                        ? 'bg-accent-soft font-semibold text-accent-bright'
+                        : 'bg-surface-2 font-normal text-ink'
                     }`}
                   >
-                    <input
-                      type="radio"
-                      name="channel-order"
-                      value={order}
-                      checked={active}
-                      onChange={() => onChangeChannelOrder(order)}
-                      className="sr-only"
-                    />
-                    <span>{order}</span>
-                  </label>
+                    {order}
+                  </button>
                 );
               })}
-            </fieldset>
+            </div>
 
-            <details className="disclosure rounded-[14px] bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
+            <details className="disclosure rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
               <summary className="flex items-center justify-between gap-2 font-medium text-ink-muted">
                 <span>Протокол и диагностика пакетов</span>
                 <Info className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
               </summary>
               <div className="mt-3 space-y-2.5">
-                <fieldset className="m-0 grid grid-cols-2 gap-1.5 border-0 p-0">
-                  <legend className="sr-only">Протокол контроллера</legend>
+                <div
+                  role="tablist"
+                  aria-label="Протокол контроллера"
+                  className="grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border border-line bg-line"
+                >
                   {(
                     [
                       { id: 'auto' as const, label: 'Авто' },
@@ -496,42 +504,40 @@ export const DeviceSheet = memo(function DeviceSheet({
                   ).map((item) => {
                     const active = protocolOverride === item.id;
                     return (
-                      <label
+                      <button
                         key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
                         data-testid={`protocol-${item.id}`}
-                        className={`pressable flex h-9 cursor-pointer items-center justify-center rounded-[11px] px-2.5 text-[13px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
-                          active ? 'bg-accent-soft text-accent-bright' : 'bg-canvas/70 text-ink'
+                        onClick={() => onChangeProtocol(item.id)}
+                        className={`pressable flex h-9 cursor-pointer items-center justify-center px-2.5 text-[13px] ${
+                          active
+                            ? 'bg-accent-soft font-semibold text-accent-bright'
+                            : 'bg-canvas font-normal text-ink'
                         }`}
                       >
-                        <input
-                          type="radio"
-                          name="protocol-override"
-                          value={item.id}
-                          checked={active}
-                          onChange={() => onChangeProtocol(item.id)}
-                          className="sr-only"
-                        />
-                        <span>{item.label}</span>
-                      </label>
+                        {item.label}
+                      </button>
                     );
                   })}
-                </fieldset>
+                </div>
                 <p
                   data-testid="packet-preview-hex"
-                  className="tabular-nums rounded-[11px] bg-canvas/70 px-3 py-2 text-[12.5px] text-ink-muted"
+                  className="tabular-nums rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12.5px] text-ink-muted"
                 >
                   Пакет ({ble.protocol}):{' '}
-                  <span className="font-semibold text-ink">{previewPacketHex}</span>
+                  <span className="font-medium text-ink">{previewPacketHex}</span>
                 </p>
               </div>
             </details>
           </section>
 
           {/* Виброотклик */}
-          <section className="flex items-center justify-between gap-3 rounded-[16px] bg-surface-2 px-4 py-3">
+          <section className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
             <div className="flex items-center gap-2.5">
               <Vibrate className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-              <span className="text-[14px] font-semibold text-ink">Тактильный отклик</span>
+              <span className="text-[14px] font-medium text-ink">Тактильный отклик</span>
             </div>
             <ToggleSwitch
               checked={hapticsEnabled}
@@ -543,20 +549,20 @@ export const DeviceSheet = memo(function DeviceSheet({
           {/* Обновления внутри приложения (OTA) */}
           <section
             data-testid="ota-update-section"
-            className="space-y-2.5 rounded-[18px] bg-surface-2 p-4"
+            className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5"
           >
             <div className="flex items-center justify-between gap-2.5">
               <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-bright">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-accent-soft text-accent-bright">
                   <ArrowUpCircle className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
-                  <p className="truncate text-[14px] font-semibold text-ink tabular-nums">
+                  <p className="truncate text-[14px] font-medium text-ink tabular-nums">
                     {availableUpdate
                       ? `Доступна v${availableUpdate.version}`
                       : `Grisard LED v${runningVersion}`}
                   </p>
-                  <p className="text-[13px] text-ink-muted">Обновление прямо в приложении</p>
+                  <p className="text-[12.5px] text-ink-muted">Обновление прямо в приложении</p>
                 </div>
               </div>
               <button
@@ -564,7 +570,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                 data-testid="check-updates-button"
                 disabled={checkingUpdate}
                 onClick={() => void handleCheckUpdates()}
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold disabled:opacity-60 ${
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[8px] px-3 text-[13px] font-semibold disabled:opacity-60 ${
                   availableUpdate ? 'btn-primary' : 'btn-tonal bg-surface'
                 }`}
               >
@@ -579,7 +585,7 @@ export const DeviceSheet = memo(function DeviceSheet({
             {updateNote ? (
               <p
                 data-testid="update-note"
-                className="rounded-[12px] bg-canvas/65 px-3 py-2 text-[13px] text-ink-muted"
+                className="rounded-[8px] border border-line bg-canvas px-3 py-2 text-[13px] text-ink-muted"
               >
                 {updateNote}
               </p>
