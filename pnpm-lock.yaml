@@ -206,12 +206,12 @@ importers:
       '@capgo/capacitor-updater':
         specifier: ^9.1.9
         version: 9.1.9(@capacitor/core@9.2.1)
-      '@fontsource-variable/manrope':
-        specifier: ^5.3.2
-        version: 5.3.2
-      '@fontsource-variable/oswald':
-        specifier: ^5.3.1
-        version: 5.3.1
+      '@fontsource-variable/golos-text':
+        specifier: ^6.0.0
+        version: 6.0.0
+      '@fontsource-variable/jetbrains-mono':
+        specifier: ^6.0.1
+        version: 6.0.1
       lucide-react:
         specifier: ^0.511.0
         version: 0.511.0(react@19.3.1)
@@ -609,11 +609,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@fontsource-variable/manrope@5.3.2':
-    resolution: {integrity: sha512-j5bkPIJfdCdwLbeqxTn+/eCWEA5MYDC47nQTQI55OaXT6JfjjeHZpSkFpVsEVHaZC9DU63RITWnw0UDoro6raw==}
+  '@fontsource-variable/golos-text@6.0.0':
+    resolution: {integrity: sha512-yNso1LPAPR9PyX9bzgVTIIrLKGxIXoMTivdr6wP1rBCxVDSUOlNBFpAzrfmkMi8lKpUBc0cUGr+eXedF1m3kIw==}
 
-  '@fontsource-variable/oswald@5.3.1':
-    resolution: {integrity: sha512-UDeUPQDpMDP9V1PKDAcbP7YOtdy/9Uu3Zardqx9ZOXsqEnlM2zPO0eMyN9M/OTJEGb8M4vkNGyWA63SigYvHhA==}
+  '@fontsource-variable/jetbrains-mono@6.0.1':
+    resolution: {integrity: sha512-pEUszzkFWBr/FrxImOcZTdfCiTFD1iZZzgQUfz78UpTJdCBpvJvixxseHjzBzlwPRW31JtKlJ8xT7jCurnUqOg==}
 
   '@ionic/cli-framework-output@2.2.8':
     resolution: {integrity: sha512-TshtaFQsovB4NWRBydbNFawql6yul7d5bMiW1WYYf17hd99V6xdDdk3vtF51bw6sLkxON3bDQpWsnUc9/hVo3g==}
@@ -1814,9 +1814,9 @@ snapshots:
   '@esbuild/win32-x64@0.25.12':
     optional: true
 
-  '@fontsource-variable/manrope@5.3.2': {}
+  '@fontsource-variable/golos-text@6.0.0': {}
 
-  '@fontsource-variable/oswald@5.3.1': {}
+  '@fontsource-variable/jetbrains-mono@6.0.1': {}
 
   '@ionic/cli-framework-output@2.2.8':
     dependencies:

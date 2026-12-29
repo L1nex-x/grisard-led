@@ -123,7 +123,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                 type="button"
                 data-testid="scan-ble-button"
                 onClick={ble.isScanning ? onStopScan : onStartScan}
-                className="btn-primary inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-full px-4 text-[13.5px] font-semibold"
+                className="btn-primary inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-[10px] px-4 text-[13.5px] font-semibold"
               >
                 {ble.isScanning ? (
                   <>
@@ -143,7 +143,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                   type="button"
                   data-testid="disconnect-ble-button"
                   onClick={onDisconnect}
-                  className="btn-subtle inline-flex h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-semibold"
+                  className="btn-subtle inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] px-3.5 text-[13.5px] font-semibold"
                 >
                   <Unplug className="h-4 w-4" aria-hidden="true" />
                   Отключить
@@ -153,7 +153,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                   type="button"
                   data-testid="enable-demo-button"
                   onClick={onEnableDemo}
-                  className="btn-subtle inline-flex h-10 items-center justify-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-semibold"
+                  className="btn-subtle inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] px-3.5 text-[13.5px] font-semibold"
                 >
                   <Radio className="h-4 w-4" aria-hidden="true" />
                   Демо-режим
@@ -165,7 +165,7 @@ export const DeviceSheet = memo(function DeviceSheet({
               <button
                 type="button"
                 onClick={onConnectWebBluetooth}
-                className="btn-outline flex h-10 w-full items-center justify-center gap-2 rounded-full text-[13.5px] font-semibold"
+                className="btn-outline flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13.5px] font-semibold"
               >
                 <Bluetooth className="h-4 w-4" aria-hidden="true" />
                 Подключить через Web Bluetooth
@@ -173,16 +173,16 @@ export const DeviceSheet = memo(function DeviceSheet({
             ) : null}
 
             {ble.lastError ? (
-              <div className="rounded-2xl border border-terracotta/40 bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
+              <div className="rounded-[10px] border border-terracotta/40 bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
                 {ble.lastError}
               </div>
             ) : null}
 
             {/* Тумблер «Показать все BLE-устройства» */}
-            <div className="flex items-center justify-between gap-3 rounded-2xl bg-surface-raised/65 px-3.5 py-2.5">
+            <div className="recessed-well flex items-center justify-between gap-3 rounded-[10px] px-3.5 py-2.5">
               <div className="min-w-0">
                 <p className="text-[13.5px] font-semibold text-ink">Показать все BLE-устройства</p>
-                <p className="text-[12.5px] text-ink-muted">Если контроллер назван нестандартно</p>
+                <p className="text-[13px] text-ink-muted">Если контроллер назван нестандартно</p>
               </div>
               <ToggleSwitch
                 checked={showAllBle}
@@ -202,10 +202,8 @@ export const DeviceSheet = memo(function DeviceSheet({
                         type="button"
                         data-testid={`ble-device-${dev.deviceId}`}
                         onClick={() => onConnectDevice(dev)}
-                        className={`pressable flex w-full items-center justify-between gap-3 rounded-2xl border px-3.5 py-3 text-left ${
-                          isCurrent
-                            ? 'border-accent/60 bg-accent-soft'
-                            : 'border-line bg-surface-raised/50'
+                        className={`pressable flex w-full items-center justify-between gap-3 rounded-[10px] border px-3.5 py-3 text-left ${
+                          isCurrent ? 'border-accent/60 bg-accent-soft' : 'border-line bg-well/75'
                         }`}
                       >
                         <div className="min-w-0 flex-1">
@@ -214,18 +212,18 @@ export const DeviceSheet = memo(function DeviceSheet({
                               {dev.name}
                             </span>
                             {dev.detectedProtocol ? (
-                              <span className="shrink-0 text-[12px] font-medium text-ink-muted">
+                              <span className="font-mono-tech shrink-0 text-[12.5px] text-ink-muted">
                                 {dev.detectedProtocol}
                               </span>
                             ) : null}
                           </div>
-                          <p className="mt-0.5 truncate text-[12px] text-ink-subtle tabular-nums">
+                          <p className="font-mono-tech mt-0.5 truncate text-[12.5px] text-ink-subtle">
                             {dev.deviceId}
                             {typeof dev.rssi === 'number' ? ` · ${dev.rssi} дБм` : ''}
                           </p>
                         </div>
                         {isCurrent ? (
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent text-accent-on">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-accent text-accent-on">
                             <Check className="h-4 w-4 stroke-[2.6]" aria-hidden="true" />
                           </span>
                         ) : (
@@ -239,10 +237,9 @@ export const DeviceSheet = memo(function DeviceSheet({
                 })}
               </ul>
             ) : ble.scanCompleted && !ble.isScanning ? (
-              /* Честная диагностика, если лента не найдена (включая задел под ИК-ленту) */
               <div
                 data-testid="ble-not-found-hint"
-                className="space-y-1.5 rounded-2xl border border-line bg-surface-raised/60 p-3.5 text-[13px] leading-relaxed text-ink-muted"
+                className="recessed-well space-y-1.5 rounded-[10px] p-3.5 text-[13px] leading-relaxed text-ink-muted"
               >
                 <div className="flex items-center gap-2 font-semibold text-ink">
                   <Info className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
@@ -256,9 +253,8 @@ export const DeviceSheet = memo(function DeviceSheet({
               </div>
             ) : null}
 
-            {/* Компактная подсказка про ИК-версию всегда под рукой */}
             {visibleDevices.length > 0 ? (
-              <details className="disclosure rounded-2xl border border-line px-3.5 py-2.5 text-[13px] text-ink-muted">
+              <details className="disclosure rounded-[10px] border border-line px-3.5 py-2.5 text-[13px] text-ink-muted">
                 <summary className="flex items-center justify-between gap-2 font-semibold text-ink-muted">
                   <span>Не видите свою ленту Grisard?</span>
                   <Info className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
@@ -279,14 +275,14 @@ export const DeviceSheet = memo(function DeviceSheet({
                 <SlidersHorizontal className="h-4 w-4 text-accent-bright" aria-hidden="true" />
                 <h3 className="text-[14px] font-semibold text-ink">Порядок каналов RGB</h3>
               </div>
-              <span className="tabular-nums text-[12.5px] font-semibold text-accent-bright">
+              <span className="font-mono-tech text-[13px] font-semibold text-accent-bright">
                 {channelOrder}
               </span>
             </div>
-            <p className="text-[12.5px] text-ink-muted">
+            <p className="text-[13px] text-ink-muted">
               Если нажимаете зелёный, а горит синий или красный, переключите раскладку каналов:
             </p>
-            <fieldset className="m-0 grid grid-cols-3 gap-2 border-0 p-0">
+            <fieldset className="m-0 grid grid-cols-3 gap-px overflow-hidden rounded-[10px] border border-line bg-line p-0">
               <legend className="sr-only">Калибровка порядка каналов RGB</legend>
               {CHANNEL_ORDERS.map((order) => {
                 const active = channelOrder === order;
@@ -294,10 +290,8 @@ export const DeviceSheet = memo(function DeviceSheet({
                   <label
                     key={order}
                     data-testid={`channel-order-${order}`}
-                    className={`pressable flex h-10 cursor-pointer items-center justify-center rounded-xl border text-[13.5px] font-semibold tabular-nums has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
-                      active
-                        ? 'border-accent/60 bg-accent-soft text-accent-bright'
-                        : 'border-line bg-surface-raised/55 text-ink'
+                    className={`pressable font-mono-tech flex h-10 cursor-pointer items-center justify-center text-[13.5px] font-semibold has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-[-2px] has-[:focus-visible]:outline-accent-bright ${
+                      active ? 'bg-accent-soft text-accent-bright' : 'bg-well text-ink'
                     }`}
                   >
                     <input
@@ -315,16 +309,16 @@ export const DeviceSheet = memo(function DeviceSheet({
             </fieldset>
             <p
               data-testid="packet-preview-hex"
-              className="rounded-xl bg-canvas/70 px-3 py-2 text-[12px] text-ink-muted tabular-nums"
+              className="recessed-well font-mono-tech rounded-[9px] px-3 py-2 text-[12.5px] text-ink-muted"
             >
-              Пакет цвета: <span className="font-semibold text-ink">{previewPacketHex}</span>
+              Пакет: <span className="font-semibold text-ink">{previewPacketHex}</span>
             </p>
           </section>
 
           {/* Выбор протокола контроллера */}
           <section className="space-y-2.5 border-t border-line pt-4">
             <h3 className="text-[14px] font-semibold text-ink">Протокол контроллера</h3>
-            <fieldset className="m-0 grid grid-cols-2 gap-2 border-0 p-0">
+            <fieldset className="m-0 grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-line bg-line p-0">
               <legend className="sr-only">Протокол контроллера</legend>
               {(
                 [
@@ -337,10 +331,8 @@ export const DeviceSheet = memo(function DeviceSheet({
                   <label
                     key={item.id}
                     data-testid={`protocol-${item.id}`}
-                    className={`pressable flex h-10 cursor-pointer items-center justify-center rounded-xl border px-3 text-[13px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent-bright ${
-                      active
-                        ? 'border-accent/60 bg-accent-soft text-accent-bright'
-                        : 'border-line bg-surface-raised/55 text-ink'
+                    className={`pressable flex h-10 cursor-pointer items-center justify-center px-3 text-[13px] font-semibold has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-[-2px] has-[:focus-visible]:outline-accent-bright ${
+                      active ? 'bg-accent-soft text-accent-bright' : 'bg-well text-ink'
                     }`}
                   >
                     <input
@@ -371,23 +363,23 @@ export const DeviceSheet = memo(function DeviceSheet({
             />
           </section>
 
-          {/* Версия и OTA / APK обновления (по схеме «Формы») */}
+          {/* Версия и OTA / APK обновления */}
           <section
             data-testid="ota-update-section"
             className="space-y-2.5 border-t border-line pt-4"
           >
             <div className="flex items-center justify-between gap-2.5">
               <div className="flex min-w-0 items-center gap-2.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-bright">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-accent-soft text-accent-bright">
                   <ArrowUpCircle className="h-4 w-4" aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
-                  <p className="truncate text-[13.5px] font-semibold text-ink tabular-nums">
+                  <p className="font-mono-tech truncate text-[13.5px] font-semibold text-ink">
                     {availableUpdate
                       ? `Доступна v${availableUpdate.version}`
                       : `Grisard LED v${runningVersion}`}
                   </p>
-                  <p className="text-[12px] text-ink-muted">
+                  <p className="text-[13px] text-ink-muted">
                     {isNativeAndroid() ? 'OTA-обновления и APK' : 'Релизы и Android APK'}
                   </p>
                 </div>
@@ -397,7 +389,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                 data-testid="check-updates-button"
                 disabled={checkingUpdate}
                 onClick={() => void handleCheckUpdates()}
-                className="btn-subtle inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold disabled:opacity-60"
+                className="btn-subtle inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[9px] px-3 text-[13px] font-semibold disabled:opacity-60"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
@@ -410,7 +402,7 @@ export const DeviceSheet = memo(function DeviceSheet({
             {updateNote ? (
               <p
                 data-testid="update-note"
-                className="rounded-xl bg-surface-raised/65 px-3 py-2 text-[12.5px] text-ink-muted"
+                className="recessed-well rounded-[9px] px-3 py-2 text-[13px] text-ink-muted"
               >
                 {updateNote}
               </p>
@@ -421,7 +413,7 @@ export const DeviceSheet = memo(function DeviceSheet({
               target="_blank"
               rel="noreferrer"
               data-testid="download-apk-link"
-              className="btn-outline flex h-10 w-full items-center justify-center gap-2 rounded-full text-[13px] font-semibold text-ink-muted"
+              className="btn-outline flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13px] font-semibold text-ink-muted"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               {availableUpdate

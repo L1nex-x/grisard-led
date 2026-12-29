@@ -66,10 +66,10 @@ jobs:
             }
             const manifest = {
               version: v,
-              minNativeVersion: "1.0.0",
+              minNativeVersion: "1.1.0",
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Обновление Grisard LED v" + v + ": музыкальный режим, сцены атмосферы и OTA-обновления.",
+              notes: "Grisard LED v" + v + ": аппаратный редизайн (Golos Text + JetBrains Mono), захват внутреннего звука Android и произвольный таймер погашения.",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Grisard-LED-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),

@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#0c0d10" />
+    <meta name="theme-color" content="#0e0f11" />
     <script>
       try {
         var raw = localStorage.getItem('grisard_led_state_v1');
@@ -17,12 +17,12 @@
         var cs = document.querySelector('meta[name="color-scheme"]');
         if (cs) cs.setAttribute('content', theme);
         var tc = document.querySelector('meta[name="theme-color"]');
-        if (tc) tc.setAttribute('content', theme === 'light' ? '#f2f1ec' : '#0c0d10');
+        if (tc) tc.setAttribute('content', theme === 'light' ? '#eae7e0' : '#0e0f11');
       } catch (e) {}
     </script>
     <meta
       name="description"
-      content="Тактильное офлайн-приложение управления Bluetooth RGB-лентой Grisard Electric (ELK-BLEDOM, Triones, Zengge)."
+      content="Аппаратный пульт управления Bluetooth RGB-лентой Grisard Electric (ELK-BLEDOM, Triones, Zengge)."
     />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <title>Grisard LED</title>

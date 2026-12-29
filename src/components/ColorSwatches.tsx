@@ -55,9 +55,9 @@ export const ColorSwatches = memo(function ColorSwatches({
     <section aria-label="Быстрые цвета" className="w-full">
       <div
         data-testid="swatches-rail"
-        className="flex flex-wrap items-center justify-center gap-x-[6px] gap-y-2.5 py-1"
+        className="recessed-well flex flex-wrap items-center justify-center gap-[5px] rounded-[10px] p-1.5"
       >
-        {/* Пользовательские избранные цвета (долгое нажатие — удалить) */}
+        {/* Пользовательские избранные клавиши (долгое нажатие 460 мс удаляет) */}
         {customSwatches.map((swatch) => {
           const active = swatch.hex === currentHex;
           return (
@@ -99,22 +99,26 @@ export const ColorSwatches = memo(function ColorSwatches({
                 }
                 onSelectColor(hexToRgb(swatch.hex));
               }}
-              className={`pressable relative flex h-[33px] w-[33px] shrink-0 select-none items-center justify-center rounded-full border ${
+              className={`pressable relative flex h-[29px] w-[29px] shrink-0 select-none items-center justify-center rounded-[6px] border ${
                 active
-                  ? 'scale-[1.06] border-ink ring-2 ring-ink ring-offset-2 ring-offset-canvas'
-                  : 'border-line-strong'
+                  ? 'scale-[1.06] border-ink ring-2 ring-ink ring-offset-1 ring-offset-well'
+                  : 'border-black/25'
               }`}
-              style={{ backgroundColor: swatch.hex, WebkitTouchCallout: 'none' }}
+              style={{
+                backgroundColor: swatch.hex,
+                WebkitTouchCallout: 'none',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+              }}
             >
               <span
                 aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full bg-black/45 ring-1 ring-white/70"
+                className="h-[5px] w-[5px] rounded-[2px] bg-black/50 ring-1 ring-white/75"
               />
             </button>
           );
         })}
 
-        {/* 8 базовых цветовых свотчей в эстетике «Формы» */}
+        {/* 8 тактильных цветовых клавиш-свотчей */}
         {PRESET_SWATCHES.map((swatch) => {
           const active = swatch.hex === currentHex;
           return (
@@ -125,25 +129,28 @@ export const ColorSwatches = memo(function ColorSwatches({
               aria-label={swatch.name}
               aria-pressed={active}
               onClick={() => onSelectColor(hexToRgb(swatch.hex))}
-              className={`pressable h-[33px] w-[33px] shrink-0 rounded-full border ${
+              className={`pressable h-[29px] w-[29px] shrink-0 rounded-[6px] border ${
                 active
-                  ? 'scale-[1.06] border-ink ring-2 ring-ink ring-offset-2 ring-offset-canvas'
-                  : 'border-line-strong'
+                  ? 'scale-[1.06] border-ink ring-2 ring-ink ring-offset-1 ring-offset-well'
+                  : 'border-black/25'
               }`}
-              style={{ backgroundColor: swatch.hex }}
+              style={{
+                backgroundColor: swatch.hex,
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.28)',
+              }}
             />
           );
         })}
 
-        {/* Кнопка «+» для сохранения текущего цвета в 1 тап */}
+        {/* Клавиша «+» для сохранения текущего оттенка в лоток */}
         <button
           type="button"
           data-testid="add-swatch-button"
           aria-label="Сохранить текущий цвет в избранные"
           onClick={onAddCurrent}
-          className="pressable surface-pill flex h-[33px] w-[33px] shrink-0 items-center justify-center rounded-full text-ink"
+          className="hw-key flex h-[29px] w-[29px] shrink-0 items-center justify-center rounded-[6px] text-ink"
         >
-          <Plus className="h-[17px] w-[17px]" aria-hidden="true" />
+          <Plus className="h-[16px] w-[16px]" aria-hidden="true" />
         </button>
       </div>
     </section>

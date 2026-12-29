@@ -1,19 +1,26 @@
 import { memo, useCallback, useEffect, useRef } from 'react';
-import type { MusicSubMode } from '../audio/types';
+import type { AudioSourceKind, MusicSubMode } from '../audio/types';
 import type { RgbColor, StripMode } from '../ble/types';
+import type { AppTheme } from '../storage/storage';
 import { describeRgbColor, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
 
 interface RgbColorWheelProps {
   color: RgbColor;
   power: boolean;
+  theme: AppTheme;
   mode: StripMode;
   musicSubMode?: MusicSubMode;
+  musicSource?: AudioSourceKind;
   onDragColor: (rgb: RgbColor) => void;
   onCommitColor: (rgb: RgbColor) => void;
 }
 
-const WHEEL_SIZE = 194;
-const WHEEL_RADIUS = WHEEL_SIZE / 2;
+const DIAL_SIZE = 208;
+const DIAL_CENTER = DIAL_SIZE / 2;
+const DISC_RADIUS = 89;
+const TICK_INNER = DISC_RADIUS + 4;
+const TICK_OUTER_MINOR = DISC_RADIUS + 9;
+const TICK_OUTER_MAJOR = DISC_RADIUS + 12;
 const SAT_GAMMA = 0.88;
 
 const MODE_LABELS: Record<StripMode, string> = {
@@ -26,18 +33,18 @@ const MODE_LABELS: Record<StripMode, string> = {
 };
 
 const MUSIC_SUB_LABELS: Record<MusicSubMode, string> = {
-  pulse: 'Музыка · Пульс',
-  rhythm: 'Музыка · Ритм',
-  flow: 'Музыка · Поток',
+  pulse: 'Пульс',
+  rhythm: 'Ритм',
+  flow: 'Поток',
 };
 
 /**
- * Единоразовая отрисовка 2D RGB цветового диска на Canvas (Hue по углу, Saturation по радиусу).
- * Центр — чистый белый, край — 100% насыщенный RGB-спектр с субпиксельным сглаживанием кромки.
+ * Единоразовая отрисовка 2D RGB цветового диска + 12 гравированных радиальных делений циферблата.
+ * Рисуется 1 раз при монтировании и при переключении темы (0 перерисовок во время драга на 120 Гц).
  */
-function drawStaticRgbDisc(canvas: HTMLCanvasElement): void {
+function drawStaticDialCanvas(canvas: HTMLCanvasElement, theme: AppTheme): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const pxSize = Math.round(WHEEL_SIZE * dpr);
+  const pxSize = Math.round(DIAL_SIZE * dpr);
   canvas.width = pxSize;
   canvas.height = pxSize;
 
@@ -48,8 +55,8 @@ function drawStaticRgbDisc(canvas: HTMLCanvasElement): void {
   const data = image.data;
   const cx = pxSize / 2;
   const cy = pxSize / 2;
-  const radius = pxSize / 2 - dpr;
-  const feather = 1.5 * dpr;
+  const radius = DISC_RADIUS * dpr;
+  const feather = 1.4 * dpr;
 
   for (let y = 0; y < pxSize; y += 1) {
     const dy = y - cy;
@@ -79,15 +86,49 @@ function drawStaticRgbDisc(canvas: HTMLCanvasElement): void {
   }
 
   ctx.putImageData(image, 0, 0);
+
+  // 12 выгравированных радиальных рисок по периметру фрезерованной чаши (каждые 30°)
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const isDark = theme === 'dark';
+  ctx.lineCap = 'round';
+
+  for (let i = 0; i < 12; i += 1) {
+    const isCardinal = i % 3 === 0;
+    const rad = ((i * 30 - 90) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const rOuter = isCardinal ? TICK_OUTER_MAJOR : TICK_OUTER_MINOR;
+
+    ctx.beginPath();
+    ctx.moveTo(DIAL_CENTER + cos * TICK_INNER, DIAL_CENTER + sin * TICK_INNER);
+    ctx.lineTo(DIAL_CENTER + cos * rOuter, DIAL_CENTER + sin * rOuter);
+    ctx.lineWidth = isCardinal ? 1.5 : 1;
+    ctx.strokeStyle = isDark
+      ? isCardinal
+        ? 'rgba(242, 240, 234, 0.38)'
+        : 'rgba(242, 240, 234, 0.16)'
+      : isCardinal
+        ? 'rgba(22, 23, 26, 0.4)'
+        : 'rgba(22, 23, 26, 0.18)';
+    ctx.stroke();
+  }
+
+  // Тонкая кромка посадки диска
+  ctx.beginPath();
+  ctx.arc(DIAL_CENTER, DIAL_CENTER, DISC_RADIUS, 0, Math.PI * 2);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(22, 23, 26, 0.16)';
+  ctx.stroke();
 }
 
 function rgbToWheelPoint(rgb: RgbColor): { x: number; y: number } {
   const { h, s } = rgbToHsv(rgb);
   const normDist = Math.min(0.95, (s / 100) ** (1 / SAT_GAMMA));
   const rad = ((h - 90) * Math.PI) / 180;
+  const usableR = DISC_RADIUS - 3;
   return {
-    x: WHEEL_RADIUS + Math.cos(rad) * normDist * (WHEEL_RADIUS - 3),
-    y: WHEEL_RADIUS + Math.sin(rad) * normDist * (WHEEL_RADIUS - 3),
+    x: DIAL_CENTER + Math.cos(rad) * normDist * usableR,
+    y: DIAL_CENTER + Math.sin(rad) * normDist * usableR,
   };
 }
 
@@ -98,7 +139,8 @@ function pointToRgb(
 ): { rgb: RgbColor; x: number; y: number } {
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
-  const maxR = Math.max(1, rect.width / 2 - 3);
+  const scale = rect.width / DIAL_SIZE;
+  const maxR = Math.max(1, (DISC_RADIUS - 3) * scale);
 
   const dx = clientX - cx;
   const dy = clientY - cy;
@@ -106,34 +148,36 @@ function pointToRgb(
   const clampedRatio = Math.min(1, rawDist / maxR);
   const angle = Math.atan2(dy, dx);
   const hue = ((angle * 180) / Math.PI + 90 + 360) % 360;
-  const sat = clampedRatio < 0.04 ? 0 : Math.min(100, clampedRatio ** SAT_GAMMA * 100);
+  const sat = clampedRatio < 0.045 ? 0 : Math.min(100, clampedRatio ** SAT_GAMMA * 100);
 
   const rgb = hsvToRgb({ h: hue, s: sat, v: 100 });
   const visualRatio = Math.min(0.95, clampedRatio);
-  const x = WHEEL_RADIUS + Math.cos(angle) * visualRatio * (WHEEL_RADIUS - 3);
-  const y = WHEEL_RADIUS + Math.sin(angle) * visualRatio * (WHEEL_RADIUS - 3);
+  const usableR = DISC_RADIUS - 3;
+  const x = DIAL_CENTER + Math.cos(angle) * visualRatio * usableR;
+  const y = DIAL_CENTER + Math.sin(angle) * visualRatio * usableR;
   return { rgb, x, y };
 }
 
 /**
- * Центральный 120 Гц RGB цветовой круг:
- * — Статический <canvas> рисуется ровно 1 раз при монтировании;
- * — Во время перетаскивания: 0 React setState, 0 мутаций :root, 0 getBoundingClientRect;
- * — Маркер и живой индикатор HEX/названия обновляются строго в одном rAF через translate3d и DOM-ref;
- * — Финальный цвет фиксируется на pointerup.
+ * Центральный 120 Гц приборный цветовой циферблат:
+ * — Асимметричная швейцарская строка телеметрии (образец + название слева, #HEX в моноширинном справа);
+ * — Фрезерованная чаша с 12 радиальными делениями и оптическим прицелом-ретиклом;
+ * — 0 React setState и 0 forced reflow во время движения пальца (строго rAF + translate3d).
  */
 export const RgbColorWheel = memo(function RgbColorWheel({
   color,
   power,
+  theme,
   mode,
   musicSubMode = 'pulse',
+  musicSource = 'device',
   onDragColor,
   onCommitColor,
 }: RgbColorWheelProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wheelRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLSpanElement | null>(null);
-  const swatchDotRef = useRef<HTMLSpanElement | null>(null);
+  const swatchChipRef = useRef<HTMLSpanElement | null>(null);
   const colorNameRef = useRef<HTMLSpanElement | null>(null);
   const colorHexRef = useRef<HTMLSpanElement | null>(null);
 
@@ -143,12 +187,15 @@ export const RgbColorWheel = memo(function RgbColorWheel({
   const activePointerIdRef = useRef<number | null>(null);
   const rafRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
+
   const powerRef = useRef<boolean>(power);
   powerRef.current = power;
   const modeRef = useRef<StripMode>(mode);
   modeRef.current = mode;
   const musicSubRef = useRef<MusicSubMode>(musicSubMode);
   musicSubRef.current = musicSubMode;
+  const musicSourceRef = useRef<AudioSourceKind>(musicSource);
+  musicSourceRef.current = musicSource;
 
   const paintDom = useCallback(() => {
     const rgb = currentRgbRef.current;
@@ -160,15 +207,16 @@ export const RgbColorWheel = memo(function RgbColorWheel({
       thumbRef.current.style.backgroundColor = hex;
     }
 
-    if (swatchDotRef.current) {
-      swatchDotRef.current.style.backgroundColor = powerRef.current ? hex : 'var(--text-subtle)';
+    if (swatchChipRef.current) {
+      swatchChipRef.current.style.backgroundColor = powerRef.current ? hex : 'var(--text-subtle)';
     }
 
     if (colorNameRef.current) {
       if (!powerRef.current && activePointerIdRef.current === null) {
         colorNameRef.current.textContent = 'Лента выключена';
       } else if (modeRef.current === 'music' && activePointerIdRef.current === null) {
-        colorNameRef.current.textContent = MUSIC_SUB_LABELS[musicSubRef.current];
+        const srcLabel = musicSourceRef.current === 'device' ? 'Звук' : 'Микрофон';
+        colorNameRef.current.textContent = `${srcLabel} · ${MUSIC_SUB_LABELS[musicSubRef.current]}`;
       } else if (modeRef.current !== 'static' && activePointerIdRef.current === null) {
         colorNameRef.current.textContent = MODE_LABELS[modeRef.current];
       } else {
@@ -200,20 +248,20 @@ export const RgbColorWheel = memo(function RgbColorWheel({
 
   useEffect(() => {
     if (canvasRef.current) {
-      drawStaticRgbDisc(canvasRef.current);
+      drawStaticDialCanvas(canvasRef.current, theme);
     }
     paintDom();
     return () => {
       if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
     };
-  }, [paintDom]);
+  }, [theme, paintDom]);
 
   useEffect(() => {
     if (activePointerIdRef.current !== null) return;
     currentRgbRef.current = color;
     currentPointRef.current = rgbToWheelPoint(color);
     paintDom();
-  }, [color, power, mode, musicSubMode, paintDom]);
+  }, [color, power, mode, musicSubMode, musicSource, paintDom]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== null) return;
@@ -280,12 +328,45 @@ export const RgbColorWheel = memo(function RgbColorWheel({
   const initHex = rgbToHex(color);
 
   return (
-    <section className="flex flex-col items-center gap-2.5" aria-label="Выбор цвета ленты">
-      {/* Аппаратный корпус цветового круга (0 blur, изолированный GPU-слой 120 Гц) */}
+    <section className="flex w-full flex-col items-center gap-2" aria-label="Выбор цвета ленты">
+      {/* Асимметричная швейцарская строка телеметрии цвета */}
+      <div className="flex w-full items-baseline justify-between gap-3 px-0.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            ref={swatchChipRef}
+            data-testid="live-color-dot"
+            className="h-3.5 w-3.5 shrink-0 rounded-[4px] border border-line-strong"
+            style={{ backgroundColor: power ? initHex : 'var(--text-subtle)' }}
+            aria-hidden="true"
+          />
+          <span
+            ref={colorNameRef}
+            data-testid="live-color-name"
+            className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink"
+          >
+            {!power
+              ? 'Лента выключена'
+              : mode === 'music'
+                ? `${musicSource === 'device' ? 'Звук' : 'Микрофон'} · ${MUSIC_SUB_LABELS[musicSubMode]}`
+                : mode !== 'static'
+                  ? MODE_LABELS[mode]
+                  : describeRgbColor(color)}
+          </span>
+        </div>
+
+        <span
+          ref={colorHexRef}
+          data-testid="live-color-hex"
+          className="font-mono-tech shrink-0 text-[13.5px] font-medium text-ink-muted"
+        >
+          {initHex}
+        </span>
+      </div>
+
+      {/* Фрезерованная чаша цветового циферблата (0 blur, изолированный GPU-слой) */}
       <div
-        className="rounded-full border border-line bg-surface p-1.5 transition-opacity duration-200 ease-[var(--ease-out)]"
+        className="recessed-well rounded-full p-[6px] transition-opacity duration-200 ease-[var(--ease-out)]"
         style={{
-          boxShadow: 'var(--wheel-bezel-shadow)',
           opacity: power ? 1 : 0.42,
           contain: 'layout style paint',
           transform: 'translateZ(0)',
@@ -308,69 +389,31 @@ export const RgbColorWheel = memo(function RgbColorWheel({
           onKeyDown={handleKeyDown}
           className="relative cursor-pointer select-none rounded-full"
           style={{
-            width: WHEEL_SIZE,
-            height: WHEEL_SIZE,
+            width: DIAL_SIZE,
+            height: DIAL_SIZE,
             touchAction: 'none',
           }}
         >
           <canvas
             ref={canvasRef}
             className="pointer-events-none block h-full w-full rounded-full"
-            style={{ width: WHEEL_SIZE, height: WHEEL_SIZE }}
+            style={{ width: DIAL_SIZE, height: DIAL_SIZE }}
           />
 
-          {/* Тонкая аппаратная рамка поверх кромки диска */}
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-inset ring-black/15"
-          />
-
-          {/* Тактильный маркер выбранной точки (строго translate3d на GPU) */}
+          {/* Оптический прицел-ретикл (строго translate3d на GPU) */}
           <span
             ref={thumbRef}
             data-testid="color-wheel-thumb"
             aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-0 h-8 w-8 rounded-full border-[3px] border-white will-change-transform"
+            className="pointer-events-none absolute top-0 left-0 flex h-[30px] w-[30px] items-center justify-center rounded-full border-[2.5px] border-white will-change-transform"
             style={{
               backgroundColor: initHex,
-              boxShadow: '0 2px 6px rgba(0, 0, 0, 0.42), inset 0 0 0 1px rgba(0, 0, 0, 0.2)',
+              boxShadow: '0 2px 5px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.28)',
             }}
-          />
+          >
+            <span className="h-[5px] w-[5px] rounded-full bg-white ring-1 ring-black/45" />
+          </span>
         </div>
-      </div>
-
-      {/* Спокойный живой индикатор текущего оттенка */}
-      <div className="flex items-center justify-center gap-2.5">
-        <span
-          ref={swatchDotRef}
-          data-testid="live-color-dot"
-          className="h-4 w-4 shrink-0 rounded-full border border-line-strong"
-          style={{ backgroundColor: power ? initHex : 'var(--text-subtle)' }}
-          aria-hidden="true"
-        />
-        <span
-          ref={colorNameRef}
-          data-testid="live-color-name"
-          className="text-[15px] font-semibold text-ink"
-        >
-          {!power
-            ? 'Лента выключена'
-            : mode === 'music'
-              ? MUSIC_SUB_LABELS[musicSubMode]
-              : mode !== 'static'
-                ? MODE_LABELS[mode]
-                : describeRgbColor(color)}
-        </span>
-        <span className="text-ink-subtle" aria-hidden="true">
-          ·
-        </span>
-        <span
-          ref={colorHexRef}
-          data-testid="live-color-hex"
-          className="tabular-nums text-[14px] font-medium text-ink-muted"
-        >
-          {initHex}
-        </span>
       </div>
     </section>
   );

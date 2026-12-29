@@ -5,14 +5,14 @@ const config: CapacitorConfig = {
   appName: 'Grisard LED',
   webDir: 'dist',
   android: {
-    backgroundColor: '#0c0d10',
+    backgroundColor: '#0e0f11',
     allowMixedContent: false,
   },
   plugins: {
     StatusBar: {
       overlaysWebView: false,
       style: 'DARK',
-      backgroundColor: '#0c0d10',
+      backgroundColor: '#0e0f11',
     },
     BluetoothLe: {
       displayStrings: {

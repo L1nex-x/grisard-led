@@ -57,8 +57,8 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
     >
       {shown ? (
         <div className="space-y-4">
-          <div className="flex items-start gap-3 rounded-2xl border border-line bg-surface-raised/60 p-3.5">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent text-accent-on">
+          <div className="recessed-well flex items-start gap-3 rounded-[10px] p-3.5">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[9px] bg-accent text-accent-on">
               <ArrowUpCircle className="h-5 w-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
@@ -70,17 +70,17 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
           </div>
 
           {installing ? (
-            <div className="animate-reveal space-y-2 rounded-2xl border border-line bg-surface-raised/60 p-3.5">
+            <div className="animate-reveal recessed-well space-y-2 rounded-[10px] p-3.5">
               <div className="flex items-center justify-between gap-2 text-[13px] font-semibold text-ink">
                 <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
                   <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-accent-bright" />
                   <span className="truncate">{STAGE_LABELS[stage]}</span>
                 </span>
-                <span className="shrink-0 tabular-nums">{progress}%</span>
+                <span className="font-mono-tech shrink-0">{progress}%</span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
+              <div className="h-2 w-full overflow-hidden rounded-[4px] bg-deck">
                 <div
-                  className="h-full w-full origin-left rounded-full bg-accent transition-transform duration-200 ease-[var(--ease-out)]"
+                  className="h-full w-full origin-left bg-accent transition-transform duration-200 ease-[var(--ease-out)]"
                   style={{ transform: `scaleX(${Math.max(0.04, progress / 100)})` }}
                 />
               </div>
@@ -88,7 +88,7 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
           ) : null}
 
           {errorMsg ? (
-            <div className="rounded-2xl border border-terracotta/40 bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
+            <div className="rounded-[10px] border border-terracotta/40 bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
               {errorMsg}
             </div>
           ) : null}
@@ -99,7 +99,7 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
                 type="button"
                 disabled={installing}
                 onClick={() => void handleInstallOta()}
-                className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-full px-4 text-[14px] font-semibold disabled:opacity-60"
+                className="btn-primary flex h-11 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold disabled:opacity-60"
               >
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 {installing ? 'Обновляю…' : 'Установить OTA-обновление'}
@@ -111,7 +111,7 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
                 href={shown.apkUrl}
                 target="_blank"
                 rel="noreferrer"
-                className={`flex h-11 w-full items-center justify-center gap-2 rounded-full px-4 text-[13.5px] font-semibold ${
+                className={`flex h-11 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[13.5px] font-semibold ${
                   canOta ? 'btn-subtle' : 'btn-primary'
                 }`}
               >
@@ -124,7 +124,7 @@ export function UpdateSheet({ update, currentVersion, onClose }: UpdateSheetProp
               href={shown.releaseUrl}
               target="_blank"
               rel="noreferrer"
-              className="btn-outline flex h-10 w-full items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-ink-muted"
+              className="btn-outline flex h-10 w-full items-center justify-center gap-1.5 rounded-[10px] px-3 text-[13px] font-semibold text-ink-muted"
             >
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               Открыть релиз на GitHub

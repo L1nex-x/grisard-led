@@ -185,14 +185,14 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className="flex shrink-0 justify-center pt-2.5 pb-1" aria-hidden="true">
-        <span className="h-1 w-10 rounded-full bg-line-strong" />
+        <span className="h-[3px] w-9 rounded-[2px] bg-line-strong" />
       </div>
 
       <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 pt-1.5 pb-3.5">
         <div className="min-w-0 flex-1">
           <h2
             id={titleId}
-            className="font-display text-[22px] leading-tight font-semibold tracking-[-0.01em] text-ink"
+            className="text-[19px] leading-tight font-semibold tracking-[-0.02em] text-ink"
           >
             {title}
           </h2>
@@ -204,7 +204,7 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
           type="button"
           onClick={requestClose}
           aria-label="Закрыть"
-          className="btn-outline flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-muted"
+          className="hw-key flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] text-ink-muted"
         >
           <X className="h-4 w-4" />
         </button>

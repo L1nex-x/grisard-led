@@ -16,10 +16,10 @@ interface TactileSliderProps {
 }
 
 /**
- * Широкий 120 Гц тактильный ползунок под большой палец (яркость / скорость):
- * — Тап в любую точку сразу выставляет нужное значение;
- * — Во время движения: 0 React setState, 0 изменения width/height, строго GPU scaleX + translate3d;
- * — Финальное значение отправляется на pointerup.
+ * Приборный 120 Гц фейдер с утопленным жёлобом, калиброванной шкалой и фрезерованной кареткой:
+ * — Тап в любую точку мгновенно выставляет уровень;
+ * — 0 React setState, 0 forced reflow, строго GPU scaleX + translate3d;
+ * — Финальное значение фиксируется на pointerup.
  */
 export const TactileSlider = memo(function TactileSlider({
   label,
@@ -57,10 +57,10 @@ export const TactileSlider = memo(function TactileSlider({
     const width = trackWidthRef.current;
 
     if (fillRef.current) {
-      fillRef.current.style.transform = `scaleX(${Math.max(0.02, ratio).toFixed(4)})`;
+      fillRef.current.style.transform = `scaleX(${Math.max(0.015, ratio).toFixed(4)})`;
     }
     if (thumbRef.current) {
-      const pad = 10;
+      const pad = 11;
       const thumbX = pad + ratio * Math.max(1, width - pad * 2);
       thumbRef.current.style.transform = `translate3d(${thumbX.toFixed(1)}px, -50%, 0) translateX(-50%)`;
     }
@@ -179,18 +179,20 @@ export const TactileSlider = memo(function TactileSlider({
 
   return (
     <div
-      className={`w-full transition-opacity duration-200 ease-[var(--ease-out)] ${compact ? 'space-y-1.5' : 'space-y-1.5'}`}
-      style={{ opacity: dimmed ? 0.48 : 1 }}
+      className="w-full space-y-1 transition-opacity duration-200 ease-[var(--ease-out)]"
+      style={{ opacity: dimmed ? 0.45 : 1 }}
     >
       <div className="flex items-baseline justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-2 text-[13.5px] font-semibold text-ink-muted">
-          <Icon className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+        <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink-muted">
+          <Icon className="h-[15px] w-[15px] text-accent-bright" aria-hidden="true" />
           <span>{label}</span>
         </div>
         <span
           ref={valueLabelRef}
           data-testid={`${testId}-value`}
-          className={`font-display font-semibold leading-none text-ink tabular-nums ${compact ? 'text-[18px]' : 'text-[21px]'}`}
+          className={`font-mono-tech font-semibold leading-none text-ink ${
+            compact ? 'text-[16px]' : 'text-[19px]'
+          }`}
         >
           {value}
           {unit}
@@ -211,23 +213,35 @@ export const TactileSlider = memo(function TactileSlider({
         onPointerUp={finishDrag}
         onPointerCancel={finishDrag}
         onKeyDown={handleKeyDown}
-        className={`surface-card relative w-full cursor-pointer select-none overflow-hidden ${compact ? 'h-9 rounded-[12px]' : 'h-10 rounded-[14px]'}`}
+        className={`recessed-well fader-ticks relative w-full cursor-pointer select-none overflow-hidden rounded-[9px] ${
+          compact ? 'h-8' : 'h-10'
+        }`}
         style={{ touchAction: 'none' }}
       >
-        {/* Заполненная часть дорожки (строго GPU scaleX) */}
+        {/* Анодированная шкала заполнения (строго GPU scaleX) */}
         <div
           ref={fillRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 origin-left bg-accent/34 will-change-transform"
+          className="pointer-events-none absolute inset-0 origin-left bg-accent/26 will-change-transform"
         />
 
-        {/* Тактильный вертикальный ползунок-риска (строго GPU translate3d) */}
+        {/* Фрезерованная каретка-ползунок с центральной риской (строго GPU translate3d) */}
         <span
           ref={thumbRef}
           aria-hidden="true"
-          className={`pointer-events-none absolute top-1/2 left-0 w-1.5 rounded-full bg-accent-bright will-change-transform ${compact ? 'h-4' : 'h-5'}`}
-          style={{ boxShadow: '0 1px 3px rgba(0, 0, 0, 0.28)' }}
-        />
+          className={`pointer-events-none absolute top-1/2 left-0 flex w-[13px] items-center justify-center rounded-[4px] will-change-transform ${
+            compact ? 'h-[20px]' : 'h-[26px]'
+          }`}
+          style={{
+            backgroundColor: 'var(--fader-cap-bg)',
+            boxShadow: '0 1px 3px rgba(0, 0, 0, 0.36)',
+          }}
+        >
+          <span
+            className={`w-[2px] rounded-[1px] ${compact ? 'h-2.5' : 'h-3.5'}`}
+            style={{ backgroundColor: 'var(--fader-cap-groove)' }}
+          />
+        </span>
       </div>
     </div>
   );

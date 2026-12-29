@@ -265,8 +265,8 @@ function pickAccessibleInk(fillRgb: RgbColor): string {
 }
 
 /**
- * Гармонизирует произвольный RGB-цвет ленты в благородный акцент интерфейса (OKLCH + WCAG AA+).
- * При выключенной ленте или нейтрально-белом свете бережно держит фирменную тёплую охру «Формы».
+ * Гармонизирует произвольный RGB-цвет ленты в приборный акцент интерфейса (OKLCH + WCAG AA+).
+ * При выключенной ленте или ахроматическом белом свете держит тёплый аппаратный янтарь Braun.
  */
 export function computeHarmonizedAccent(
   rgb: RgbColor,
@@ -274,20 +274,20 @@ export function computeHarmonizedAccent(
   powerOn: boolean,
 ): AccentTokens {
   const isDark = theme === 'dark';
-  const surfaceRgb = hexToRgb(isDark ? '#14171e' : '#faf9f6');
-  const raisedRgb = hexToRgb(isDark ? '#1d212b' : '#e6e4dc');
+  const surfaceRgb = hexToRgb(isDark ? '#17181b' : '#f6f4ef');
+  const raisedRgb = hexToRgb(isDark ? '#212328' : '#e3dfd6');
 
   const rawOklch = rgbToOklch(rgb);
-  // Для почти ахроматичных цветов (белый/холодный белый) или выключенной ленты держим спокойную охру
+  // Для почти ахроматичных цветов (белый/холодный белый) или выключенной ленты держим тёплый янтарь
   const useFallback = !powerOn || rawOklch.c < 0.035;
   const sourceOklch: OklchColor = useFallback
-    ? { l: isDark ? 0.72 : 0.52, c: 0.115, h: 72 }
+    ? { l: isDark ? 0.7 : 0.52, c: 0.14, h: 56 }
     : rawOklch;
 
   const accentOklch: OklchColor = isDark
     ? {
         l: Math.max(0.62, Math.min(0.76, sourceOklch.l)),
-        c: Math.min(0.155, Math.max(0.075, sourceOklch.c * 0.78)),
+        c: Math.min(0.16, Math.max(0.08, sourceOklch.c * 0.8)),
         h: sourceOklch.h,
       }
     : {
@@ -295,12 +295,12 @@ export function computeHarmonizedAccent(
           0.42,
           Math.min(0.54, sourceOklch.l > 0.56 ? sourceOklch.l - 0.16 : sourceOklch.l),
         ),
-        c: Math.min(0.15, Math.max(0.075, sourceOklch.c * 0.82)),
+        c: Math.min(0.155, Math.max(0.08, sourceOklch.c * 0.84)),
         h: sourceOklch.h,
       };
 
   const accentRgb = oklchToRgb(accentOklch);
-  const softRgb = mixOklab(surfaceRgb, accentRgb, isDark ? 0.18 : 0.14);
+  const softRgb = mixOklab(surfaceRgb, accentRgb, isDark ? 0.2 : 0.15);
 
   const brightSeed: OklchColor = isDark
     ? { l: Math.min(0.86, accentOklch.l + 0.09), c: accentOklch.c * 0.9, h: accentOklch.h }
@@ -329,7 +329,7 @@ export function applyRootThemeAndAccent(theme: AppTheme, rgb: RgbColor, powerOn:
   }
   const themeColorMeta = document.querySelector('meta[name="theme-color"]');
   if (themeColorMeta) {
-    themeColorMeta.setAttribute('content', theme === 'light' ? '#f2f1ec' : '#0c0d10');
+    themeColorMeta.setAttribute('content', theme === 'light' ? '#eae7e0' : '#0e0f11');
   }
 
   const tokens = computeHarmonizedAccent(rgb, theme, powerOn);

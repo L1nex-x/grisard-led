@@ -4,7 +4,11 @@ export type MusicSubMode = 'pulse' | 'rhythm' | 'flow';
 
 export type MusicPaletteId = 'swatches' | 'vinyl' | 'club' | 'contrast';
 
-export type AudioSourceKind = 'microphone' | 'demo';
+/** Источник звука в музыкальном режиме: Устройство (по умолчанию) или Микрофон */
+export type AudioSourceKind = 'device' | 'microphone';
+
+/** Реальный активный канал захвата */
+export type AudioCaptureChannel = 'visualizer' | 'playbackCapture' | 'microphone' | 'demo';
 
 export type AudioPermissionState = 'idle' | 'requesting' | 'granted' | 'denied' | 'unsupported';
 
@@ -84,13 +88,16 @@ export interface AudioLiveFrame extends BeatDetectorOutput {
   activeColor: RgbColor;
   targetBrightness: number;
   source: AudioSourceKind;
+  channel: AudioCaptureChannel;
 }
 
 export interface AudioEngineSnapshot {
   running: boolean;
   source: AudioSourceKind;
+  channel: AudioCaptureChannel;
   permission: AudioPermissionState;
   error: string | null;
+  silenceHint: boolean;
   subMode: MusicSubMode;
   palette: MusicPaletteId;
   sensitivity: number;

@@ -1,7 +1,7 @@
 import { Gauge, MoonStar, SunMedium } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { audioEngine } from './audio/AudioEngine';
-import type { MusicPaletteId, MusicSubMode } from './audio/types';
+import type { AudioSourceKind, MusicPaletteId, MusicSubMode } from './audio/types';
 import { bleManager } from './ble/BleManager';
 import type {
   BleDeviceInfo,
@@ -31,8 +31,13 @@ import {
   syncNativeStatusBar,
   triggerHaptic,
 } from './utils/native';
-
-const NIGHTLIGHT_FADE_MS = 15 * 60 * 1000;
+import {
+  computeDurationEndAt,
+  computeSoftFadeBrightness,
+  formatDurationSummary,
+  type PersistedTimerState,
+  SOFT_FADE_WINDOW_MS,
+} from './utils/timerMath';
 
 export default function App() {
   const [state, setState] = useState<PersistedAppState>(() => loadPersistedState());
@@ -48,19 +53,22 @@ export default function App() {
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateSheetTarget, setUpdateSheetTarget] = useState<AppUpdateInfo | null>(null);
 
-  // Таймер выключения + опциональное плавное затухание «Ночника» (15 мин)
-  const [timerPresetMinutes, setTimerPresetMinutes] = useState<number>(0);
-  const [timerEndAt, setTimerEndAt] = useState<number | null>(null);
-  const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(null);
-  const [nightlightFadeActive, setNightlightFadeActive] = useState<boolean>(false);
-  const fadeStartBrightnessRef = useRef<number>(10);
-  const fadeStartAtRef = useRef<number>(0);
+  // Живой остаток активного таймера (в секундах)
+  const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(() => {
+    const t = state.activeTimer;
+    if (!t) return null;
+    const rem = Math.ceil((t.endAtMs - Date.now()) / 1000);
+    return rem > 0 ? rem : null;
+  });
 
   // Актуальные refs для 0-rerender колбэков драга на 120 Гц
   const stateRef = useRef(state);
   stateRef.current = state;
   const toastTimerRef = useRef<number | null>(null);
   const prevModeRef = useRef<StripMode>(state.mode);
+  const fadeStartBrightnessRef = useRef<number | null>(
+    state.activeTimer?.fadeStartBrightness ?? null,
+  );
 
   const showToast = useCallback((message: string) => {
     setToastText(message);
@@ -109,19 +117,23 @@ export default function App() {
     state.customSwatches,
   ]);
 
-  // Жизненный цикл музыкального режима (запуск/остановка микрофона и WakeLock + чистый возврат статики)
+  // Жизненный цикл музыкального режима (источник по умолчанию «Устройство», 0 Long Tasks на клике)
   useEffect(() => {
     const prevMode = prevModeRef.current;
     prevModeRef.current = state.mode;
 
     if (state.mode === 'music' && state.power) {
-      // Переводим контроллер в статический RGB-канал, а движок запускаем на следующем кадре (0 Long Tasks на клике)
       bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
-      const startRaf = window.requestAnimationFrame(() => {
-        void audioEngine.start(ble.isDemo);
+      const preferDemo = !isNativeAndroid() && state.musicSource === 'device' && ble.isDemo;
+      let innerRaf = 0;
+      const outerRaf = window.requestAnimationFrame(() => {
+        innerRaf = window.requestAnimationFrame(() => {
+          void audioEngine.start(state.musicSource, preferDemo);
+        });
       });
       return () => {
-        window.cancelAnimationFrame(startRaf);
+        window.cancelAnimationFrame(outerRaf);
+        if (innerRaf) window.cancelAnimationFrame(innerRaf);
       };
     }
 
@@ -132,7 +144,7 @@ export default function App() {
       bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
       bleManager.sendBrightness(stateRef.current.color, stateRef.current.brightness, true);
     }
-  }, [state.mode, state.power, ble.isDemo]);
+  }, [state.mode, state.power, state.musicSource, ble.isDemo]);
 
   // Синхронизация темы, OKLCH-акцента и статус-бара Android (только на коммите, никогда в драге)
   useEffect(() => {
@@ -140,7 +152,7 @@ export default function App() {
     void syncNativeStatusBar(state.theme);
   }, [state.theme, state.color, state.power]);
 
-  // Отложенное сохранение в localStorage (не блокирует 120 Гц кадр нажатия) + flush при сворачивании
+  // Отложенное сохранение в localStorage (не блокирует 120 Гц кадр) + flush при сворачивании
   useEffect(() => {
     const timer = window.setTimeout(() => {
       savePersistedState(state);
@@ -159,7 +171,7 @@ export default function App() {
     void bleManager.autoConnectLastDevice(stateRef.current.lastDevice);
   }, []);
 
-  // Тихая фоновая проверка обновлений (пропускаем на localhost/127.0.0.1, чтобы не шуметь в превью)
+  // Тихая фоновая проверка обновлений (пропускаем на localhost/127.0.0.1 для чистой сети в превью)
   useEffect(() => {
     const isLocalPreview =
       !isNativeAndroid() &&
@@ -217,36 +229,44 @@ export default function App() {
     });
   }, [deviceSheetOpen, timerSheetOpen, updateSheetTarget]);
 
-  // Обратный отсчёт таймера выключения (+ плавное затухание ночника, если включено)
+  // Персистентный обратный отсчёт таймера + мягкое затухание за последние 2 минуты
+  const activeTimerEndAt = state.activeTimer?.endAtMs ?? null;
+  const activeTimerSoftFade = state.activeTimer?.softFade ?? false;
+
   useEffect(() => {
-    if (timerEndAt === null) {
+    if (activeTimerEndAt === null) {
+      fadeStartBrightnessRef.current = null;
       setTimerRemainingSec(null);
       return;
     }
 
     const tick = () => {
       const now = Date.now();
-      const remaining = Math.max(0, Math.ceil((timerEndAt - now) / 1000));
-      setTimerRemainingSec(remaining);
+      const remainingMs = Math.max(0, activeTimerEndAt - now);
+      const remainingSec = Math.ceil(remainingMs / 1000);
+      setTimerRemainingSec(remainingSec);
 
-      if (nightlightFadeActive && remaining > 0) {
-        const totalMs = Math.max(1000, timerEndAt - fadeStartAtRef.current);
-        const progress = Math.max(0, Math.min(1, (now - fadeStartAtRef.current) / totalMs));
-        const nextBr = Math.max(
-          1,
-          Math.round(fadeStartBrightnessRef.current * (1 - progress * 0.9)),
-        );
-        if (nextBr !== stateRef.current.brightness) {
-          setState((prev) => ({ ...prev, brightness: nextBr }));
+      if (activeTimerSoftFade && remainingMs > 0 && remainingMs <= SOFT_FADE_WINDOW_MS) {
+        if (fadeStartBrightnessRef.current === null) {
+          fadeStartBrightnessRef.current = Math.max(2, stateRef.current.brightness);
+        }
+        const nextBr = computeSoftFadeBrightness(remainingMs, fadeStartBrightnessRef.current);
+        if (nextBr !== stateRef.current.brightness && stateRef.current.power) {
+          setState((prev) => ({
+            ...prev,
+            brightness: nextBr,
+            activeTimer: prev.activeTimer
+              ? { ...prev.activeTimer, fadeStartBrightness: fadeStartBrightnessRef.current }
+              : null,
+          }));
           bleManager.sendBrightness(stateRef.current.color, nextBr, true);
         }
       }
 
-      if (remaining <= 0) {
-        setTimerEndAt(null);
-        setTimerPresetMinutes(0);
-        setNightlightFadeActive(false);
-        setState((prev) => ({ ...prev, power: false }));
+      if (remainingMs <= 0) {
+        fadeStartBrightnessRef.current = null;
+        setTimerRemainingSec(null);
+        setState((prev) => ({ ...prev, power: false, activeTimer: null }));
         bleManager.sendPower(false);
         triggerHaptic('medium', stateRef.current.hapticsEnabled);
         showToast('Таймер завершён, лента выключена');
@@ -256,17 +276,18 @@ export default function App() {
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [timerEndAt, nightlightFadeActive, showToast]);
+  }, [activeTimerEndAt, activeTimerSoftFade, showToast]);
 
   // ==================== ОБРАБОТЧИКИ ГЛАВНОГО ЭКРАНА ====================
 
   const handleTogglePower = useCallback(() => {
     const nextPower = !stateRef.current.power;
     triggerHaptic('medium', stateRef.current.hapticsEnabled);
-    if (!nextPower) {
-      setNightlightFadeActive(false);
-    }
-    setState((prev) => ({ ...prev, power: nextPower }));
+    setState((prev) => ({
+      ...prev,
+      power: nextPower,
+      activeTimer: nextPower ? prev.activeTimer : null,
+    }));
     bleManager.sendPower(nextPower);
   }, []);
 
@@ -282,7 +303,6 @@ export default function App() {
 
   /** Фиксация цвета и гарантированная финальная отправка пакета на pointerup */
   const handleWheelCommit = useCallback((rgb: RgbColor) => {
-    setNightlightFadeActive(false);
     bleManager.sendColor(rgb, stateRef.current.brightness, true);
     setState((prev) => ({
       ...prev,
@@ -293,7 +313,6 @@ export default function App() {
 
   const handleSelectSwatch = useCallback((rgb: RgbColor) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    setNightlightFadeActive(false);
     bleManager.sendColor(rgb, stateRef.current.brightness, true);
     setState((prev) => ({
       ...prev,
@@ -305,9 +324,6 @@ export default function App() {
   const handleSelectScene = useCallback(
     (scene: ScenePreset) => {
       triggerHaptic('light', stateRef.current.hapticsEnabled);
-      if (scene.id !== 'nightlight') {
-        setNightlightFadeActive(false);
-      }
       setState((prev) => ({
         ...prev,
         power: true,
@@ -325,22 +341,27 @@ export default function App() {
 
   const handleToggleNightlightFade = useCallback(() => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    if (nightlightFadeActive) {
-      setNightlightFadeActive(false);
-      setTimerEndAt(null);
-      setTimerPresetMinutes(0);
-      showToast('Плавное затухание отменено');
+    if (stateRef.current.activeTimer !== null) {
+      fadeStartBrightnessRef.current = null;
+      setState((prev) => ({ ...prev, activeTimer: null }));
+      showToast('Таймер затухания отменён');
       return;
     }
-    const now = Date.now();
-    fadeStartAtRef.current = now;
-    fadeStartBrightnessRef.current = Math.max(2, stateRef.current.brightness);
-    setNightlightFadeActive(true);
-    setTimerPresetMinutes(15);
-    setTimerEndAt(now + NIGHTLIGHT_FADE_MS);
-    setTimerRemainingSec(15 * 60);
-    showToast('Ночник погаснет плавно за 15 мин');
-  }, [nightlightFadeActive, showToast]);
+    const endAtMs = computeDurationEndAt(Date.now(), 0, 15);
+    if (!endAtMs) return;
+    fadeStartBrightnessRef.current = null;
+    setState((prev) => ({
+      ...prev,
+      activeTimer: {
+        endAtMs,
+        mode: 'duration',
+        softFade: true,
+        targetClockLabel: null,
+        fadeStartBrightness: null,
+      },
+    }));
+    showToast('Ночник погаснет через 15 мин с затуханием');
+  }, [showToast]);
 
   const handleAddCurrentSwatch = useCallback(() => {
     const currentHex = rgbToHex(stateRef.current.color);
@@ -385,7 +406,6 @@ export default function App() {
   }, []);
 
   const handleBrightnessCommit = useCallback((val: number) => {
-    setNightlightFadeActive(false);
     if (stateRef.current.mode !== 'music') {
       bleManager.sendBrightness(stateRef.current.color, val, true);
     }
@@ -394,7 +414,6 @@ export default function App() {
 
   const handleModeChange = useCallback((nextMode: StripMode) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    setNightlightFadeActive(false);
     setToastText(null);
     setState((prev) => ({ ...prev, mode: nextMode }));
     if (nextMode !== 'music') {
@@ -419,15 +438,18 @@ export default function App() {
 
   // ==================== ОБРАБОТЧИКИ МУЗЫКАЛЬНОГО РЕЖИМА ====================
 
+  const handleMusicSourceChange = useCallback((source: AudioSourceKind) => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setState((prev) => ({ ...prev, musicSource: source }));
+  }, []);
+
   const handleMusicSubMode = useCallback((subMode: MusicSubMode) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    audioEngine.setSubMode(subMode);
     setState((prev) => ({ ...prev, musicSubMode: subMode }));
   }, []);
 
   const handleMusicPalette = useCallback((palette: MusicPaletteId) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    audioEngine.setPalette(palette);
     setState((prev) => ({ ...prev, musicPalette: palette }));
   }, []);
 
@@ -440,35 +462,86 @@ export default function App() {
     setState((prev) => ({ ...prev, musicSensitivity: val }));
   }, []);
 
-  const handleRetryMicrophone = useCallback(() => {
+  const handleRetryAudioSource = useCallback(() => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    void audioEngine.retryMicrophone();
+    const preferDemo =
+      !isNativeAndroid() && stateRef.current.musicSource === 'device' && ble.isDemo;
+    void audioEngine.start(stateRef.current.musicSource, preferDemo);
+  }, [ble.isDemo]);
+
+  const handleStartPlaybackCapture = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    void audioEngine.startAndroidPlaybackCapture();
   }, []);
 
   const handleStartDemoBeat = useCallback(() => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    void audioEngine.start(true);
+    void audioEngine.start(stateRef.current.musicSource, true);
   }, []);
 
-  // ==================== ОБРАБОТЧИКИ ШТОРОК ====================
+  // ==================== ОБРАБОТЧИКИ ТАЙМЕРА ====================
 
-  const handleSelectTimer = useCallback(
-    (minutes: number) => {
+  const handleApplyTimer = useCallback(
+    (next: PersistedTimerState) => {
       triggerHaptic('light', stateRef.current.hapticsEnabled);
-      setNightlightFadeActive(false);
-      setTimerPresetMinutes(minutes);
-      if (minutes <= 0) {
-        setTimerEndAt(null);
-        setTimerRemainingSec(null);
-        showToast('Таймер отключён');
+      fadeStartBrightnessRef.current = null;
+      setState((prev) => ({
+        ...prev,
+        activeTimer: next,
+        timerSoftFadeDefault: next.softFade,
+      }));
+      if (next.mode === 'clock' && next.targetClockLabel) {
+        showToast(`Таймер до ${next.targetClockLabel}`);
       } else {
-        setTimerEndAt(Date.now() + minutes * 60 * 1000);
-        setTimerRemainingSec(minutes * 60);
-        showToast(`Выключение через ${minutes >= 60 ? `${minutes / 60} ч` : `${minutes} мин`}`);
+        const totalMin = Math.max(1, Math.round((next.endAtMs - Date.now()) / 60000));
+        showToast(
+          `Выключение через ${formatDurationSummary(Math.floor(totalMin / 60), totalMin % 60)}`,
+        );
       }
     },
     [showToast],
   );
+
+  const handleExtendTimer = useCallback(
+    (extraMinutes: number) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      fadeStartBrightnessRef.current = null;
+      setState((prev) => {
+        if (!prev.activeTimer) return prev;
+        const base = Math.max(Date.now(), prev.activeTimer.endAtMs);
+        const nextEnd = base + extraMinutes * 60 * 1000;
+        const d = new Date(nextEnd);
+        const nextClockLabel =
+          prev.activeTimer.mode === 'clock'
+            ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+            : null;
+        return {
+          ...prev,
+          activeTimer: {
+            ...prev.activeTimer,
+            endAtMs: nextEnd,
+            targetClockLabel: nextClockLabel,
+            fadeStartBrightness: null,
+          },
+        };
+      });
+      showToast(`Таймер продлён на +${extraMinutes} мин`);
+    },
+    [showToast],
+  );
+
+  const handleCancelTimer = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    fadeStartBrightnessRef.current = null;
+    setState((prev) => ({ ...prev, activeTimer: null }));
+    showToast('Таймер отключён');
+  }, [showToast]);
+
+  const handleChangeDefaultSoftFade = useCallback((enabled: boolean) => {
+    setState((prev) => ({ ...prev, timerSoftFadeDefault: enabled }));
+  }, []);
+
+  // ==================== ОБРАБОТЧИКИ ШТОРКИ УСТРОЙСТВА ====================
 
   const handleChangeChannelOrder = useCallback((order: ChannelOrder) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
@@ -528,13 +601,15 @@ export default function App() {
   );
 
   return (
-    <div className="flex min-h-dvh w-full justify-center bg-canvas text-ink">
-      <div className="relative flex min-h-dvh w-full max-w-[430px] flex-col">
+    <div className="chassis-surface flex min-h-dvh w-full justify-center text-ink sm:items-center sm:py-4">
+      <div className="relative flex min-h-dvh w-full max-w-[430px] flex-col sm:min-h-[780px] sm:max-h-[860px] sm:rounded-[18px] sm:border sm:border-line-strong sm:bg-chassis">
         <TopBar
           ble={ble}
           power={state.power}
           theme={state.theme}
           timerRemainingSec={timerRemainingSec}
+          timerMode={state.activeTimer?.mode ?? null}
+          timerClockLabel={state.activeTimer?.targetClockLabel ?? null}
           hasUpdateAvailable={availableUpdate !== null}
           onOpenDeviceSheet={() => setDeviceSheetOpen(true)}
           onOpenTimerSheet={() => setTimerSheetOpen(true)}
@@ -542,15 +617,17 @@ export default function App() {
           onTogglePower={handleTogglePower}
         />
 
-        {/* Главный и единственный экран управления одной рукой */}
-        <main className="safe-bottom-area flex flex-1 flex-col justify-between gap-3 px-5 pt-0.5">
-          {/* Верхняя зона: 120 Гц цветовой круг, свотчи и 1-тап сцены */}
-          <div className="my-auto flex flex-col items-center gap-3 py-0.5">
+        {/* Единый экран аппаратного контроллера под одну руку (390×844 без скролла) */}
+        <main className="safe-bottom-area flex flex-1 flex-col justify-between gap-2.5 px-4 pt-0.5">
+          {/* Верхняя приборная зона: циферблат RGB, лоток свотчей и полоса сцен */}
+          <div className="my-auto flex flex-col items-center gap-2.5 py-0.5">
             <RgbColorWheel
               color={state.color}
               power={state.power}
+              theme={state.theme}
               mode={state.mode}
               musicSubMode={state.musicSubMode}
+              musicSource={state.musicSource}
               onDragColor={handleWheelDrag}
               onCommitColor={handleWheelCommit}
             />
@@ -566,7 +643,7 @@ export default function App() {
             <SceneStrip activeSceneId={activeSceneId} onSelectScene={handleSelectScene} />
           </div>
 
-          {/* Нижняя аппаратная консоль: Яркость, Режимы и контекстная панель */}
+          {/* Нижняя аппаратная консоль: фейдер яркости, матрица режимов 3×2 и контекстная дека */}
           <div className="flex flex-col gap-2.5 border-t border-line pt-2.5 pb-0.5">
             <TactileSlider
               label="Яркость"
@@ -582,7 +659,7 @@ export default function App() {
 
             <ModeStrip mode={state.mode} onChange={handleModeChange} />
 
-            {/* Контекстный блок: Скорость (динамика), Музыка (DSP + VU) или Затухание ночника */}
+            {/* Контекстная панель: Скорость (динамика), Музыка (звук устройства + VU) или Ночник */}
             {isDynamicChipMode ? (
               <div className="animate-reveal" data-testid="speed-slider-container">
                 <TactileSlider
@@ -601,28 +678,31 @@ export default function App() {
             ) : isMusicMode ? (
               <MusicPanel
                 audio={audio}
+                selectedSource={state.musicSource}
                 theme={state.theme}
                 color={state.color}
                 power={state.power}
                 dimmed={!state.power}
+                onChangeSource={handleMusicSourceChange}
                 onChangeSubMode={handleMusicSubMode}
                 onChangePalette={handleMusicPalette}
                 onDragSensitivity={handleSensitivityDrag}
                 onCommitSensitivity={handleSensitivityCommit}
-                onRetryMicrophone={handleRetryMicrophone}
+                onRetrySource={handleRetryAudioSource}
+                onStartPlaybackCapture={handleStartPlaybackCapture}
                 onStartDemoBeat={handleStartDemoBeat}
               />
-            ) : activeSceneId === 'nightlight' || nightlightFadeActive ? (
+            ) : activeSceneId === 'nightlight' ? (
               <div
                 data-testid="nightlight-fade-bar"
-                className="animate-reveal flex items-center justify-between gap-3 rounded-[14px] border border-line bg-surface px-3.5 py-2.5"
+                className="animate-reveal recessed-well flex items-center justify-between gap-3 rounded-[10px] px-3 py-2"
               >
-                <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-semibold text-ink">
+                <div className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-ink">
                   <MoonStar className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
                   <span className="truncate">Плавное затухание (15 мин)</span>
                 </div>
                 <ToggleSwitch
-                  checked={nightlightFadeActive}
+                  checked={Boolean(state.activeTimer?.softFade)}
                   onChange={handleToggleNightlightFade}
                   label="Плавное затухание ночника за 15 минут"
                 />
@@ -631,13 +711,13 @@ export default function App() {
           </div>
         </main>
 
-        {/* Короткий тихий статус-тост под шапкой (строго GPU transform + opacity, не перекрывает слайдеры) */}
+        {/* Компактный статус-тост под шапкой (GPU transform + opacity) */}
         {toastText ? (
           <div
             role="status"
             aria-live="polite"
             data-testid="status-toast"
-            className="animate-reveal pointer-events-none fixed top-[60px] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full border border-line-strong bg-surface-raised px-4 py-1.5 text-[13px] font-semibold text-ink"
+            className="animate-reveal pointer-events-none fixed top-[56px] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-[9px] border border-line-strong bg-key px-3.5 py-1.5 text-[13px] font-medium text-ink"
           >
             {toastText}
           </div>
@@ -669,9 +749,13 @@ export default function App() {
         <TimerSheet
           open={timerSheetOpen}
           onClose={() => setTimerSheetOpen(false)}
-          activePresetMinutes={timerPresetMinutes}
+          activeTimer={state.activeTimer}
           remainingSec={timerRemainingSec}
-          onSelectMinutes={handleSelectTimer}
+          defaultSoftFade={state.timerSoftFadeDefault}
+          onApplyTimer={handleApplyTimer}
+          onExtendTimer={handleExtendTimer}
+          onCancelTimer={handleCancelTimer}
+          onChangeDefaultSoftFade={handleChangeDefaultSoftFade}
         />
 
         <UpdateSheet

@@ -1,20 +1,19 @@
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
-import { DEMO_BPM } from '../audio/demoBeatSynth';
-import type { AudioLiveFrame, AudioSourceKind } from '../audio/types';
+import type { AudioLiveFrame } from '../audio/types';
 import type { RgbColor } from '../ble/types';
 import type { AppTheme } from '../storage/storage';
 import { computeHarmonizedAccent } from '../utils/colorMath';
 
 interface VuMeterCanvasProps {
   theme: AppTheme;
-  source: AudioSourceKind;
   color: RgbColor;
   power: boolean;
+  beatDotRef?: React.RefObject<HTMLSpanElement | null>;
 }
 
 const SEGMENTS = 24;
-const BAR_HEIGHT = 16;
+const BAR_HEIGHT = 14;
 
 interface CachedPalette {
   inactive: string;
@@ -27,32 +26,37 @@ function buildPalette(theme: AppTheme, color: RgbColor, power: boolean): CachedP
   const tokens = computeHarmonizedAccent(color, theme, power);
   const isDark = theme === 'dark';
   return {
-    inactive: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(18, 20, 25, 0.1)',
-    normal: isDark ? '#f4f3ef' : '#121419',
+    inactive: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(22, 23, 26, 0.12)',
+    normal: isDark ? '#f2f0ea' : '#16171a',
     peak: isDark ? tokens.accentBright : tokens.accent,
     tick: tokens.accentBright,
   };
 }
 
 /**
- * Студийный аппаратный 24-сегментный VU-метр на <canvas> (120 Гц zero-render):
- * — Монохромные деления + один чистый OKLCH-акцент на пике бита;
+ * Приборный 24-сегментный VU-метр на <canvas> во фрезерованном жёлобе (120 Гц zero-render):
+ * — Монохромные деления + чистый OKLCH-акцент на пике бита;
  * — Вертикальная засечка порога чувствительности двигается в реальном времени;
  * — 0 React setState, 0 getComputedStyle, 0 forced reflow, 0 blur/glow.
  */
 export const VuMeterCanvas = memo(function VuMeterCanvas({
   theme,
-  source,
   color,
   power,
+  beatDotRef,
 }: VuMeterCanvasProps) {
+  const palette = useMemo(
+    () => buildPalette(theme, color, power),
+    [theme, color.r, color.g, color.b, power],
+  );
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const beatDotRef = useRef<HTMLSpanElement | null>(null);
-  const paletteRef = useRef<CachedPalette>(buildPalette(theme, color, power));
-  const widthRef = useRef<number>(350);
+  const paletteRef = useRef<CachedPalette>(palette);
+  const widthRef = useRef<number>(332);
   const dprRef = useRef<number>(1);
+  const dotRef = useRef(beatDotRef);
+  dotRef.current = beatDotRef;
 
-  paletteRef.current = buildPalette(theme, color, power);
+  paletteRef.current = palette;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -60,9 +64,10 @@ export const VuMeterCanvas = memo(function VuMeterCanvas({
 
     let ctx: CanvasRenderingContext2D | null = null;
     let sized = false;
+    let pendingWidth = widthRef.current;
 
-    const applySize = (cssWidth: number) => {
-      const w = Math.max(180, Math.round(cssWidth));
+    const applySizeIfNeeded = () => {
+      const w = Math.max(160, Math.round(pendingWidth));
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       if (sized && widthRef.current === w && dprRef.current === dpr) return;
       sized = true;
@@ -77,14 +82,14 @@ export const VuMeterCanvas = memo(function VuMeterCanvas({
       ro = new ResizeObserver((entries) => {
         const entry = entries[0];
         if (entry && entry.contentRect.width > 0) {
-          applySize(entry.contentRect.width);
+          pendingWidth = entry.contentRect.width;
         }
       });
       ro.observe(canvas);
     }
 
     const drawFrame = (frame: AudioLiveFrame) => {
-      if (!sized) applySize(350);
+      applySizeIfNeeded();
       if (!ctx) ctx = canvas.getContext('2d');
       if (!ctx) return;
 
@@ -97,8 +102,8 @@ export const VuMeterCanvas = memo(function VuMeterCanvas({
 
       const gap = 3;
       const segW = (w - gap * (SEGMENTS - 1)) / SEGMENTS;
-      const segY = 3;
-      const segH = BAR_HEIGHT - 6;
+      const segY = 2;
+      const segH = BAR_HEIGHT - 4;
 
       const displayEnergy = Math.min(
         1,
@@ -115,7 +120,7 @@ export const VuMeterCanvas = memo(function VuMeterCanvas({
         if (i < litCount) {
           const isPeakZone = i >= thresholdSeg || frame.envelope > 0.65;
           ctx.fillStyle = isPeakZone ? pal.peak : pal.normal;
-          ctx.globalAlpha = isPeakZone ? 1 : 0.72;
+          ctx.globalAlpha = isPeakZone ? 1 : 0.76;
         } else {
           ctx.fillStyle = pal.inactive;
           ctx.globalAlpha = 1;
@@ -124,13 +129,14 @@ export const VuMeterCanvas = memo(function VuMeterCanvas({
       }
 
       const tickX = Math.max(1, Math.min(w - 2, frame.threshold * w));
-      ctx.globalAlpha = 0.95;
+      ctx.globalAlpha = 0.96;
       ctx.fillStyle = pal.tick;
       ctx.fillRect(tickX - 0.75, 0, 1.5, BAR_HEIGHT);
       ctx.globalAlpha = 1;
 
-      if (beatDotRef.current) {
-        beatDotRef.current.style.opacity = frame.envelope > 0.35 ? '1' : '0.28';
+      const dotEl = dotRef.current?.current;
+      if (dotEl) {
+        dotEl.style.opacity = frame.envelope > 0.35 ? '1' : '0.28';
       }
     };
 
@@ -139,23 +145,14 @@ export const VuMeterCanvas = memo(function VuMeterCanvas({
       unsub();
       ro?.disconnect();
     };
-  }, [source]);
+  }, []);
 
   return (
-    <div className="space-y-1.5" data-testid="vu-meter" style={{ contain: 'layout style paint' }}>
-      <div className="flex items-center justify-between gap-2 px-0.5 text-[13px] font-semibold text-ink-muted">
-        <div className="flex items-center gap-2">
-          <span
-            ref={beatDotRef}
-            aria-hidden="true"
-            className="h-2 w-2 rounded-full bg-accent-bright"
-            style={{ opacity: 0.28 }}
-          />
-          <span>{source === 'demo' ? `Демо-бит · ${DEMO_BPM} BPM` : 'Микрофон · 40–160 Гц'}</span>
-        </div>
-        <span className="text-[12.5px] font-medium text-ink-subtle tabular-nums">VU · 24</span>
-      </div>
-
+    <div
+      data-testid="vu-meter"
+      className="recessed-well rounded-[8px] px-2 py-1.5"
+      style={{ contain: 'layout style paint' }}
+    >
       <canvas
         ref={canvasRef}
         aria-label="Индикатор уровня звука и порога бита"

@@ -21,6 +21,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Регистрируем нативный плагин захвата внутреннего звука ДО super.onCreate(...)
+        registerPlugin(SystemAudioPlugin.class);
+
         audioPermissionLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(),
             (Boolean granted) -> {
@@ -49,9 +52,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Гарантирует работу navigator.mediaDevices.getUserMedia({ audio: true }) внутри Android WebView:
-     * перехватывает RESOURCE_AUDIO_CAPTURE, запрашивает runtime-разрешение RECORD_AUDIO
-     * и выдаёт доступ только проверенному локальному origin приложения.
+     * Гарантирует работу резервного микрофона getUserMedia({ audio: true }) внутри Android WebView:
+     * перехватывает RESOURCE_AUDIO_CAPTURE, запрашивает runtime RECORD_AUDIO и сверяет локальный origin.
      */
     private void configureWebViewAudioSupport() {
         if (getBridge() == null || getBridge().getWebView() == null) return;

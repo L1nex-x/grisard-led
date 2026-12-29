@@ -7,8 +7,8 @@ interface SceneStripProps {
 }
 
 /**
- * Компактная 1-тап строка сцен атмосферы (Кино, Фокус, Закат, Ночник).
- * Строгий аппаратный сегментированный блок без эмодзи и лишнего хрома.
+ * Монолитная 4-секционная линейка быстрых сцен (Кино, Фокус, Закат, Ночник).
+ * Без разрозненных пилюль — цельный аппаратный переключатель с hairline-разделителями.
  */
 export const SceneStrip = memo(function SceneStrip({
   activeSceneId,
@@ -18,7 +18,7 @@ export const SceneStrip = memo(function SceneStrip({
     <section aria-label="Сцены атмосферы" className="w-full">
       <div
         data-testid="scene-strip"
-        className="grid grid-cols-4 gap-1 rounded-[14px] border border-line bg-surface p-1"
+        className="grid grid-cols-4 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-deck"
       >
         {SCENE_PRESETS.map((scene) => {
           const active = activeSceneId === scene.id;
@@ -30,13 +30,13 @@ export const SceneStrip = memo(function SceneStrip({
               aria-pressed={active}
               title={scene.description}
               onClick={() => onSelectScene(scene)}
-              className={`pressable flex h-8 items-center justify-center gap-1.5 rounded-[10px] px-1.5 text-[13px] font-semibold ${
-                active ? 'bg-accent-soft text-accent-bright' : 'text-ink-muted'
+              className={`pressable flex h-[34px] items-center justify-center gap-1.5 px-1.5 text-[13px] font-medium ${
+                active ? 'bg-accent-soft font-semibold text-accent-bright' : 'text-ink-muted'
               }`}
             >
               <span
                 aria-hidden="true"
-                className="h-2 w-2 shrink-0 rounded-full border border-black/15"
+                className="h-[6px] w-[6px] shrink-0 rounded-[2px] border border-black/20"
                 style={{ backgroundColor: scene.hex }}
               />
               <span className="truncate">{scene.label}</span>

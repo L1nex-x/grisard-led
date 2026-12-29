@@ -1,8 +1,8 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.0.0';
-export const NATIVE_SCHEMA_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
+export const NATIVE_SCHEMA_VERSION = '1.1.0';
 
 /** Прямой канал OTA на GitHub Pages (HTTP 200 без редиректов и rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';
