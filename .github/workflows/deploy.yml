@@ -1,0 +1,107 @@
+name: Deploy Grisard LED Web & OTA to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Capacitor OTA bundle (base='/') & generate ota/manifest.json
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          pnpm build:android
+
+          rm -rf ota-staging
+          mkdir -p ota-staging
+          (cd dist && zip -r "../ota-staging/grisard-bundle.zip" .)
+
+          echo "=== Verifying OTA zip root structure ==="
+          unzip -l ota-staging/grisard-bundle.zip
+          unzip -l ota-staging/grisard-bundle.zip | grep -Eq '[[:space:]]index\.html$' || {
+            echo "ERROR: index.html is missing from zip root!"
+            exit 1
+          }
+          if unzip -l ota-staging/grisard-bundle.zip | grep -Eq '[[:space:]]dist/'; then
+            echo "ERROR: zip contains unexpected dist/ wrapper directory!"
+            exit 1
+          fi
+
+          SHA256=$(sha256sum ota-staging/grisard-bundle.zip | awk '{print $1}')
+          echo "OTA bundle SHA-256: $SHA256"
+
+          VERSION="$VERSION" SHA256="$SHA256" node -e '
+            const fs = require("fs");
+            const v = process.env.VERSION;
+            const sha = process.env.SHA256.trim().toLowerCase();
+            if (!/^[a-f0-9]{64}$/.test(sha)) {
+              throw new Error("Invalid SHA-256 checksum: " + sha);
+            }
+            const manifest = {
+              version: v,
+              minNativeVersion: "1.0.0",
+              url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
+              sha256: sha,
+              notes: "Обновление Grisard LED v" + v + ": музыкальный режим, сцены атмосферы и OTA-обновления.",
+              apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Grisard-LED-v" + v + ".apk",
+              releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
+              publishedAt: new Date().toISOString(),
+            };
+            fs.writeFileSync("ota-staging/manifest.json", JSON.stringify(manifest, null, 2) + "\n");
+          '
+
+      - name: Build GitHub Pages Web Preview (base='/grisard-led/')
+        run: pnpm build:pages
+
+      - name: Attach OTA channel files to dist/ota/
+        run: |
+          mkdir -p dist/ota
+          cp ota-staging/grisard-bundle.zip dist/ota/grisard-bundle.zip
+          cp ota-staging/manifest.json dist/ota/manifest.json
+          ls -lh dist/ota/
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

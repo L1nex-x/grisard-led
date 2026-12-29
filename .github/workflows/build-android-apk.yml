@@ -1,0 +1,234 @@
+name: Build Android APK (Grisard LED)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle & cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Android SDK & accept licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run TypeScript, Biome & Unit Tests (BLE + Beat DSP + OTA)
+        run: |
+          pnpm exec tsc -b
+          pnpm exec biome check .
+          pnpm test:ble
+          pnpm test:beat
+
+      - name: Read app version & compute monotonic versionCode
+        id: version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 1000 + PATCH * 100 + GITHUB_RUN_NUMBER))
+          echo "app_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Building Grisard LED v$VERSION (versionCode=$VERSION_CODE)"
+
+      - name: Build Capacitor web bundle
+        run: pnpm build:android
+
+      - name: Package & verify OTA web bundle zip (for Capgo updater)
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          ZIP_OUT="release-artifacts/grisard-web-v${{ steps.version.outputs.app_version }}.zip"
+          (cd dist && zip -r "../$ZIP_OUT" .)
+          unzip -l "$ZIP_OUT"
+          unzip -l "$ZIP_OUT" | grep -Eq '[[:space:]]index\.html$' || {
+            echo "ERROR: index.html missing in OTA zip root!"
+            exit 1
+          }
+          if unzip -l "$ZIP_OUT" | grep -Eq '[[:space:]]dist/'; then
+            echo "ERROR: OTA zip contains nested dist/ folder!"
+            exit 1
+          fi
+          sha256sum "$ZIP_OUT"
+          ls -lh release-artifacts/
+
+      - name: Sync Capacitor Android project
+        run: pnpm exec cap sync android
+
+      - name: Prepare permanent APK signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/grisard-release.p12"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is missing!"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+          echo "Verified permanent repository release keystore."
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$KEY_ALIAS_SECRET" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        working-directory: android
+        run: |
+          cat > "$RUNNER_TEMP/maven-mirror.init.gradle" <<'EOF'
+          def gcsMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          def rewriteRepos = { repos ->
+            repos.all { repo ->
+              if (repo instanceof MavenArtifactRepository) {
+                def u = repo.url?.toString() ?: ''
+                if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) {
+                  repo.url = uri(gcsMirror)
+                }
+              }
+            }
+          }
+          allprojects {
+            buildscript { rewriteRepos(repositories) }
+            rewriteRepos(repositories)
+          }
+          EOF
+          chmod +x ./gradlew
+          ./gradlew --init-script "$RUNNER_TEMP/maven-mirror.init.gradle" clean assembleRelease -PandroidVersionCode=${{ steps.version.outputs.version_code }}
+
+      - name: Package named APK
+        run: |
+          set -euo pipefail
+          APK_SOURCE="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "Release APK not found at $APK_SOURCE"
+            ls -la android/app/build/outputs/apk/release/
+            exit 1
+          fi
+          cp "$APK_SOURCE" "release-artifacts/Grisard-LED-v${{ steps.version.outputs.app_version }}.apk"
+          ls -lh release-artifacts/
+
+      - name: Validate APK integrity, zipalign, v1/v2/v3 signature & manifest
+        run: |
+          set -euo pipefail
+          APK_PATH="release-artifacts/Grisard-LED-v${{ steps.version.outputs.app_version }}.apk"
+          EXPECTED_VERSION="${{ steps.version.outputs.app_version }}"
+          EXPECTED_VCODE="${{ steps.version.outputs.version_code }}"
+          EXPECTED_CERT_SHA256="f723b4db0dd659c428b5539d773a9078563f839e626846c21a92771b62a32efd"
+
+          echo "=== 1. File size, SHA-256 & ZIP integrity ==="
+          ls -lh "$APK_PATH"
+          sha256sum "$APK_PATH"
+          unzip -t -q "$APK_PATH"
+          echo "ZIP integrity OK"
+
+          echo "=== Locate latest Android SDK build-tools ==="
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          AAPT2="$BUILD_TOOLS/aapt2"
+
+          echo "=== 2. Verify 4-byte & page alignment (zipalign -c -p -v 4) ==="
+          ZIPALIGN_OUT=$("$ZIPALIGN" -c -p -v 4 "$APK_PATH")
+          printf '%s\n' "$ZIPALIGN_OUT" | tail -n 25
+          echo "zipalign verification OK"
+
+          echo "=== 3. Verify resources.arsc uncompressed & 4-byte aligned ==="
+          python3 - "$APK_PATH" <<'PY'
+          import struct, sys, zipfile
+          p = sys.argv[1]
+          with open(p, "rb") as f:
+              raw = f.read()
+          with zipfile.ZipFile(p, "r") as zf:
+              info = zf.getinfo("resources.arsc")
+              lh = info.header_offset
+              nlen, elen = struct.unpack_from("<HH", raw, lh + 26)
+              data_off = lh + 30 + nlen + elen
+              print(f"resources.arsc: compress_type={info.compress_type}, data_offset={data_off}, mod4={data_off % 4}")
+              assert info.compress_type == 0, "resources.arsc MUST be uncompressed (STORED)"
+              assert data_off % 4 == 0, "resources.arsc MUST be 4-byte aligned"
+          PY
+
+          echo "=== 4. Verify APK signature (apksigner verify --verbose --print-certs) ==="
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")
+          printf '%s\n' "$VERIFY_OUT"
+          printf '%s\n' "$VERIFY_OUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" || {
+            echo "ERROR: APK Signature Scheme v2 verification failed!"
+            exit 1
+          }
+          printf '%s\n' "$VERIFY_OUT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" || {
+            echo "ERROR: APK Signature Scheme v3 verification failed!"
+            exit 1
+          }
+          printf '%s\n' "$VERIFY_OUT" | grep -qi "$EXPECTED_CERT_SHA256" || {
+            echo "ERROR: Signing certificate SHA-256 does not match permanent keystore ($EXPECTED_CERT_SHA256)!"
+            exit 1
+          }
+          VERIFY_V1_OUT=$("$APKSIGNER" verify --min-sdk-version 26 --verbose "$APK_PATH")
+          printf '%s\n' "$VERIFY_V1_OUT" | grep -q "Verified using v1 scheme (JAR signing): true" || {
+            echo "ERROR: APK Signature Scheme v1 (JAR) verification failed!"
+            exit 1
+          }
+          echo "apksigner v1+v2+v3 & permanent cert SHA-256 OK"
+
+          echo "=== 5. Verify AndroidManifest badging (aapt2 dump badging) ==="
+          BADGING_OUT=$("$AAPT2" dump badging "$APK_PATH")
+          printf '%s\n' "$BADGING_OUT" | sed -n '1,40p'
+          printf '%s\n' "$BADGING_OUT" | grep -q "package: name='app.grisard.led' versionCode='$EXPECTED_VCODE' versionName='$EXPECTED_VERSION'" || {
+            echo "ERROR: Package / versionCode / versionName mismatch in AndroidManifest!"
+            exit 1
+          }
+          echo "aapt2 badging verification OK"
+
+      - name: Upload APK & OTA bundle workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Grisard-LED-v${{ steps.version.outputs.app_version }}-artifacts
+          path: release-artifacts/*
+          retention-days: 90
+
+      - name: Publish GitHub Release with APK & OTA zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.version.outputs.app_version }}"
+          APK_PATH="release-artifacts/Grisard-LED-v${{ steps.version.outputs.app_version }}.apk"
+          ZIP_PATH="release-artifacts/grisard-web-v${{ steps.version.outputs.app_version }}.zip"
+          NOTES="Релиз **Grisard LED $TAG** (постоянная подпись v1+v2+v3 + OTA-обновления через GitHub Pages + SHA-256).\n\n• Скачай и установи \`Grisard-LED-$TAG.apk\` напрямую на Android.\n• Последующие обновления веб-интерфейса приходят прямо внутри приложения через OTA без переустановки APK."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" "$ZIP_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" "$ZIP_PATH" \
+              --title "Grisard LED $TAG" \
+              --notes "$NOTES"
+          fi

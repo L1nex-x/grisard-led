@@ -1,0 +1,101 @@
+package app.grisard.led;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.webkit.PermissionRequest;
+import android.webkit.WebSettings;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
+import java.util.Arrays;
+
+public class MainActivity extends BridgeActivity {
+
+    private PermissionRequest pendingAudioPermissionRequest;
+    private ActivityResultLauncher<String> audioPermissionLauncher;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        audioPermissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            (Boolean granted) -> {
+                PermissionRequest req = pendingAudioPermissionRequest;
+                pendingAudioPermissionRequest = null;
+                if (req == null) return;
+                runOnUiThread(() -> {
+                    if (Boolean.TRUE.equals(granted)) {
+                        req.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                    } else {
+                        req.deny();
+                    }
+                });
+            }
+        );
+
+        super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
+        configureWebViewAudioSupport();
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        configureWebViewAudioSupport();
+    }
+
+    /**
+     * Гарантирует работу navigator.mediaDevices.getUserMedia({ audio: true }) внутри Android WebView:
+     * перехватывает RESOURCE_AUDIO_CAPTURE, запрашивает runtime-разрешение RECORD_AUDIO
+     * и выдаёт доступ только проверенному локальному origin приложения.
+     */
+    private void configureWebViewAudioSupport() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+
+        WebSettings settings = getBridge().getWebView().getSettings();
+        settings.setMediaPlaybackRequiresUserGesture(false);
+
+        getBridge().getWebView().setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                if (request == null || request.getResources() == null) {
+                    super.onPermissionRequest(request);
+                    return;
+                }
+
+                boolean wantsAudio = Arrays.asList(request.getResources())
+                    .contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+
+                if (!wantsAudio) {
+                    super.onPermissionRequest(request);
+                    return;
+                }
+
+                if (!getBridge().isTrustedOrigin(request.getOrigin())) {
+                    request.deny();
+                    return;
+                }
+
+                boolean alreadyGranted = ContextCompat.checkSelfPermission(
+                    MainActivity.this,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED;
+
+                if (alreadyGranted) {
+                    runOnUiThread(() ->
+                        request.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE })
+                    );
+                } else {
+                    if (pendingAudioPermissionRequest != null) {
+                        pendingAudioPermissionRequest.deny();
+                    }
+                    pendingAudioPermissionRequest = request;
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+                }
+            }
+        });
+    }
+}
