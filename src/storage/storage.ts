@@ -57,6 +57,8 @@ export interface PersistedAppState {
   activeTimer: PersistedTimerState | null;
   timerSoftFadeDefault: boolean;
   hapticsEnabled: boolean;
+  /** Продолжать работу Музыки (Устройство/Микрофон), Динамики и Таймера при сворачивании */
+  backgroundModeEnabled: boolean;
 }
 
 export const STORAGE_KEY = 'grisard_led_state_v1';
@@ -91,6 +93,7 @@ export const DEFAULT_APP_STATE: PersistedAppState = {
   activeTimer: null,
   timerSoftFadeDefault: true,
   hapticsEnabled: true,
+  backgroundModeEnabled: true,
 };
 
 const VALID_MODES: readonly StripMode[] = [
@@ -350,6 +353,9 @@ export function loadPersistedState(): PersistedAppState {
     const hapticsEnabled =
       typeof parsed.hapticsEnabled === 'boolean' ? parsed.hapticsEnabled : true;
 
+    const backgroundModeEnabled =
+      typeof parsed.backgroundModeEnabled === 'boolean' ? parsed.backgroundModeEnabled : true;
+
     return {
       schemaVersion: 3,
       theme,
@@ -377,6 +383,7 @@ export function loadPersistedState(): PersistedAppState {
       activeTimer,
       timerSoftFadeDefault,
       hapticsEnabled,
+      backgroundModeEnabled,
     };
   } catch {
     return { ...DEFAULT_APP_STATE };

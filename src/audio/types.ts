@@ -8,7 +8,8 @@ export type MusicPaletteId = 'swatches' | 'vinyl' | 'club' | 'contrast';
 export type AudioSourceKind = 'device' | 'microphone';
 
 /** Реальный активный канал захвата */
-export type AudioCaptureChannel = 'visualizer' | 'playbackCapture' | 'microphone' | 'demo';
+export type AudioCaptureChannel =
+  'visualizer' | 'playbackCapture' | 'nativeMicrophone' | 'microphone' | 'demo';
 
 export type AudioPermissionState = 'idle' | 'requesting' | 'granted' | 'denied' | 'unsupported';
 
@@ -73,7 +74,7 @@ export const MUSIC_PALETTE_LIST: readonly MusicPaletteMeta[] = [
 export interface BeatDetectorOutput {
   /** Общий нормализованный уровень громкости 0..1 */
   level: number;
-  /** Текущая энергия суб-баса / бочки (40–160 Гц), 0..1 */
+  /** Текущая энергия драйвера (суб-бас 40–160 Гц + голос 160–2500 Гц для микрофона), 0..1 */
   bassEnergy: number;
   /** Адаптивный порог срабатывания бита, 0..1 */
   threshold: number;
@@ -104,4 +105,6 @@ export interface AudioEngineSnapshot {
   beatsDetected: number;
   packetsSent: number;
   packetsSkippedByDeadband: number;
+  /** true, если активен нативный фоновый Foreground Service */
+  backgroundActive: boolean;
 }

@@ -28,13 +28,16 @@
         android:name="android.permission.ACCESS_COARSE_LOCATION"
         android:maxSdkVersion="30" />
 
-    <!-- Захват системного звука (Visualizer / AudioPlaybackCapture), микрофона и удержание экрана -->
+    <!-- Фоновый захват звука устройства (Visualizer / AudioPlaybackCapture), микрофона/голоса и BLE -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Тактильный отклик -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -69,11 +72,11 @@
 
         </activity>
 
-        <!-- Foreground Service для Android 10+ AudioPlaybackCapture (строго Android 14/15 compliant) -->
+        <!-- Единый Foreground Service для фоновой музыки (Устройство / Микрофон), динамики и таймера -->
         <service
-            android:name=".AudioCaptureService"
+            android:name=".LedBackgroundService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
+            android:foregroundServiceType="connectedDevice|microphone|mediaProjection" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

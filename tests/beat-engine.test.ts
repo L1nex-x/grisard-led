@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { AudioEngine } from '../src/audio/AudioEngine';
 import { BeatDetector } from '../src/audio/beatDetector';
 import { DEMO_BPM, sampleDemoBeatEnergies } from '../src/audio/demoBeatSynth';
-import { parseSystemAudioFrame } from '../src/audio/systemAudio';
-import { getReconnectDelayMs } from '../src/ble/BleManager';
+import { combineAudioFrameEnergies, parseSystemAudioFrame } from '../src/audio/systemAudio';
+import { bleManager, getReconnectDelayMs } from '../src/ble/BleManager';
 import { sampleCircadianFrame } from '../src/ble/circadianEngine';
 import { BleDeadbandFilter } from '../src/ble/deadband';
-import { sampleCustomDynamicFrame } from '../src/ble/dynamicEngine';
+import { CustomDynamicEngine, sampleCustomDynamicFrame } from '../src/ble/dynamicEngine';
 import {
   APP_VERSION,
   canInstallOtaUpdate,
@@ -78,10 +79,11 @@ import {
   assert.ok(beats >= 6 && beats <= 10, `Expected ~8 beats in 4s at 124 BPM, got ${beats}`);
 }
 
-// 4. Парсинг FFT/PCM фреймов от нативного SystemAudioPlugin
+// 4. Парсинг FFT/PCM фреймов (включая voiceEnergy 160–2500 Гц и nativeMicrophone) от SystemAudioPlugin
 {
   const visFrame = parseSystemAudioFrame({
     bassEnergy: 0.78,
+    voiceEnergy: 0.42,
     broadband: 0.54,
     tier: 'visualizer',
     silent: false,
@@ -90,11 +92,53 @@ import {
   assert.ok(visFrame !== null);
   assert.equal(visFrame.tier, 'visualizer');
   assert.equal(visFrame.bassEnergy, 0.78);
+  assert.equal(visFrame.voiceEnergy, 0.42);
   assert.equal(visFrame.broadband, 0.54);
   assert.equal(visFrame.silent, false);
+  const visCombined = combineAudioFrameEnergies(visFrame);
+  assert.equal(visCombined.driveEnergy, 0.78, 'Visualizer keeps pure sub-bass drive');
+
+  const micFrame = parseSystemAudioFrame({
+    bassEnergy: 0.09,
+    voiceEnergy: 0.86,
+    broadband: 0.52,
+    tier: 'nativeMicrophone',
+    silent: false,
+    timestamp: 1700000000500,
+  });
+  assert.ok(micFrame !== null);
+  assert.equal(micFrame.tier, 'nativeMicrophone');
+  const micCombined = combineAudioFrameEnergies(micFrame);
+  assert.ok(
+    micCombined.driveEnergy >= 0.78,
+    `Native mic must respond strongly to voice band 160–2500 Hz (got ${micCombined.driveEnergy})`,
+  );
+
+  // Голосовой импульс на нативном микрофоне (при тихом басе) обязан уверенно триггерить BeatDetector
+  const voiceDet = new BeatDetector({ sampleRate: 44100, fftSize: 512, cooldownMs: 145 });
+  voiceDet.setSensitivity(65);
+  for (let t = 0; t < 500; t += 34) {
+    const bg = combineAudioFrameEnergies({
+      bassEnergy: 0.06,
+      voiceEnergy: 0.08,
+      broadband: 0.08,
+      tier: 'nativeMicrophone',
+      silent: false,
+      timestamp: t,
+    });
+    voiceDet.processEnergies(bg.driveEnergy, bg.broadband, t);
+  }
+  const speechPeak = combineAudioFrameEnergies(micFrame);
+  const voiceHit = voiceDet.processEnergies(speechPeak.driveEnergy, speechPeak.broadband, 534);
+  assert.equal(
+    voiceHit.isBeat,
+    true,
+    'Voice transient 160–2500 Hz must trigger beat on native mic',
+  );
 
   const clamped = parseSystemAudioFrame({
     bassEnergy: 1.9,
+    voiceEnergy: -0.2,
     broadband: -0.4,
     tier: 'playbackCapture',
     silent: true,
@@ -103,6 +147,7 @@ import {
   assert.ok(clamped !== null);
   assert.equal(clamped.tier, 'playbackCapture');
   assert.equal(clamped.bassEnergy, 1);
+  assert.equal(clamped.voiceEnergy, 0);
   assert.equal(clamped.broadband, 0);
   assert.equal(clamped.silent, true);
 
@@ -171,63 +216,62 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.2.0 -> v1.3.0: обязан выбираться БЕСШОВНЫЙ in-app OTA (без скачивания APK!)
+// 8. OTA-логика v1.4.0:
+//    — для старого APK v1.1.0/v1.3.0 (nativeSchema = '1.1.0') апдейт 1.4.0 (minNativeVersion = '1.4.0')
+//      ОБЯЗАН предложить скачивание нового APK;
+//    — для будущих UI-релизов поверх APK v1.4.0 (1.4.0 -> 1.4.1) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.3.0');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.1.0');
-  assert.equal(cleanVersion('v1.3.0-rc1'), '1.3.0');
-  assert.equal(isNewerVersion('1.3.0', '1.2.0'), true);
-  assert.equal(isNewerVersion('1.3.0', '1.3.0'), false);
+  assert.equal(APP_VERSION, '1.4.0');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.4.0');
+  assert.equal(cleanVersion('v1.4.0-rc1'), '1.4.0');
+  assert.equal(isNewerVersion('1.4.0', '1.3.0'), true);
+  assert.equal(isNewerVersion('1.4.0', '1.4.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  // Сценарий пользователя: на телефоне стоит APK v1.1.0 (nativeSchema = '1.1.0'),
-  // на GitHub Pages выходит manifest v1.3.0 с minNativeVersion = '1.1.0'
-  const ota130 = parsePagesManifest(
+  // Сценарий пользователя на телефоне с APK v1.1.0 / OTA v1.3.0 при выходе v1.4.0:
+  const nativeUpgrade140 = parsePagesManifest(
     {
-      version: '1.3.0',
+      version: '1.4.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.1.0',
+      minNativeVersion: '1.4.0',
     },
     '1.1.0',
   );
-  assert.ok(ota130 !== null);
-  assert.equal(ota130.version, '1.3.0');
-  assert.equal(ota130.requiresApkUpdate, false, 'v1.3.0 MUST NOT require APK reinstall on v1.1.0');
+  assert.ok(nativeUpgrade140 !== null);
+  assert.equal(nativeUpgrade140.version, '1.4.0');
   assert.equal(
-    canInstallOtaUpdate(ota130, true),
+    nativeUpgrade140.requiresApkUpdate,
     true,
-    'v1.2.0 -> v1.3.0 MUST use in-app OTA on Android',
+    '1.3.0 (native 1.1.0) -> 1.4.0 MUST require APK install',
   );
-  assert.equal(canInstallOtaUpdate(ota130, false), false, 'Browser preview cannot run native OTA');
+  assert.equal(
+    canInstallOtaUpdate(nativeUpgrade140, true),
+    false,
+    'OTA button must be hidden when minNativeVersion > currentNativeSchema',
+  );
 
-  // Поддержка bundleUrl как синонима url
-  const otaAlias = parsePagesManifest(
+  // Будущее веб-обновление 1.4.1 поверх установленного APK v1.4.0 — снова бесшовный OTA!
+  const futureOta141 = parsePagesManifest(
     {
-      version: '1.3.1',
+      version: '1.4.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.1.0',
+      minNativeVersion: '1.4.0',
     },
-    '1.1.0',
+    '1.4.0',
   );
-  assert.equal(canInstallOtaUpdate(otaAlias, true), true);
-
-  // Если когда-то выйдет v2.0.0 с minNativeVersion = '2.0.0' — корректно попросит APK
-  const nativeBump = parsePagesManifest(
-    {
-      version: '2.0.0',
-      url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
-      sha256: validSha,
-      minNativeVersion: '2.0.0',
-    },
-    '1.1.0',
+  assert.ok(futureOta141 !== null);
+  assert.equal(futureOta141.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta141, true), true);
+  assert.equal(
+    canInstallOtaUpdate(futureOta141, false),
+    false,
+    'Browser preview cannot run native OTA',
   );
-  assert.equal(nativeBump?.requiresApkUpdate, true);
-  assert.equal(canInstallOtaUpdate(nativeBump, true), false);
 }
 
 // 9. Кастомная Динамика, Циркадные сцены, экспоненциальный backoff автопереподключения и Фото-палитра
@@ -293,6 +337,93 @@ import {
   );
 }
 
+// 10. Фоновая работа AudioEngine и CustomDynamicEngine при document.hidden === true БЕЗ rAF
+{
+  const prevDoc = (globalThis as { document?: unknown }).document;
+  try {
+    (globalThis as { document?: unknown }).document = {
+      hidden: true,
+      visibilityState: 'hidden',
+      addEventListener: () => {},
+    };
+
+    bleManager.enableDemoMode();
+
+    // 10a. AudioEngine: ingestNativeFrame в фоне шлёт BLE-пакеты напрямую без rAF и не рисует Canvas
+    const engine = new AudioEngine();
+    let canvasCallbacksInHidden = 0;
+    const unsub = engine.subscribeFrame(() => {
+      canvasCallbacksInHidden += 1;
+    });
+
+    await engine.start('device', true);
+    // Останавливаем демо-интервал, чтобы тестировать чистый нативный путь ingestNativeFrame
+    const beforePackets = engine.getSnapshot().packetsSent;
+    for (let t = 0; t < 450; t += 34) {
+      engine.ingestNativeFrame(
+        {
+          bassEnergy: 0.08,
+          voiceEnergy: 0.08,
+          broadband: 0.09,
+          tier: 'nativeMicrophone',
+          silent: false,
+          timestamp: t,
+        },
+        t,
+      );
+    }
+    const peakFrame = engine.ingestNativeFrame(
+      {
+        bassEnergy: 0.12,
+        voiceEnergy: 0.9,
+        broadband: 0.72,
+        tier: 'nativeMicrophone',
+        silent: false,
+        timestamp: 500,
+      },
+      500,
+    );
+    assert.ok(
+      peakFrame !== null && peakFrame.isBeat === true,
+      'Background native mic frame must detect voice beat',
+    );
+    assert.ok(
+      engine.getSnapshot().packetsSent > beforePackets,
+      'AudioEngine must send BLE packets while document.hidden === true without rAF',
+    );
+    assert.equal(
+      canvasCallbacksInHidden,
+      0,
+      'AudioEngine must skip Canvas frame callbacks while document.hidden === true',
+    );
+    unsub();
+    engine.stop();
+
+    // 10b. CustomDynamicEngine: tickNow в фоне шлёт BLE-пакеты без rAF и мгновенно замолкает после stop()
+    const dyn = new CustomDynamicEngine();
+    dyn.updateParams({
+      colors: ['#FF4400', '#0088FF'],
+      style: 'crossfade',
+      stepSeconds: 2,
+      baseBrightness: 80,
+    });
+    dyn.start();
+    const t0 = Date.now() + 200;
+    const ticked1 = dyn.tickNow(t0);
+    const ticked2 = dyn.tickNow(t0 + 400);
+    assert.equal(ticked1, true);
+    assert.equal(ticked2, true);
+    dyn.stop();
+    assert.equal(dyn.tickNow(t0 + 800), false, 'Stopped dynamic engine must ignore ticks');
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
+  }
+}
+
 console.log(
-  '✓ Beat DSP, Kelvin, SystemAudio, Custom Timer, BLE deadband, Custom Dynamic, Circadian, Photo Palette & in-app OTA v1.3.0 tests passed',
+  '✓ Beat DSP, Voice 160–2500Hz, Background (hidden/no-rAF) Audio & Dynamic, Kelvin, Custom Timer, BLE deadband, Circadian, Photo Palette & OTA v1.4.0 tests passed',
 );

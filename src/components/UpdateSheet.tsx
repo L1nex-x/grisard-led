@@ -95,6 +95,13 @@ export const UpdateSheet = memo(function UpdateSheet({
                 >
                   Устанавливается внутри приложения без скачивания APK
                 </p>
+              ) : shown.requiresApkUpdate ? (
+                <p
+                  data-testid="apk-required-badge"
+                  className="mt-2 text-[13px] font-medium text-accent-bright"
+                >
+                  Содержит нативные улучшения Android — требуется установка нового APK
+                </p>
               ) : null}
             </div>
           </div>

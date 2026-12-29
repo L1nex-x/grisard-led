@@ -4,7 +4,14 @@ import { bleManager } from '../ble/BleManager';
 import type { RgbColor } from '../ble/types';
 import { BeatDetector } from './beatDetector';
 import { sampleDemoBeatEnergies } from './demoBeatSynth';
-import { isNativeSystemAudioSupported, parseSystemAudioFrame, SystemAudio } from './systemAudio';
+import {
+  combineAudioFrameEnergies,
+  isNativeSystemAudioSupported,
+  type NativeAudioTier,
+  parseSystemAudioFrame,
+  SystemAudio,
+  type SystemAudioFrame,
+} from './systemAudio';
 import {
   type AudioCaptureChannel,
   type AudioEngineSnapshot,
@@ -31,13 +38,18 @@ declare global {
   }
 }
 
+const BACKGROUND_FALLBACK_INTERVAL_MS = 34;
+
 /**
- * Аудио-движок Grisard LED v1.1.0:
- * — По умолчанию слушает внутренний звук Android-устройства через SystemAudioPlugin
- *   (Visualizer(0) на глобальном миксе + усиленный Android 10+ AudioPlaybackCapture);
- * — Резервный источник «Микрофон» через Web Audio AnalyserNode (для внешней колонки / ПК);
- * — В браузере / Demo-режиме автоматически работает генератор 124 BPM;
- * — 120 Гц zero-render rAF для canvas VU-метра + 55 мс BLE-очередь с deadband.
+ * Аудио-движок Grisard LED v1.4.0 (с полноценной фоновой работой на Android):
+ * — На Android ОБА источника («Устройство» и «Микрофон / Голос») работают в нативном
+ *   LedBackgroundService (Visualizer(0) / AudioPlaybackCapture / AudioRecord 16-bit PCM)
+ *   под PARTIAL_WAKE_LOCK;
+ * — Обработка нативных audioFrame и отправка BLE-команд выполняются НАПРЯМУЮ в callback события,
+ *   без зависимости от requestAnimationFrame (продолжает работать при свёрнутом приложении и
+ *   выключенном экране!);
+ * — В браузере / Demo-режиме при document.hidden === true автоматически переключается с rAF
+ *   на 55 мс фоновый интервал, не останавливая отправку BLE-пакетов.
  */
 export class AudioEngine {
   private stateListeners = new Set<() => void>();
@@ -52,9 +64,14 @@ export class AudioEngine {
 
   private nativeFrameHandle: PluginListenerHandle | null = null;
   private nativeStateHandle: PluginListenerHandle | null = null;
-  private nativeLastEnergy = { bassEnergy: 0, broadband: 0, updatedAtMs: 0 };
 
   private rafId = 0;
+  private bgIntervalId: ReturnType<typeof setInterval> | null = null;
+  private activeWebChannel: AudioCaptureChannel | null = null;
+  private visibilityListenerBound = false;
+  private notificationPromptAttempted = false;
+  private backgroundModeEnabled = true;
+
   private startedAtMs = 0;
   private paletteIndex = 0;
   private lastFrame: AudioLiveFrame | null = null;
@@ -78,6 +95,7 @@ export class AudioEngine {
     beatsDetected: 0,
     packetsSent: 0,
     packetsSkippedByDeadband: 0,
+    backgroundActive: false,
   };
 
   constructor() {
@@ -86,6 +104,7 @@ export class AudioEngine {
         getSnapshot: () => this.snapshot,
         getLastFrame: () => this.lastFrame,
       };
+      this.bindVisibilitySwitch();
     }
   }
 
@@ -98,13 +117,17 @@ export class AudioEngine {
 
   getSnapshot = (): AudioEngineSnapshot => this.snapshot;
 
-  /** Подписка 120 Гц для canvas VU-метра — работает напрямую в rAF без React-рендеров */
+  /** Подписка 120 Гц для LightHorizonCanvas — в фоне пропускает отрисовку */
   subscribeFrame(listener: (frame: AudioLiveFrame) => void): () => void {
     this.frameListeners.add(listener);
     if (this.lastFrame) listener(this.lastFrame);
     return () => {
       this.frameListeners.delete(listener);
     };
+  }
+
+  setBackgroundModeEnabled(enabled: boolean): void {
+    this.backgroundModeEnabled = enabled;
   }
 
   updateRuntimeParams(patch: Partial<MusicRuntimeParams>): void {
@@ -140,18 +163,20 @@ export class AudioEngine {
   }
 
   /**
-   * Запускает музыкальный режим для выбранного источника (`device` по умолчанию или `microphone`).
-   * В Demo/веб-превью для `device` (или forceDemo) запускает 124 BPM тестовый ритм.
+   * Запускает музыкальный режим для выбранного источника (`device` или `microphone`).
+   * — На Android оба источника работают в нативном LedBackgroundService;
+   * — В браузере / Demo-режиме для `device` запускается 124 BPM тестовый бит.
    */
   async start(source: AudioSourceKind, preferDemo: boolean): Promise<boolean> {
     this.stop();
     bleManager.resetMusicDeadband();
+    bleManager.setHighPriorityLink(true);
     this.detector.reset();
     this.detector.setSensitivity(this.snapshot.sensitivity);
     this.paletteIndex = 0;
 
     if (preferDemo) {
-      this.startedAtMs = performance.now();
+      this.startedAtMs = this.nowMs();
       this.snapshot = {
         ...this.snapshot,
         running: true,
@@ -163,18 +188,19 @@ export class AudioEngine {
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
+        backgroundActive: this.backgroundModeEnabled,
       };
       this.notifyState();
-      this.startLoop('demo');
+      this.startWebLoop('demo');
       return true;
     }
 
     if (source === 'device') {
       if (isNativeSystemAudioSupported()) {
-        return this.startNativeSystemAudio('visualizer');
+        return this.startNativeAudio('visualizer', 'device');
       }
-      // На десктопе в браузере нет глобального Visualizer(0) — запускаем 124 BPM демо-бит
-      this.startedAtMs = performance.now();
+      // На ПК в браузере нет глобального Visualizer(0) — запускаем 124 BPM демо-бит
+      this.startedAtMs = this.nowMs();
       this.updateSnapshot({
         running: true,
         source: 'device',
@@ -185,18 +211,28 @@ export class AudioEngine {
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
+        backgroundActive: this.backgroundModeEnabled,
       });
-      this.startLoop('demo');
+      this.startWebLoop('demo');
       return true;
     }
 
-    return this.startMicrophone();
+    // Источник «Микрофон / Голос»: на Android всегда используем нативный AudioRecord в LedBackgroundService
+    if (isNativeSystemAudioSupported()) {
+      const ok = await this.startNativeAudio('nativeMicrophone', 'microphone');
+      if (ok) return true;
+      // Если пользователь явно отказал в RECORD_AUDIO, не дублируем запрос через WebView
+      if (this.snapshot.permission === 'denied') return false;
+    }
+
+    return this.startWebMicrophone();
   }
 
   /** Усиленный путь захвата на Android 10+: MediaProjection + AudioPlaybackCapture */
   async startAndroidPlaybackCapture(): Promise<boolean> {
     this.stop();
     bleManager.resetMusicDeadband();
+    bleManager.setHighPriorityLink(true);
     this.detector.reset();
     this.detector.setSensitivity(this.snapshot.sensitivity);
     this.paletteIndex = 0;
@@ -204,57 +240,87 @@ export class AudioEngine {
     if (!isNativeSystemAudioSupported()) {
       return this.start('device', true);
     }
-    return this.startNativeSystemAudio('playbackCapture');
+    return this.startNativeAudio('playbackCapture', 'device');
   }
 
   async retryCurrentSource(preferDemo: boolean): Promise<boolean> {
     return this.start(this.snapshot.source, preferDemo);
   }
 
-  private async startNativeSystemAudio(tier: 'visualizer' | 'playbackCapture'): Promise<boolean> {
+  /**
+   * Прямая обработка входящего нативного фрейма (вызывается без rAF прямо из события плагина
+   * или из юнит-тестов). Продолжает отправлять BLE-команды даже при document.hidden === true.
+   */
+  ingestNativeFrame(frame: SystemAudioFrame, nowMsOverride?: number): AudioLiveFrame | null {
+    if (!this.snapshot.running) return null;
+    if (frame.silent !== this.snapshot.silenceHint) {
+      this.updateSnapshot({ silenceHint: frame.silent });
+    }
+    const { driveEnergy, broadband } = combineAudioFrameEnergies(frame);
+    const ts = nowMsOverride ?? this.nowMs();
+    const output = this.detector.processEnergies(driveEnergy, broadband, ts);
+    return this.commitDetectorOutput(output, frame.tier, ts);
+  }
+
+  private async maybeRequestNotificationsOnce(): Promise<void> {
+    if (!this.backgroundModeEnabled || this.notificationPromptAttempted) return;
+    if (!isNativeSystemAudioSupported()) return;
+    this.notificationPromptAttempted = true;
+    try {
+      await SystemAudio.requestNotificationPermission();
+    } catch {
+      // Отклонение POST_NOTIFICATIONS не должно мешать работе Foreground Service
+    }
+  }
+
+  private async startNativeAudio(tier: NativeAudioTier, source: AudioSourceKind): Promise<boolean> {
     this.updateSnapshot({
-      source: 'device',
+      source,
       channel: tier,
       permission: 'requesting',
       error: null,
       silenceHint: false,
+      backgroundActive: false,
     });
 
-    try {
-      this.nativeLastEnergy = { bassEnergy: 0, broadband: 0, updatedAtMs: performance.now() };
+    await this.maybeRequestNotificationsOnce();
 
+    try {
       this.nativeFrameHandle = await SystemAudio.addListener('audioFrame', (raw) => {
         const frame = parseSystemAudioFrame(raw);
         if (!frame) return;
-        this.nativeLastEnergy = {
-          bassEnergy: frame.bassEnergy,
-          broadband: frame.broadband,
-          updatedAtMs: performance.now(),
-        };
-        if (frame.silent !== this.snapshot.silenceHint) {
-          this.updateSnapshot({ silenceHint: frame.silent });
-        }
+        this.ingestNativeFrame(frame);
       });
 
       this.nativeStateHandle = await SystemAudio.addListener('audioState', (ev) => {
         if (!ev.running && this.snapshot.running) {
           this.stop();
           this.updateSnapshot({
-            error: ev.reason ?? 'Захват системного звука остановлен.',
+            error: ev.reason ?? 'Захват звука остановлен.',
           });
         }
       });
 
+      let backgroundStarted = false;
       if (tier === 'playbackCapture') {
-        await SystemAudio.startPlaybackCapture();
+        const res = await SystemAudio.startPlaybackCapture();
+        backgroundStarted = res.background !== false;
+      } else if (tier === 'nativeMicrophone') {
+        const res = await SystemAudio.startMicrophone({
+          backgroundEnabled: this.backgroundModeEnabled,
+        });
+        backgroundStarted = res.background !== false;
       } else {
-        await SystemAudio.startVisualizer();
+        const res = await SystemAudio.startVisualizer({
+          backgroundEnabled: this.backgroundModeEnabled,
+        });
+        backgroundStarted = res.background !== false;
       }
 
-      this.startedAtMs = performance.now();
+      this.startedAtMs = this.nowMs();
       this.updateSnapshot({
         running: true,
-        source: 'device',
+        source,
         channel: tier,
         permission: 'granted',
         error: null,
@@ -262,43 +328,54 @@ export class AudioEngine {
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
+        backgroundActive: backgroundStarted,
       });
 
-      await this.acquireWakeLock();
-      this.startLoop(tier);
+      // Если нативный Foreground Service (с PARTIAL_WAKE_LOCK) не запущен — удерживаем экран
+      if (!backgroundStarted) {
+        await this.acquireScreenWakeLock();
+      }
       return true;
     } catch (err) {
       await this.cleanupNativeListeners();
+      bleManager.setHighPriorityLink(false);
       const msg = err instanceof Error ? err.message : String(err);
       const denied = /denied|permission/i.test(msg);
       const cancelled = /cancel/i.test(msg);
 
       this.updateSnapshot({
         running: false,
-        source: 'device',
+        source,
         channel: tier,
         permission: denied ? 'denied' : cancelled ? 'idle' : 'unsupported',
+        backgroundActive: false,
         error: denied
-          ? 'Нужно разрешение аудио, чтобы приложение считывало звук плеера.'
+          ? source === 'microphone'
+            ? 'Нужно разрешение микрофона, чтобы лента реагировала на голос и колонки.'
+            : 'Нужно разрешение аудио, чтобы приложение считывало звук плеера.'
           : cancelled
             ? 'Системный захват звука отменён. Можно повторить или переключиться на Микрофон.'
-            : 'Не удалось захватить звук устройства. Попробуйте усиленный захват или Микрофон.',
+            : source === 'microphone'
+              ? 'Не удалось открыть микрофон на устройстве. Попробуйте повторить.'
+              : 'Не удалось захватить звук устройства. Попробуйте усиленный захват или Микрофон.',
       });
       return false;
     }
   }
 
-  private async startMicrophone(): Promise<boolean> {
+  private async startWebMicrophone(): Promise<boolean> {
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
       typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
+      bleManager.setHighPriorityLink(false);
       this.updateSnapshot({
         running: false,
         source: 'microphone',
         channel: 'microphone',
         permission: 'unsupported',
+        backgroundActive: false,
         error: 'Микрофон недоступен в этом окружении. Переключите источник на «Устройство».',
       });
       return false;
@@ -310,6 +387,7 @@ export class AudioEngine {
       permission: 'requesting',
       error: null,
       silenceHint: false,
+      backgroundActive: false,
     });
 
     try {
@@ -328,11 +406,13 @@ export class AudioEngine {
 
       if (!AudioCtxCtor) {
         for (const t of stream.getTracks()) t.stop();
+        bleManager.setHighPriorityLink(false);
         this.updateSnapshot({
           running: false,
           source: 'microphone',
           channel: 'microphone',
           permission: 'unsupported',
+          backgroundActive: false,
           error: 'Web Audio API не поддерживается на этом устройстве.',
         });
         return false;
@@ -361,7 +441,7 @@ export class AudioEngine {
       });
       this.detector.setSensitivity(this.snapshot.sensitivity);
 
-      this.startedAtMs = performance.now();
+      this.startedAtMs = this.nowMs();
       this.updateSnapshot({
         running: true,
         source: 'microphone',
@@ -372,11 +452,13 @@ export class AudioEngine {
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
+        backgroundActive: false,
       });
-      await this.acquireWakeLock();
-      this.startLoop('microphone');
+      await this.acquireScreenWakeLock();
+      this.startWebLoop('microphone');
       return true;
     } catch (err) {
+      bleManager.setHighPriorityLink(false);
       const name = err instanceof Error ? err.name : '';
       const denied = name === 'NotAllowedError' || name === 'PermissionDeniedError';
       this.updateSnapshot({
@@ -384,6 +466,7 @@ export class AudioEngine {
         source: 'microphone',
         channel: 'microphone',
         permission: denied ? 'denied' : 'unsupported',
+        backgroundActive: false,
         error: denied
           ? 'Доступ к микрофону отклонён. Разрешите запись или переключитесь на «Устройство».'
           : 'Не удалось включить микрофон. Проверьте, не занят ли он другим приложением.',
@@ -392,12 +475,11 @@ export class AudioEngine {
     }
   }
 
-  /** Гарантированно освобождает Visualizer, MediaProjection/FGS, микрофон, AudioContext и WakeLock */
+  /** Гарантированно освобождает нативный сервис аудио, микрофон, AudioContext и WakeLock */
   stop(): void {
-    if (this.rafId !== 0) {
-      window.cancelAnimationFrame(this.rafId);
-      this.rafId = 0;
-    }
+    this.stopWebDrivers();
+    this.activeWebChannel = null;
+    bleManager.setHighPriorityLink(false);
 
     if (isNativeSystemAudioSupported()) {
       void SystemAudio.stopCapture().catch(() => {});
@@ -423,10 +505,10 @@ export class AudioEngine {
     this.analyser = null;
     this.freqBuffer = null;
     this.lastFrame = null;
-    void this.releaseWakeLock();
+    void this.releaseScreenWakeLock();
 
-    if (this.snapshot.running || this.snapshot.silenceHint) {
-      this.updateSnapshot({ running: false, silenceHint: false });
+    if (this.snapshot.running || this.snapshot.silenceHint || this.snapshot.backgroundActive) {
+      this.updateSnapshot({ running: false, silenceHint: false, backgroundActive: false });
     }
   }
 
@@ -456,63 +538,123 @@ export class AudioEngine {
     return MUSIC_PALETTES[this.snapshot.palette].colors;
   }
 
-  private startLoop(channel: AudioCaptureChannel): void {
+  private isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && Boolean(document.hidden);
+  }
+
+  private nowMs(): number {
+    return typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+
+  private bindVisibilitySwitch(): void {
+    if (this.visibilityListenerBound || typeof document === 'undefined') return;
+    this.visibilityListenerBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (!this.snapshot.running || !this.activeWebChannel) return;
+      // При уходе вкладки в фон (rAF остановлен) немедленно переключаемся на фоновый интервал!
+      this.startWebLoop(this.activeWebChannel);
+    });
+  }
+
+  private stopWebDrivers(): void {
+    if (this.rafId !== 0 && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    if (this.bgIntervalId !== null) {
+      clearInterval(this.bgIntervalId);
+      this.bgIntervalId = null;
+    }
+  }
+
+  private stepWebChannel(channel: AudioCaptureChannel, nowMs: number): void {
+    if (!this.snapshot.running) return;
+
+    let output: BeatDetectorOutput;
+    if (channel === 'microphone' && this.analyser && this.freqBuffer) {
+      this.analyser.getByteFrequencyData(this.freqBuffer);
+      output = this.detector.processSpectrum(this.freqBuffer, nowMs);
+    } else {
+      const demo = sampleDemoBeatEnergies(nowMs - this.startedAtMs);
+      output = this.detector.processEnergies(demo.bassEnergy, demo.broadband, nowMs);
+    }
+
+    this.commitDetectorOutput(output, channel, nowMs);
+  }
+
+  private startWebLoop(channel: AudioCaptureChannel): void {
+    this.stopWebDrivers();
+    this.activeWebChannel = channel;
+
+    const useBackgroundInterval =
+      this.isDocumentHidden() ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function';
+
+    if (useBackgroundInterval) {
+      this.bgIntervalId = setInterval(() => {
+        this.stepWebChannel(channel, this.nowMs());
+      }, BACKGROUND_FALLBACK_INTERVAL_MS);
+      return;
+    }
+
     const step = (nowMs: number) => {
-      if (!this.snapshot.running) return;
-
-      let output: BeatDetectorOutput;
-      if (channel === 'microphone' && this.analyser && this.freqBuffer) {
-        this.analyser.getByteFrequencyData(this.freqBuffer);
-        output = this.detector.processSpectrum(this.freqBuffer, nowMs);
-      } else if (channel === 'visualizer' || channel === 'playbackCapture') {
-        const stale = nowMs - this.nativeLastEnergy.updatedAtMs > 250;
-        const bass = stale ? 0 : this.nativeLastEnergy.bassEnergy;
-        const broad = stale ? 0 : this.nativeLastEnergy.broadband;
-        output = this.detector.processEnergies(bass, broad, nowMs);
-      } else {
-        const demo = sampleDemoBeatEnergies(nowMs - this.startedAtMs);
-        output = this.detector.processEnergies(demo.bassEnergy, demo.broadband, nowMs);
+      if (!this.snapshot.running || this.activeWebChannel !== channel) return;
+      if (this.isDocumentHidden()) {
+        this.startWebLoop(channel);
+        return;
       }
-
-      if (output.isBeat) {
-        this.snapshot.beatsDetected += 1;
-        if (this.snapshot.subMode === 'rhythm') {
-          const palette = this.getActivePalette();
-          this.paletteIndex = (this.paletteIndex + 1) % palette.length;
-        }
-      }
-
-      const { activeColor, targetBrightness } = this.computeLedTarget(output);
-
-      const result =
-        this.snapshot.subMode === 'rhythm'
-          ? bleManager.sendMusicColorAndBrightness(activeColor, targetBrightness, output.isBeat)
-          : bleManager.sendMusicBrightness(activeColor, targetBrightness);
-
-      if (result === 'sent') {
-        this.snapshot.packetsSent += 1;
-      } else if (result === 'deadband') {
-        this.snapshot.packetsSkippedByDeadband += 1;
-      }
-
-      const frame: AudioLiveFrame = {
-        ...output,
-        timestamp: nowMs,
-        activeColor,
-        targetBrightness,
-        source: this.snapshot.source,
-        channel,
-      };
-      this.lastFrame = frame;
-
-      for (const listener of this.frameListeners) {
-        listener(frame);
-      }
-
+      this.stepWebChannel(channel, nowMs);
       this.rafId = window.requestAnimationFrame(step);
     };
 
     this.rafId = window.requestAnimationFrame(step);
+  }
+
+  private commitDetectorOutput(
+    output: BeatDetectorOutput,
+    channel: AudioCaptureChannel,
+    nowMs: number,
+  ): AudioLiveFrame {
+    if (output.isBeat) {
+      this.snapshot.beatsDetected += 1;
+      if (this.snapshot.subMode === 'rhythm') {
+        const palette = this.getActivePalette();
+        this.paletteIndex = (this.paletteIndex + 1) % palette.length;
+      }
+    }
+
+    const { activeColor, targetBrightness } = this.computeLedTarget(output);
+
+    const result =
+      this.snapshot.subMode === 'rhythm'
+        ? bleManager.sendMusicColorAndBrightness(activeColor, targetBrightness, output.isBeat)
+        : bleManager.sendMusicBrightness(activeColor, targetBrightness);
+
+    if (result === 'sent') {
+      this.snapshot.packetsSent += 1;
+    } else if (result === 'deadband') {
+      this.snapshot.packetsSkippedByDeadband += 1;
+    }
+
+    const frame: AudioLiveFrame = {
+      ...output,
+      timestamp: nowMs,
+      activeColor,
+      targetBrightness,
+      source: this.snapshot.source,
+      channel,
+    };
+    this.lastFrame = frame;
+
+    // В фоне 0 отрисовки Canvas: шлём визуальные фреймы только пока экран видим
+    if (!this.isDocumentHidden()) {
+      for (const listener of this.frameListeners) {
+        listener(frame);
+      }
+    }
+
+    return frame;
   }
 
   private computeLedTarget(output: { level: number; envelope: number }): {
@@ -543,7 +685,7 @@ export class AudioEngine {
     return { activeColor: this.params.baseColor, targetBrightness };
   }
 
-  private async acquireWakeLock(): Promise<void> {
+  private async acquireScreenWakeLock(): Promise<void> {
     if (Capacitor.isNativePlatform()) {
       try {
         await KeepAwake.keepAwake();
@@ -565,7 +707,7 @@ export class AudioEngine {
     }
   }
 
-  private async releaseWakeLock(): Promise<void> {
+  private async releaseScreenWakeLock(): Promise<void> {
     if (Capacitor.isNativePlatform()) {
       try {
         await KeepAwake.allowSleep();

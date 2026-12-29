@@ -88,6 +88,7 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
     }
 
     const drawFrame = (frame: AudioLiveFrame) => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       applySizeIfNeeded();
       if (!ctx) ctx = canvas.getContext('2d');
       if (!ctx) return;

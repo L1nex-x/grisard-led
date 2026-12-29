@@ -84,7 +84,6 @@ export function sampleCustomDynamicFrame(
   const to = colors[nextIndex];
 
   if (style === 'crossfade') {
-    // Плавная косинусная кривая (без рывков на стыке шагов)
     const smoothT = 0.5 - 0.5 * Math.cos(progress * Math.PI);
     return {
       color: interpolateOklabRgb(from, to, smoothT),
@@ -96,7 +95,6 @@ export function sampleCustomDynamicFrame(
   }
 
   if (style === 'breathe') {
-    // Дыхание: 0 -> 0.5 разгорание до baseBr, 0.5 -> 1.0 затухание до 14%, затем смена цвета
     const wave = Math.sin(progress * Math.PI);
     const floor = Math.max(8, Math.round(safeBr * 0.16));
     const br = clampPercent(floor + (safeBr - floor) * wave, 1, 100);
@@ -109,7 +107,6 @@ export function sampleCustomDynamicFrame(
     };
   }
 
-  // 'step': чёткий ритм с коротким 12% сглаживанием на переходе
   const blend = progress > 0.88 ? (progress - 0.88) / 0.12 : 0;
   return {
     color: blend > 0 ? interpolateOklabRgb(from, to, blend) : { ...from },
@@ -126,17 +123,21 @@ export interface DynamicEngineSnapshot {
   currentColor: RgbColor;
 }
 
+const MIN_TICK_STEP_MS = 42;
+
 /**
- * Программный движок пользовательской «Динамики»:
- * — Плавно крутит цепочку из 2..8 цветов пользователя через BleManager.sendStreamFrame (52 мс + deadband);
- * — Удерживает KeepAwake / WakeLock, чтобы Android не обрывал перелив;
- * — Уведомляет React только при смене индекса активного цвета (0 лишних ре-рендеров).
+ * Программный движок пользовательской «Динамики» (v1.4.0, независим от rAF):
+ * — Работает на setInterval (65 мс) + нативном фоновом тикере LedBackgroundService (tickNow),
+ *   поэтому продолжает плавно переливать ленту при свёрнутом приложении и выключенном экране;
+ * — Уведомляет React только при смене индекса активного цвета (и только когда экран видим).
  */
 export class CustomDynamicEngine {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private wakeLockSentinel: { release(): Promise<void> } | null = null;
   private startedAtMs = 0;
+  private lastTickAtMs = 0;
+  private useNativeBackground = true;
 
   private colors: RgbColor[] = BUILTIN_DYNAMIC_PRESETS[0].colors.map(hexToRgb);
   private style: DynamicTransitionStyle = 'crossfade';
@@ -157,6 +158,10 @@ export class CustomDynamicEngine {
   };
 
   getSnapshot = (): DynamicEngineSnapshot => this.snapshot;
+
+  setUseNativeBackground(enabled: boolean): void {
+    this.useNativeBackground = enabled;
+  }
 
   updateParams(params: {
     colors?: string[];
@@ -181,6 +186,7 @@ export class CustomDynamicEngine {
     bleManager.resetStreamDeadband();
     bleManager.setHighPriorityLink(true);
     this.startedAtMs = Date.now();
+    this.lastTickAtMs = this.startedAtMs;
 
     const first = sampleCustomDynamicFrame(
       this.colors,
@@ -197,24 +203,43 @@ export class CustomDynamicEngine {
       currentColor: first.color,
     };
     this.notify();
-    void this.acquireWakeLock();
+
+    // На Android с активным LedBackgroundService (PARTIAL_WAKE_LOCK) не держим экран включённым
+    if (!Capacitor.isNativePlatform() || !this.useNativeBackground) {
+      void this.acquireWakeLock();
+    }
 
     this.timer = setInterval(() => {
-      const sample = sampleCustomDynamicFrame(
-        this.colors,
-        this.style,
-        this.stepSeconds,
-        Date.now() - this.startedAtMs,
-        this.baseBrightness,
-      );
-      bleManager.sendStreamFrame(sample.color, sample.brightness, false);
+      this.tickNow(Date.now());
+    }, 65);
+  }
 
-      this.snapshot.currentColor = sample.color;
-      if (sample.activeIndex !== this.snapshot.activeIndex) {
-        this.snapshot = { ...this.snapshot, activeIndex: sample.activeIndex };
+  /**
+   * Выполняет один шаг генерации кадра и отправки в BLE.
+   * Вызывается как локальным setInterval, так и нативным тикером LedBackgroundService в фоне.
+   */
+  tickNow(nowMs = Date.now()): boolean {
+    if (!this.snapshot.running) return false;
+    if (nowMs - this.lastTickAtMs < MIN_TICK_STEP_MS) return false;
+    this.lastTickAtMs = nowMs;
+
+    const sample = sampleCustomDynamicFrame(
+      this.colors,
+      this.style,
+      this.stepSeconds,
+      nowMs - this.startedAtMs,
+      this.baseBrightness,
+    );
+    bleManager.sendStreamFrame(sample.color, sample.brightness, false);
+
+    this.snapshot.currentColor = sample.color;
+    if (sample.activeIndex !== this.snapshot.activeIndex) {
+      this.snapshot = { ...this.snapshot, activeIndex: sample.activeIndex };
+      if (typeof document === 'undefined' || !document.hidden) {
         this.notify();
       }
-    }, 60);
+    }
+    return true;
   }
 
   stop(): void {

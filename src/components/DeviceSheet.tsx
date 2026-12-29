@@ -1,9 +1,11 @@
 import {
   ArrowUpCircle,
+  BatteryCharging,
   Bluetooth,
   BluetoothSearching,
   Check,
   Info,
+  Layers,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -47,6 +49,8 @@ interface DeviceSheetProps {
   calibration: LedCalibrationConfig;
   transitionSpeed: TransitionSpeedMode;
   hapticsEnabled: boolean;
+  backgroundModeEnabled: boolean;
+  ignoringBatteryOpt: boolean | null;
   runningVersion: string;
   availableUpdate: AppUpdateInfo | null;
   onUpdateFound: (info: AppUpdateInfo, currentVersion: string) => void;
@@ -62,6 +66,8 @@ interface DeviceSheetProps {
   onChangeCalibrationBalance: (balance: LedRgbBalance) => void;
   onChangeTransitionSpeed: (speed: TransitionSpeedMode) => void;
   onToggleHaptics: () => void;
+  onToggleBackgroundMode: () => void;
+  onRequestIgnoreBatteryOpt: () => void;
 }
 
 const TRANSITION_OPTIONS: readonly { id: TransitionSpeedMode; label: string }[] = [
@@ -91,6 +97,8 @@ export const DeviceSheet = memo(function DeviceSheet({
   calibration,
   transitionSpeed,
   hapticsEnabled,
+  backgroundModeEnabled,
+  ignoringBatteryOpt,
   runningVersion,
   availableUpdate,
   onUpdateFound,
@@ -106,6 +114,8 @@ export const DeviceSheet = memo(function DeviceSheet({
   onChangeCalibrationBalance,
   onChangeTransitionSpeed,
   onToggleHaptics,
+  onToggleBackgroundMode,
+  onRequestIgnoreBatteryOpt,
 }: DeviceSheetProps) {
   const [showAllBle, setShowAllBle] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -176,8 +186,8 @@ export const DeviceSheet = memo(function DeviceSheet({
               ) : null}
             </div>
             <p className="text-[12.5px] leading-snug text-ink-muted">
-              Связь удерживается фоновым пингом. Если Android усыпляет приложение, отключите
-              оптимизацию батареи в настройках телефона.
+              Связь удерживается фоновым пингом каждые 18 секунд и автоматически восстанавливается
+              при возврате в комнату.
             </p>
           </section>
 
@@ -531,6 +541,72 @@ export const DeviceSheet = memo(function DeviceSheet({
                 </p>
               </div>
             </details>
+          </section>
+
+          {/* Фоновая работа (Музыка, Микрофон, Динамика, Таймер при сворачивании и выключенном экране) */}
+          <section
+            data-testid="background-mode-section"
+            className="space-y-2.5 border-t border-line pt-4"
+          >
+            <div className="flex items-center gap-2">
+              <Layers className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+              <h3 className="text-[14.5px] font-semibold text-ink">Фоновая работа</h3>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
+              <div className="min-w-0">
+                <p className="text-[14px] font-medium text-ink">Работать при сворачивании</p>
+                <p className="mt-0.5 text-[12.5px] leading-snug text-ink-muted">
+                  Музыка, микрофон, динамика и таймер не останавливаются с погашенным экраном
+                </p>
+              </div>
+              <ToggleSwitch
+                checked={backgroundModeEnabled}
+                onChange={onToggleBackgroundMode}
+                label="Работать при сворачивании"
+                testId="background-mode-toggle"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <BatteryCharging
+                  className={`h-4 w-4 shrink-0 ${
+                    ignoringBatteryOpt === true ? 'text-sage-bright' : 'text-accent-bright'
+                  }`}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-medium text-ink">
+                    {ignoringBatteryOpt === true
+                      ? 'Ограничения батареи сняты'
+                      : 'Оптимизация батареи Android'}
+                  </p>
+                  <p className="text-[12px] leading-snug text-ink-muted">
+                    {ignoringBatteryOpt === true
+                      ? 'Система не будет останавливать фоновый сервис'
+                      : 'Защищает фоновую музыку от остановки системой'}
+                  </p>
+                </div>
+              </div>
+              {ignoringBatteryOpt === true ? (
+                <span
+                  data-testid="battery-optimization-ok"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-sage-soft text-sage-bright"
+                >
+                  <Check className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="battery-optimization-button"
+                  onClick={onRequestIgnoreBatteryOpt}
+                  className="btn-tonal inline-flex h-9 shrink-0 items-center justify-center rounded-[8px] bg-surface px-3 text-[12.5px] font-semibold text-ink"
+                >
+                  Снять ограничения
+                </button>
+              )}
+            </div>
           </section>
 
           {/* Виброотклик */}

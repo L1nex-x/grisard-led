@@ -1,5 +1,11 @@
+import { App as CapApp } from '@capacitor/app';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { audioEngine } from './audio/AudioEngine';
+import {
+  type BackgroundKeepAliveMode,
+  isNativeSystemAudioSupported,
+  SystemAudio,
+} from './audio/systemAudio';
 import type { AudioSourceKind, MusicPaletteId, MusicSubMode } from './audio/types';
 import { bleManager } from './ble/BleManager';
 import { sampleCircadianFrame } from './ble/circadianEngine';
@@ -112,6 +118,9 @@ export default function App() {
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateSheetTarget, setUpdateSheetTarget] = useState<AppUpdateInfo | null>(null);
 
+  // Статус снятия ограничений батареи Android (null вне Android)
+  const [ignoringBatteryOpt, setIgnoringBatteryOpt] = useState<boolean | null>(null);
+
   const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(() => {
     const t = state.activeTimer;
     if (!t) return null;
@@ -131,6 +140,9 @@ export default function App() {
   const fadeStartBrightnessRef = useRef<number | null>(
     state.activeTimer?.fadeStartBrightness ?? null,
   );
+  const circadianTickRef = useRef<(() => void) | null>(null);
+  const timerTickRef = useRef<(() => void) | null>(null);
+  const bgNotifRequestedRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToastText(message);
@@ -168,6 +180,12 @@ export default function App() {
       transitionSpeed: state.transitionSpeed,
     });
   }, [state.channelOrder, state.protocolOverride, state.calibration, state.transitionSpeed]);
+
+  // Синхронизация флага фоновой работы с движками
+  useEffect(() => {
+    audioEngine.setBackgroundModeEnabled(state.backgroundModeEnabled);
+    customDynamicEngine.setUseNativeBackground(state.backgroundModeEnabled);
+  }, [state.backgroundModeEnabled]);
 
   // Синхронизация параметров аудио-движка
   useEffect(() => {
@@ -303,8 +321,12 @@ export default function App() {
     };
 
     tick(true);
+    circadianTickRef.current = () => tick(false);
     const id = window.setInterval(() => tick(false), 1000);
-    return () => window.clearInterval(id);
+    return () => {
+      circadianTickRef.current = null;
+      window.clearInterval(id);
+    };
   }, [circadianSession, state.mode, state.power, showToast]);
 
   // Синхронизация 3 материальных тем, OKLab-акцента и статус-бара Android
@@ -445,9 +467,149 @@ export default function App() {
     };
 
     tick();
+    timerTickRef.current = tick;
     const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    return () => {
+      timerTickRef.current = null;
+      window.clearInterval(id);
+    };
   }, [activeTimerEndAt, activeTimerSoftFade, showToast]);
+
+  // Управление нативным Foreground Service для фоновой Динамики, Циркадных сцен и Таймера
+  const bgKeepAliveMode: BackgroundKeepAliveMode | null = useMemo(() => {
+    if (!state.backgroundModeEnabled || !state.power) return null;
+    if (state.mode === 'custom-dynamic') return 'dynamic';
+    if (state.mode === 'circadian' && circadianSession) return circadianSession.kind;
+    if (state.activeTimer !== null) return 'timer';
+    return null;
+  }, [state.backgroundModeEnabled, state.power, state.mode, circadianSession, state.activeTimer]);
+
+  useEffect(() => {
+    if (!isNativeSystemAudioSupported()) return;
+
+    if (!bgKeepAliveMode) {
+      void SystemAudio.stopBackgroundKeepAlive().catch(() => {});
+      return;
+    }
+
+    let cancelled = false;
+    const run = async () => {
+      if (!bgNotifRequestedRef.current) {
+        bgNotifRequestedRef.current = true;
+        try {
+          await SystemAudio.requestNotificationPermission();
+        } catch {
+          // Отказ от уведомлений не должен останавливать фоновую работу
+        }
+      }
+      if (cancelled) return;
+      const tickIntervalMs = bgKeepAliveMode === 'dynamic' ? 70 : 1000;
+      const label =
+        bgKeepAliveMode === 'timer' && stateRef.current.activeTimer?.targetClockLabel
+          ? `Выключение в ${stateRef.current.activeTimer.targetClockLabel}`
+          : undefined;
+      await SystemAudio.startBackgroundKeepAlive({
+        mode: bgKeepAliveMode,
+        label,
+        tickIntervalMs,
+      }).catch(() => {});
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [bgKeepAliveMode]);
+
+  // Глобальные слушатели нативного LedBackgroundService: тикер в фоне + кнопка «Стоп» в шторке Android
+  useEffect(() => {
+    if (!isNativeSystemAudioSupported()) return;
+
+    let tickHandle: { remove: () => Promise<void> } | null = null;
+    let stopHandle: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    const bind = async () => {
+      const h1 = await SystemAudio.addListener('backgroundTick', (ev) => {
+        if (ev.mode === 'dynamic') {
+          customDynamicEngine.tickNow(ev.timestamp);
+        } else if (ev.mode === 'sleep' || ev.mode === 'sunrise') {
+          circadianTickRef.current?.();
+        }
+        if (timerTickRef.current) {
+          timerTickRef.current();
+        }
+      });
+
+      const h2 = await SystemAudio.addListener('backgroundStopped', () => {
+        audioEngine.stop();
+        customDynamicEngine.stop();
+        setCircadianSession(null);
+        setCircadianView(null);
+        fadeStartBrightnessRef.current = null;
+        setTimerRemainingSec(null);
+        setState((prev) => ({
+          ...prev,
+          mode: 'static',
+          activeTimer: null,
+        }));
+        if (stateRef.current.power) {
+          bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
+        }
+        showToast('Фоновый режим остановлен');
+      });
+
+      if (cancelled) {
+        await h1.remove();
+        await h2.remove();
+        return;
+      }
+      tickHandle = h1;
+      stopHandle = h2;
+    };
+
+    void bind().catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (tickHandle) void tickHandle.remove().catch(() => {});
+      if (stopHandle) void stopHandle.remove().catch(() => {});
+    };
+  }, [showToast]);
+
+  // Обновление статуса оптимизации батареи Android при открытии шторки и возврате в приложение
+  const refreshBatteryOptimizationStatus = useCallback(() => {
+    if (!isNativeSystemAudioSupported()) return;
+    void SystemAudio.isIgnoringBatteryOptimizations()
+      .then((res) => setIgnoringBatteryOpt(Boolean(res.ignoring)))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeSystemAudioSupported()) return;
+    refreshBatteryOptimizationStatus();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshBatteryOptimizationStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let appHandle: { remove: () => Promise<void> } | null = null;
+    void CapApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) refreshBatteryOptimizationStatus();
+    })
+      .then((h) => {
+        appHandle = h;
+      })
+      .catch(() => {});
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (appHandle) void appHandle.remove().catch(() => {});
+    };
+  }, [refreshBatteryOptimizationStatus]);
 
   // ==================== ОБРАБОТЧИКИ ГЛАВНОГО ЭКРАНА ====================
 
@@ -1078,6 +1240,33 @@ export default function App() {
     setState((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }));
   }, []);
 
+  const handleToggleBackgroundMode = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setState((prev) => {
+      const next = !prev.backgroundModeEnabled;
+      showToast(next ? 'Работа в фоне включена' : 'Работа в фоне отключена');
+      return { ...prev, backgroundModeEnabled: next };
+    });
+  }, [showToast]);
+
+  const handleRequestIgnoreBatteryOpt = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    if (!isNativeSystemAudioSupported()) {
+      showToast('Доступно в Android-приложении');
+      return;
+    }
+    void SystemAudio.requestIgnoreBatteryOptimizations()
+      .then((res) => {
+        setIgnoringBatteryOpt(Boolean(res.ignoring));
+        if (res.ignoring) {
+          showToast('Ограничения батареи уже сняты');
+        }
+      })
+      .catch(() => {
+        showToast('Откройте настройки батареи Android вручную');
+      });
+  }, [showToast]);
+
   const handleUpdateFound = useCallback((info: AppUpdateInfo, currentVer: string) => {
     setRunningVersion(currentVer);
     setAvailableUpdate(info);
@@ -1088,7 +1277,8 @@ export default function App() {
   const handleOpenDeviceSheet = useCallback(() => {
     setDeviceSheetMounted(true);
     setDeviceSheetOpen(true);
-  }, []);
+    refreshBatteryOptimizationStatus();
+  }, [refreshBatteryOptimizationStatus]);
   const handleCloseDeviceSheet = useCallback(() => setDeviceSheetOpen(false), []);
   const handleOpenTimerSheet = useCallback(() => {
     setTimerSheetMounted(true);
@@ -1292,6 +1482,8 @@ export default function App() {
             calibration={state.calibration}
             transitionSpeed={state.transitionSpeed}
             hapticsEnabled={state.hapticsEnabled}
+            backgroundModeEnabled={state.backgroundModeEnabled}
+            ignoringBatteryOpt={ignoringBatteryOpt}
             runningVersion={runningVersion}
             availableUpdate={availableUpdate}
             onUpdateFound={handleUpdateFound}
@@ -1307,6 +1499,8 @@ export default function App() {
             onChangeCalibrationBalance={handleChangeCalibrationBalance}
             onChangeTransitionSpeed={handleChangeTransitionSpeed}
             onToggleHaptics={handleToggleHaptics}
+            onToggleBackgroundMode={handleToggleBackgroundMode}
+            onRequestIgnoreBatteryOpt={handleRequestIgnoreBatteryOpt}
           />
         ) : null}
 

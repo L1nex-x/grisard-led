@@ -1,13 +1,19 @@
 package app.grisard.led;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.audiofx.Visualizer;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
 import androidx.activity.result.ActivityResult;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -20,16 +26,18 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 /**
- * Нативный Capacitor-плагин захвата внутреннего аудио Android:
- * 1) Основной путь (без системного диалога записи экрана): Visualizer(0) на глобальном миксе;
- * 2) Усиленный путь (Android 10+): AudioPlaybackCapture через MediaProjection + AudioCaptureService.
- * Расчёт энергии суб-баса (40–160 Гц) и широкополосного уровня идёт в Java (~25–29 Гц),
- * в WebView уходит только лёгкий JSON-фрейм (0 перегрузки моста и батареи).
+ * Нативный Capacitor-плагин Grisard LED v1.4.0:
+ * — Управляет единым Foreground Service (LedBackgroundService) для работы в фоне и при выключенном экране;
+ * — Нативный захват звука устройства (Visualizer(0) + Android 10+ AudioPlaybackCapture);
+ * — Нативный захват микрофона/голоса (AudioRecord 16-bit PCM: суб-бас 40–160 Гц + голос 160–2500 Гц + RMS);
+ * — Фоновый тикер для кастомной Динамики, Засыпания/Рассвета и Таймера;
+ * — Проверка и запрос отключения оптимизации батареи + мягкий запрос POST_NOTIFICATIONS (Android 13+).
  */
 @CapacitorPlugin(
     name = "SystemAudio",
     permissions = {
-        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO })
+        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO }),
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }),
     }
 )
 public class SystemAudioPlugin extends Plugin {
@@ -37,24 +45,137 @@ public class SystemAudioPlugin extends Plugin {
     private static final long SILENCE_THRESHOLD_MS = 3200L;
     private static final double SILENCE_EPS = 0.012;
 
-    private Visualizer visualizer;
-    private String activeTier = "none";
+    private Visualizer inlineVisualizer;
+    private String activeTier = LedBackgroundService.AUDIO_NONE;
     private long silentSinceMs = 0L;
     private boolean silenceNotified = false;
     private PluginCall pendingProjectionCall;
+
+    private final LedBackgroundService.ServiceCallbacks serviceCallbacks =
+        new LedBackgroundService.ServiceCallbacks() {
+            @Override
+            public void onAudioFrame(
+                double bassEnergy,
+                double voiceEnergy,
+                double broadband,
+                String tier
+            ) {
+                emitAudioFrame(bassEnergy, voiceEnergy, broadband, tier);
+            }
+
+            @Override
+            public void onAudioStopped(@Nullable String reason) {
+                activeTier = LedBackgroundService.AUDIO_NONE;
+                JSObject ev = new JSObject();
+                ev.put("running", false);
+                ev.put("reason", reason != null ? reason : "stopped");
+                notifyListeners("audioState", ev);
+            }
+
+            @Override
+            public void onBackgroundTick(String mode, long timestampMs) {
+                JSObject ev = new JSObject();
+                ev.put("mode", mode);
+                ev.put("timestamp", timestampMs);
+                notifyListeners("backgroundTick", ev);
+            }
+
+            @Override
+            public void onStoppedByUser() {
+                activeTier = LedBackgroundService.AUDIO_NONE;
+                JSObject ev = new JSObject();
+                ev.put("reason", "notification_stop");
+                notifyListeners("backgroundStopped", ev);
+            }
+        };
+
+    @Override
+    public void load() {
+        super.load();
+        LedBackgroundService.setCallbacks(serviceCallbacks);
+    }
 
     @PluginMethod
     public void getCapabilities(PluginCall call) {
         JSObject res = new JSObject();
         res.put("visualizerSupported", true);
+        res.put("nativeMicrophoneSupported", true);
         res.put("playbackCaptureSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
+        res.put("backgroundServiceSupported", true);
         res.put("apiLevel", Build.VERSION.SDK_INT);
+        res.put("ignoringBatteryOptimizations", isBatteryOptimizationIgnored());
+        res.put("notificationsGranted", areNotificationsGranted());
+        res.put("backgroundRunning", LedBackgroundService.isRunning());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void isIgnoringBatteryOptimizations(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("ignoring", isBatteryOptimizationIgnored());
+        call.resolve(res);
+    }
+
+    @SuppressLint("BatteryLife")
+    @PluginMethod
+    public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        Activity activity = getActivity();
+        Context ctx = getContext();
+        if (activity == null || ctx == null) {
+            call.reject("Activity недоступна.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isBatteryOptimizationIgnored()) {
+            JSObject res = new JSObject();
+            res.put("ignoring", true);
+            res.put("opened", false);
+            call.resolve(res);
+            return;
+        }
+
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + ctx.getPackageName()));
+            activity.startActivity(intent);
+            JSObject res = new JSObject();
+            res.put("ignoring", false);
+            res.put("opened", true);
+            call.resolve(res);
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                activity.startActivity(fallback);
+                JSObject res = new JSObject();
+                res.put("ignoring", false);
+                res.put("opened", true);
+                call.resolve(res);
+            } catch (Exception ex) {
+                call.reject("Не удалось открыть настройки батареи: " + ex.getMessage());
+            }
+        }
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || areNotificationsGranted()) {
+            JSObject res = new JSObject();
+            res.put("granted", true);
+            call.resolve(res);
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "onNotificationPermResult");
+    }
+
+    @PermissionCallback
+    private void onNotificationPermResult(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("granted", areNotificationsGranted());
         call.resolve(res);
     }
 
     /**
-     * Запускает захват глобального выходного микса (sessionId = 0) через Visualizer.
-     * Не требует окна записи экрана; просит только RECORD_AUDIO.
+     * Запускает захват глобального выходного микса (Visualizer(0)) через LedBackgroundService
+     * (при backgroundEnabled=true) или напрямую в плагине (если фоновый режим отключён).
      */
     @PluginMethod
     public void startVisualizer(PluginCall call) {
@@ -75,30 +196,57 @@ public class SystemAudioPlugin extends Plugin {
     }
 
     private void startVisualizerInternal(PluginCall call) {
-        stopAllInternal();
+        boolean backgroundEnabled = call.getBoolean("backgroundEnabled", true);
+        stopInlineVisualizer();
 
+        Context ctx = getContext();
+        if (
+            backgroundEnabled &&
+            ctx != null &&
+            LedBackgroundService.canStartForegroundFor(
+                ctx,
+                LedBackgroundService.AUDIO_VISUALIZER,
+                LedBackgroundService.KEEP_NONE
+            )
+        ) {
+            LedBackgroundService.setCallbacks(serviceCallbacks);
+            Intent svcIntent = new Intent(ctx, LedBackgroundService.class);
+            svcIntent.setAction(LedBackgroundService.ACTION_START_AUDIO);
+            svcIntent.putExtra(
+                LedBackgroundService.EXTRA_AUDIO_MODE,
+                LedBackgroundService.AUDIO_VISUALIZER
+            );
+            try {
+                ContextCompat.startForegroundService(ctx, svcIntent);
+                this.activeTier = LedBackgroundService.AUDIO_VISUALIZER;
+                this.silentSinceMs = System.currentTimeMillis();
+                this.silenceNotified = false;
+
+                JSObject out = new JSObject();
+                out.put("started", true);
+                out.put("tier", LedBackgroundService.AUDIO_VISUALIZER);
+                out.put("background", true);
+                call.resolve(out);
+                return;
+            } catch (Exception ignored) {
+                // Фоллбэк на локальный Visualizer внутри плагина (без FGS)
+            }
+        }
+
+        // Резервный локальный Visualizer без Foreground Service (если фоновый режим выключен)
+        stopServiceAudioOnly();
         try {
             Visualizer vis = new Visualizer(0);
             int[] range = Visualizer.getCaptureSizeRange();
             int captureSize = range.length >= 2 ? Math.min(1024, range[1]) : 512;
             vis.setCaptureSize(captureSize);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                vis.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED);
-            }
+            vis.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED);
 
-            int maxRate = Visualizer.getMaxCaptureRate();
-            int rateMilliHz = Math.min(maxRate, 28000); // ~28 Гц
-
+            int rateMilliHz = Math.min(Visualizer.getMaxCaptureRate(), 28000);
             vis.setDataCaptureListener(
                 new Visualizer.OnDataCaptureListener() {
                     @Override
-                    public void onWaveFormDataCapture(
-                        Visualizer v,
-                        byte[] waveform,
-                        int samplingRate
-                    ) {
-                        // Используем только FFT-канал
-                    }
+                    public void onWaveFormDataCapture(Visualizer v, byte[] waveform, int samplingRate) {}
 
                     @Override
                     public void onFftDataCapture(Visualizer v, byte[] fft, int samplingRateMilliHz) {
@@ -112,38 +260,50 @@ public class SystemAudioPlugin extends Plugin {
                             binsCount - 1,
                             Math.max(bassStart + 1, (int) Math.ceil(160.0 / binHz))
                         );
+                        int voiceStart = Math.min(
+                            binsCount - 1,
+                            Math.max(bassEnd + 1, (int) Math.floor(160.0 / binHz))
+                        );
+                        int voiceEnd = Math.min(
+                            binsCount - 1,
+                            Math.max(voiceStart + 1, (int) Math.ceil(2500.0 / binHz))
+                        );
                         int fullEnd = Math.min(
                             binsCount - 1,
-                            Math.max(bassEnd + 2, (int) Math.ceil(6000.0 / binHz))
+                            Math.max(voiceEnd + 1, (int) Math.ceil(6000.0 / binHz))
                         );
 
                         double bassSum = 0.0;
                         double bassWeights = 0.0;
                         for (int k = bassStart; k <= bassEnd; k++) {
-                            double re = fft[2 * k];
-                            double im = fft[2 * k + 1];
-                            double mag = Math.hypot(re, im) / 128.0;
+                            double mag = Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
                             double w = (k == bassStart) ? 1.35 : 1.0;
                             bassSum += mag * w;
                             bassWeights += w;
                         }
                         double bassNorm = bassWeights > 0 ? bassSum / bassWeights : 0.0;
 
+                        double voiceSum = 0.0;
+                        int voiceCount = 0;
+                        for (int k = voiceStart; k <= voiceEnd; k++) {
+                            voiceSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
+                            voiceCount++;
+                        }
+                        double voiceNorm = voiceCount > 0 ? voiceSum / voiceCount : 0.0;
+
                         double fullSum = 0.0;
                         int fullCount = 0;
                         for (int k = bassStart; k <= fullEnd; k++) {
-                            double re = fft[2 * k];
-                            double im = fft[2 * k + 1];
-                            fullSum += Math.hypot(re, im) / 128.0;
+                            fullSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
                             fullCount++;
                         }
                         double fullNorm = fullCount > 0 ? fullSum / fullCount : bassNorm;
 
-                        // Мягкая логарифмическая компрессия для стабильной шкалы 0..1
                         double bassEnergy = Math.min(1.0, Math.log1p(bassNorm * 3.4) / Math.log(4.4));
+                        double voiceEnergy = Math.min(1.0, Math.log1p(voiceNorm * 3.6) / Math.log(4.6));
                         double broadband = Math.min(1.0, Math.log1p(fullNorm * 3.8) / Math.log(4.8));
 
-                        emitAudioFrame(bassEnergy, broadband, "visualizer");
+                        emitAudioFrame(bassEnergy, voiceEnergy, broadband, LedBackgroundService.AUDIO_VISUALIZER);
                     }
                 },
                 rateMilliHz,
@@ -152,18 +312,19 @@ public class SystemAudioPlugin extends Plugin {
             );
 
             vis.setEnabled(true);
-            this.visualizer = vis;
-            this.activeTier = "visualizer";
+            this.inlineVisualizer = vis;
+            this.activeTier = LedBackgroundService.AUDIO_VISUALIZER;
             this.silentSinceMs = System.currentTimeMillis();
             this.silenceNotified = false;
 
             JSObject out = new JSObject();
             out.put("started", true);
-            out.put("tier", "visualizer");
+            out.put("tier", LedBackgroundService.AUDIO_VISUALIZER);
             out.put("captureSize", captureSize);
+            out.put("background", false);
             call.resolve(out);
         } catch (Exception e) {
-            stopAllInternal();
+            stopInlineVisualizer();
             call.reject(
                 "Не удалось запустить Visualizer(0): " + e.getMessage(),
                 "VISUALIZER_FAILED"
@@ -172,8 +333,70 @@ public class SystemAudioPlugin extends Plugin {
     }
 
     /**
-     * Усиленный путь для Android 10+: AudioPlaybackCapture через MediaProjection + Foreground Service.
+     * Запускает полностью нативный захват микрофона/голоса (AudioRecord PCM-16) в LedBackgroundService,
+     * чтобы реакция на голос и внешние колонки работала в фоне и при выключенном экране.
      */
+    @PluginMethod
+    public void startMicrophone(PluginCall call) {
+        if (getPermissionState("audio") != PermissionState.GRANTED) {
+            requestPermissionForAlias("audio", call, "onAudioPermForMicrophone");
+            return;
+        }
+        startMicrophoneInternal(call);
+    }
+
+    @PermissionCallback
+    private void onAudioPermForMicrophone(PluginCall call) {
+        if (getPermissionState("audio") == PermissionState.GRANTED) {
+            startMicrophoneInternal(call);
+        } else {
+            call.reject("Доступ к микрофону (RECORD_AUDIO) отклонён.", "PERMISSION_DENIED");
+        }
+    }
+
+    private void startMicrophoneInternal(PluginCall call) {
+        stopInlineVisualizer();
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context недоступен.");
+            return;
+        }
+        if (
+            !LedBackgroundService.canStartForegroundFor(
+                ctx,
+                LedBackgroundService.AUDIO_MICROPHONE,
+                LedBackgroundService.KEEP_NONE
+            )
+        ) {
+            call.reject("Нет разрешения RECORD_AUDIO для фонового микрофона.", "PERMISSION_DENIED");
+            return;
+        }
+
+        LedBackgroundService.setCallbacks(serviceCallbacks);
+        Intent svcIntent = new Intent(ctx, LedBackgroundService.class);
+        svcIntent.setAction(LedBackgroundService.ACTION_START_AUDIO);
+        svcIntent.putExtra(
+            LedBackgroundService.EXTRA_AUDIO_MODE,
+            LedBackgroundService.AUDIO_MICROPHONE
+        );
+
+        try {
+            ContextCompat.startForegroundService(ctx, svcIntent);
+            this.activeTier = LedBackgroundService.AUDIO_MICROPHONE;
+            this.silentSinceMs = System.currentTimeMillis();
+            this.silenceNotified = false;
+
+            JSObject out = new JSObject();
+            out.put("started", true);
+            out.put("tier", LedBackgroundService.AUDIO_MICROPHONE);
+            out.put("background", true);
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject("Не удалось запустить фоновый микрофон: " + e.getMessage(), "MIC_FGS_FAILED");
+        }
+    }
+
+    /** Усиленный путь для Android 10+: AudioPlaybackCapture через MediaProjection + LedBackgroundService. */
     @PluginMethod
     public void startPlaybackCapture(PluginCall call) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -209,7 +432,7 @@ public class SystemAudioPlugin extends Plugin {
             call.reject("MediaProjectionManager недоступен.");
             return;
         }
-        stopAllInternal();
+        stopInlineVisualizer();
         pendingProjectionCall = call;
         Intent captureIntent = mpm.createScreenCaptureIntent();
         startActivityForResult(call, captureIntent, "onProjectionResult");
@@ -227,54 +450,158 @@ public class SystemAudioPlugin extends Plugin {
             return;
         }
 
-        AudioCaptureService.setFrameConsumer(
-            new AudioCaptureService.FrameConsumer() {
-                @Override
-                public void onFrame(double bassEnergy, double broadband) {
-                    emitAudioFrame(bassEnergy, broadband, "playbackCapture");
-                }
-
-                @Override
-                public void onStopped(String reason) {
-                    activeTier = "none";
-                    JSObject ev = new JSObject();
-                    ev.put("running", false);
-                    ev.put("reason", reason != null ? reason : "stopped");
-                    notifyListeners("audioState", ev);
-                }
-            }
-        );
-
         Context ctx = getContext();
-        Intent svcIntent = new Intent(ctx, AudioCaptureService.class);
-        svcIntent.setAction(AudioCaptureService.ACTION_START);
-        svcIntent.putExtra(AudioCaptureService.EXTRA_RESULT_CODE, result.getResultCode());
-        svcIntent.putExtra(AudioCaptureService.EXTRA_RESULT_DATA, result.getData());
+        if (ctx == null) {
+            if (targetCall != null) targetCall.reject("Context недоступен.");
+            return;
+        }
 
-        this.activeTier = "playbackCapture";
-        this.silentSinceMs = System.currentTimeMillis();
-        this.silenceNotified = false;
-        ContextCompat.startForegroundService(ctx, svcIntent);
+        LedBackgroundService.setCallbacks(serviceCallbacks);
+        Intent svcIntent = new Intent(ctx, LedBackgroundService.class);
+        svcIntent.setAction(LedBackgroundService.ACTION_START_AUDIO);
+        svcIntent.putExtra(
+            LedBackgroundService.EXTRA_AUDIO_MODE,
+            LedBackgroundService.AUDIO_PLAYBACK_CAPTURE
+        );
+        svcIntent.putExtra(LedBackgroundService.EXTRA_RESULT_CODE, result.getResultCode());
+        svcIntent.putExtra(LedBackgroundService.EXTRA_RESULT_DATA, result.getData());
 
-        if (targetCall != null) {
+        try {
+            ContextCompat.startForegroundService(ctx, svcIntent);
+            this.activeTier = LedBackgroundService.AUDIO_PLAYBACK_CAPTURE;
+            this.silentSinceMs = System.currentTimeMillis();
+            this.silenceNotified = false;
+
+            if (targetCall != null) {
+                JSObject out = new JSObject();
+                out.put("started", true);
+                out.put("tier", LedBackgroundService.AUDIO_PLAYBACK_CAPTURE);
+                out.put("background", true);
+                targetCall.resolve(out);
+            }
+        } catch (Exception e) {
+            if (targetCall != null) {
+                targetCall.reject("Не удалось запустить захват аудио: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Запускает фоновый режим (FGS connectedDevice + PARTIAL_WAKE_LOCK + нативный тикер)
+     * для кастомной Динамики, Засыпания/Рассвета и Таймера погашения.
+     */
+    @PluginMethod
+    public void startBackgroundKeepAlive(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject out = new JSObject();
+            out.put("started", false);
+            call.resolve(out);
+            return;
+        }
+
+        String mode = call.getString("mode", LedBackgroundService.KEEP_DYNAMIC);
+        String label = call.getString("label");
+        int tickIntervalMs = call.getInt("tickIntervalMs", 75);
+
+        if (!LedBackgroundService.canStartForegroundFor(ctx, activeTier, mode)) {
+            JSObject out = new JSObject();
+            out.put("started", false);
+            out.put("reason", "NO_FGS_PERMISSION");
+            call.resolve(out);
+            return;
+        }
+
+        LedBackgroundService.setCallbacks(serviceCallbacks);
+        Intent svcIntent = new Intent(ctx, LedBackgroundService.class);
+        svcIntent.setAction(LedBackgroundService.ACTION_START_KEEP_ALIVE);
+        svcIntent.putExtra(LedBackgroundService.EXTRA_KEEP_ALIVE_MODE, mode);
+        if (label != null) {
+            svcIntent.putExtra(LedBackgroundService.EXTRA_KEEP_ALIVE_LABEL, label);
+        }
+        svcIntent.putExtra(LedBackgroundService.EXTRA_TICK_INTERVAL_MS, (long) tickIntervalMs);
+
+        try {
+            ContextCompat.startForegroundService(ctx, svcIntent);
             JSObject out = new JSObject();
             out.put("started", true);
-            out.put("tier", "playbackCapture");
-            targetCall.resolve(out);
+            out.put("mode", mode);
+            call.resolve(out);
+        } catch (Exception e) {
+            JSObject out = new JSObject();
+            out.put("started", false);
+            out.put("reason", e.getMessage());
+            call.resolve(out);
         }
     }
 
     @PluginMethod
-    public void stopCapture(PluginCall call) {
-        stopAllInternal();
+    public void stopBackgroundKeepAlive(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null && LedBackgroundService.isRunning()) {
+            try {
+                Intent stopIntent = new Intent(ctx, LedBackgroundService.class);
+                stopIntent.setAction(LedBackgroundService.ACTION_STOP_KEEP_ALIVE);
+                ctx.startService(stopIntent);
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
         JSObject out = new JSObject();
         out.put("stopped", true);
         call.resolve(out);
     }
 
-    private void emitAudioFrame(double bassEnergy, double broadband, String tier) {
+    @PluginMethod
+    public void stopCapture(PluginCall call) {
+        stopInlineVisualizer();
+        stopServiceAudioOnly();
+        JSObject out = new JSObject();
+        out.put("stopped", true);
+        call.resolve(out);
+    }
+
+    private void stopServiceAudioOnly() {
+        Context ctx = getContext();
+        if (ctx != null && LedBackgroundService.isRunning()) {
+            try {
+                Intent stopIntent = new Intent(ctx, LedBackgroundService.class);
+                stopIntent.setAction(LedBackgroundService.ACTION_STOP_AUDIO);
+                ctx.startService(stopIntent);
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        activeTier = LedBackgroundService.AUDIO_NONE;
+        silentSinceMs = 0L;
+        silenceNotified = false;
+    }
+
+    private void stopInlineVisualizer() {
+        if (inlineVisualizer != null) {
+            try {
+                inlineVisualizer.setEnabled(false);
+            } catch (Exception ignored) {
+                // ignore
+            }
+            try {
+                inlineVisualizer.release();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            inlineVisualizer = null;
+        }
+    }
+
+    private void emitAudioFrame(
+        double bassEnergy,
+        double voiceEnergy,
+        double broadband,
+        String tier
+    ) {
         long now = System.currentTimeMillis();
-        boolean isQuiet = bassEnergy < SILENCE_EPS && broadband < SILENCE_EPS;
+        boolean isQuiet =
+            bassEnergy < SILENCE_EPS && voiceEnergy < SILENCE_EPS && broadband < SILENCE_EPS;
         if (!isQuiet) {
             silentSinceMs = now;
             silenceNotified = false;
@@ -286,6 +613,7 @@ public class SystemAudioPlugin extends Plugin {
 
         JSObject payload = new JSObject();
         payload.put("bassEnergy", Math.max(0.0, Math.min(1.0, bassEnergy)));
+        payload.put("voiceEnergy", Math.max(0.0, Math.min(1.0, voiceEnergy)));
         payload.put("broadband", Math.max(0.0, Math.min(1.0, broadband)));
         payload.put("tier", tier);
         payload.put("silent", silentWarning || (isQuiet && silenceNotified));
@@ -293,41 +621,37 @@ public class SystemAudioPlugin extends Plugin {
         notifyListeners("audioFrame", payload);
     }
 
-    private void stopAllInternal() {
-        if (visualizer != null) {
-            try {
-                visualizer.setEnabled(false);
-            } catch (Exception ignored) {
-                // ignore
-            }
-            try {
-                visualizer.release();
-            } catch (Exception ignored) {
-                // ignore
-            }
-            visualizer = null;
-        }
+    private boolean isBatteryOptimizationIgnored() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        if (pm == null) return false;
+        return pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+    }
 
-        AudioCaptureService.setFrameConsumer(null);
-        try {
-            Context ctx = getContext();
-            if (ctx != null) {
-                Intent stopIntent = new Intent(ctx, AudioCaptureService.class);
-                stopIntent.setAction(AudioCaptureService.ACTION_STOP);
-                ctx.stopService(stopIntent);
-            }
-        } catch (Exception ignored) {
-            // ignore
-        }
-
-        activeTier = "none";
-        silentSinceMs = 0L;
-        silenceNotified = false;
+    private boolean areNotificationsGranted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true;
+        Context ctx = getContext();
+        if (ctx == null) return false;
+        return ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED;
     }
 
     @Override
     protected void handleOnDestroy() {
-        stopAllInternal();
+        stopInlineVisualizer();
+        LedBackgroundService.setCallbacks(null);
+        Context ctx = getContext();
+        if (ctx != null && LedBackgroundService.isRunning()) {
+            try {
+                Intent stopIntent = new Intent(ctx, LedBackgroundService.class);
+                stopIntent.setAction(LedBackgroundService.ACTION_STOP_ALL);
+                ctx.stopService(stopIntent);
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
         super.handleOnDestroy();
     }
 }

@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -21,7 +22,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // Регистрируем нативный плагин захвата внутреннего звука ДО super.onCreate(...)
+        // Регистрируем нативный плагин фонового аудио и управления сервисом ДО super.onCreate(...)
         registerPlugin(SystemAudioPlugin.class);
 
         audioPermissionLauncher = registerForActivityResult(
@@ -49,6 +50,32 @@ public class MainActivity extends BridgeActivity {
     public void onStart() {
         super.onStart();
         configureWebViewAudioSupport();
+    }
+
+    /**
+     * Пока активен LedBackgroundService (Музыка, Микрофон, Динамика, Таймер),
+     * не даём Android замораживать таймеры и JS-очередь WebView в фоне.
+     * В покое возвращается 100% стандартное энергосберегающее поведение Android.
+     */
+    @Override
+    public void onPause() {
+        super.onPause();
+        keepWebViewTimersAliveIfBackgroundActive();
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        keepWebViewTimersAliveIfBackgroundActive();
+    }
+
+    private void keepWebViewTimersAliveIfBackgroundActive() {
+        if (!LedBackgroundService.isRunning()) return;
+        if (getBridge() == null) return;
+        WebView webView = getBridge().getWebView();
+        if (webView == null) return;
+        webView.onResume();
+        webView.resumeTimers();
     }
 
     /**
