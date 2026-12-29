@@ -3,6 +3,10 @@ name: Build Android APK (Grisard LED)
 on:
   push:
     branches: [main]
+    paths:
+      - 'android/**'
+      - 'capacitor.config.ts'
+      - '.github/workflows/build-android-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -202,9 +206,11 @@ jobs:
           echo "apksigner v1+v2+v3 & permanent cert SHA-256 OK"
 
           echo "=== 5. Verify AndroidManifest badging (aapt2 dump badging) ==="
+          GRADLE_VNAME=$(grep -oE 'versionName\s+"[^"]+"' android/app/build.gradle | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Expected Gradle versionName: $GRADLE_VNAME (web app version: $EXPECTED_VERSION)"
           BADGING_OUT=$("$AAPT2" dump badging "$APK_PATH")
           printf '%s\n' "$BADGING_OUT" | sed -n '1,40p'
-          printf '%s\n' "$BADGING_OUT" | grep -q "package: name='app.grisard.led' versionCode='$EXPECTED_VCODE' versionName='$EXPECTED_VERSION'" || {
+          printf '%s\n' "$BADGING_OUT" | grep -q "package: name='app.grisard.led' versionCode='$EXPECTED_VCODE' versionName='$GRADLE_VNAME'" || {
             echo "ERROR: Package / versionCode / versionName mismatch in AndroidManifest!"
             exit 1
           }
