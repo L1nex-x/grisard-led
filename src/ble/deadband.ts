@@ -1,9 +1,9 @@
 import type { RgbColor } from './types';
 
 /**
- * Deadband-фильтр защиты дешёвого BLE-контроллера в музыкальном режиме:
+ * Deadband-фильтр защиты дешёвого BLE-контроллера в музыкальном и динамическом режимах:
  * отбрасывает микроколебания (< 3.5% яркости или < 5 единиц RGB),
- * чтобы не забивать GATT-очередь и не накапливать задержку на динамичных треках.
+ * но всегда пропускает граничные переходы (0% полного затемнения в паузах, 1% и 100%).
  */
 export class BleDeadbandFilter {
   private lastBrightness: number | null = null;
@@ -17,13 +17,14 @@ export class BleDeadbandFilter {
   }
 
   shouldSendBrightness(nextBrightness: number): boolean {
-    const rounded = Math.max(1, Math.min(100, Math.round(nextBrightness)));
+    const rounded = Math.max(0, Math.min(100, Math.round(nextBrightness)));
     if (this.lastBrightness === null) {
       this.lastBrightness = rounded;
       return true;
     }
     const diff = Math.abs(rounded - this.lastBrightness);
-    const isEdgeJump = (rounded === 1 || rounded === 100) && rounded !== this.lastBrightness;
+    const isEdgeJump =
+      (rounded === 0 || rounded === 1 || rounded === 100) && rounded !== this.lastBrightness;
     if (diff >= this.brightnessThreshold || isEdgeJump) {
       this.lastBrightness = rounded;
       return true;

@@ -1,8 +1,9 @@
-import { AlertCircle, Mic, Radio, Smartphone } from 'lucide-react';
+import { AlertCircle, Mic, Radio, SlidersHorizontal, Smartphone } from 'lucide-react';
 import { memo } from 'react';
 import {
   type AudioEngineSnapshot,
   type AudioSourceKind,
+  MUSIC_FOCUS_OPTIONS,
   MUSIC_PALETTE_LIST,
   type MusicPaletteId,
   type MusicSubMode,
@@ -29,6 +30,7 @@ interface MusicPanelProps {
   onRetrySource: () => void;
   onStartPlaybackCapture: () => void;
   onStartDemoBeat: () => void;
+  onOpenTuningSheet: () => void;
 }
 
 const SUBMODE_OPTIONS: readonly { id: MusicSubMode; label: string }[] = [
@@ -65,10 +67,13 @@ export const MusicPanel = memo(function MusicPanel({
   onRetrySource,
   onStartPlaybackCapture,
   onStartDemoBeat,
+  onOpenTuningSheet,
 }: MusicPanelProps) {
   const hasErrorBanner =
     !audio.running && (audio.permission === 'denied' || audio.permission === 'unsupported');
   const nativeAndroid = isNativeAndroid();
+  const focusLabel =
+    MUSIC_FOCUS_OPTIONS.find((opt) => opt.id === audio.tuning.focus)?.label ?? 'Баланс';
 
   return (
     <section
@@ -260,16 +265,35 @@ export const MusicPanel = memo(function MusicPanel({
             </div>
           ) : null}
 
-          <PrecisionSlider
-            label="Чувствительность"
-            value={audio.sensitivity}
-            min={1}
-            max={100}
-            testId="sensitivity-slider"
-            dimmed={dimmed}
-            onDrag={onDragSensitivity}
-            onCommit={onCommitSensitivity}
-          />
+          <div className="flex items-end gap-2.5">
+            <div className="min-w-0 flex-1">
+              <PrecisionSlider
+                label="Чувствительность"
+                value={audio.sensitivity}
+                min={1}
+                max={100}
+                testId="sensitivity-slider"
+                dimmed={dimmed}
+                onDrag={onDragSensitivity}
+                onCommit={onCommitSensitivity}
+              />
+            </div>
+
+            <button
+              type="button"
+              data-testid="music-tuning-button"
+              onClick={onOpenTuningSheet}
+              aria-label={`Тюнинг ритма: фокус ${focusLabel}`}
+              title="Настройка ритма, резкости и пауз"
+              className="pressable inline-flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-line bg-surface px-2.5 text-[13px] font-medium text-ink"
+            >
+              <SlidersHorizontal
+                className="h-3.5 w-3.5 shrink-0 text-accent-bright"
+                aria-hidden="true"
+              />
+              <span>{focusLabel}</span>
+            </button>
+          </div>
         </>
       )}
     </section>

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { shouldRunKeepAlivePing } from '../src/ble/BleManager';
 import { reorderChannels, scaleRgbByBrightness } from '../src/ble/channelOrder';
 import {
   buildBrightnessPacket,
@@ -129,4 +130,59 @@ queue.flush(999);
 await new Promise((r) => setTimeout(r, 15));
 assert.deepEqual(sent, [1, 999]);
 
-console.log('✓ BLE engine tests passed (protocols, channel order, auto-detect, throttle & flush)');
+// 8. Анти-дедлок BleThrottleQueue: зависший навсегда BLE Promise обязан разблокироваться по таймауту
+{
+  const delivered: number[] = [];
+  const timeoutCounts: number[] = [];
+  let hangFirst = true;
+
+  const resilientQueue = new BleThrottleQueue<number>(
+    (val) => {
+      if (hangFirst && val === 1) {
+        hangFirst = false;
+        // Симулируем потерянный Android onCharacteristicWrite callback (висящий Promise)
+        return new Promise<void>(() => {});
+      }
+      delivered.push(val);
+      return Promise.resolve();
+    },
+    {
+      intervalMs: 15,
+      timeoutMs: 45,
+      onTimeout: (consecutive) => timeoutCounts.push(consecutive),
+    },
+  );
+
+  resilientQueue.enqueue(1);
+  resilientQueue.enqueue(2);
+  await new Promise((r) => setTimeout(r, 110));
+  assert.deepEqual(timeoutCounts, [1], 'Hung BLE write must trigger watchdog timeout');
+  assert.deepEqual(delivered, [2], 'Queue must self-recover and send subsequent packets');
+
+  resilientQueue.flush(3);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(delivered, [2, 3], 'Queue must stay healthy after timeout recovery');
+}
+
+// 9. Запрет readRssi keep-alive во время активного стрима (защита от GATT_BUSY)
+assert.equal(shouldRunKeepAlivePing(true, 0, 60_000), false, 'No readRssi during active stream');
+assert.equal(
+  shouldRunKeepAlivePing(false, 50_000, 60_000),
+  false,
+  'No readRssi within 15s of write',
+);
+assert.equal(shouldRunKeepAlivePing(false, 40_000, 60_000), true, 'Allow readRssi when idle > 15s');
+
+// 10. Поддержка яркости 0% (полное затемнение в паузах между битами при floor = 0%)
+assert.equal(
+  bytesToHex(buildBrightnessPacket('elk-bledom', { r: 255, g: 120, b: 0 }, 0, 'RGB')),
+  '7E 00 01 00 00 00 00 00 EF',
+);
+assert.equal(
+  bytesToHex(buildBrightnessPacket('triones', { r: 255, g: 120, b: 0 }, 0, 'RGB')),
+  '56 00 00 00 00 F0 AA',
+);
+
+console.log(
+  '✓ BLE engine tests passed (protocols, channel order, anti-deadlock timeout, GATT keep-alive guard & 0% floor)',
+);

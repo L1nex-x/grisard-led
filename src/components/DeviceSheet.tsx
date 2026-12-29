@@ -16,6 +16,7 @@ import {
   Vibrate,
 } from 'lucide-react';
 import { memo, useState } from 'react';
+import type { AudioEngineSnapshot, AudioStreamHealth } from '../audio/types';
 import { CHANNEL_ORDERS } from '../ble/channelOrder';
 import {
   CALIBRATION_PROFILES,
@@ -42,6 +43,7 @@ interface DeviceSheetProps {
   open: boolean;
   onClose: () => void;
   ble: BleStateSnapshot;
+  audio: AudioEngineSnapshot;
   currentColor: RgbColor;
   brightness: number;
   channelOrder: ChannelOrder;
@@ -82,14 +84,22 @@ const BALANCE_CHANNELS: readonly { key: keyof LedRgbBalance; label: string; dot:
   { key: 'b', label: 'Синий B', dot: '#4287FF' },
 ] as const;
 
+const STREAM_STATUS_LABELS: Record<AudioStreamHealth, string> = {
+  idle: 'ожидание',
+  active: 'активен',
+  silent: 'тишина',
+  restarting: 'автоперезапуск',
+};
+
 /**
- * Архитектурная шторка ленты и настроек v1.3.0 (Monolith Dial):
+ * Архитектурная шторка ленты и настроек v1.5.0 (Monolith Dial):
  * — Единый язык 1px hairline-секций, чёткая иерархия без вложенных карточек.
  */
 export const DeviceSheet = memo(function DeviceSheet({
   open,
   onClose,
   ble,
+  audio,
   currentColor,
   brightness,
   channelOrder,
@@ -606,6 +616,23 @@ export const DeviceSheet = memo(function DeviceSheet({
                   Снять ограничения
                 </button>
               )}
+            </div>
+
+            {/* Компактная 1-строчная диагностика живого аудиопотока и восстановлений BLE */}
+            <div
+              data-testid="stream-diagnostics-line"
+              className="tabular-nums flex items-center justify-between gap-2 rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12px] text-ink-muted"
+            >
+              <span className="truncate">
+                Поток:{' '}
+                <span className="font-medium text-ink">
+                  {STREAM_STATUS_LABELS[audio.streamStatus]}
+                </span>
+                {audio.audioRestarts > 0 ? ` (${audio.audioRestarts})` : ''}
+              </span>
+              <span className="shrink-0">
+                BLE восст.: <span className="font-medium text-ink">{ble.recoveriesCount}</span>
+              </span>
             </div>
           </section>
 

@@ -6,6 +6,7 @@ import { BeatDetector } from './beatDetector';
 import { sampleDemoBeatEnergies } from './demoBeatSynth';
 import {
   combineAudioFrameEnergies,
+  combineBandsForFocus,
   isNativeSystemAudioSupported,
   type NativeAudioTier,
   parseSystemAudioFrame,
@@ -17,10 +18,13 @@ import {
   type AudioEngineSnapshot,
   type AudioLiveFrame,
   type AudioSourceKind,
+  type AudioStreamHealth,
   type BeatDetectorOutput,
+  DEFAULT_MUSIC_TUNING,
   MUSIC_PALETTES,
   type MusicPaletteId,
   type MusicSubMode,
+  type MusicTuningConfig,
 } from './types';
 
 interface MusicRuntimeParams {
@@ -39,23 +43,57 @@ declare global {
 }
 
 const BACKGROUND_FALLBACK_INTERVAL_MS = 34;
+const NATIVE_WATCHDOG_CHECK_MS = 1200;
+const NATIVE_FRAME_STALL_MS = 3200;
+const NATIVE_WATCHDOG_COOLDOWN_MS = 4500;
+
+function sanitizeTuning(
+  next: Partial<MusicTuningConfig>,
+  base: MusicTuningConfig,
+): MusicTuningConfig {
+  const focus =
+    next.focus === 'beat' ||
+    next.focus === 'balance' ||
+    next.focus === 'voice' ||
+    next.focus === 'spectrum'
+      ? next.focus
+      : base.focus;
+  const punch =
+    typeof next.punch === 'number' && Number.isFinite(next.punch)
+      ? Math.max(0, Math.min(100, Math.round(next.punch)))
+      : base.punch;
+  const floor =
+    typeof next.floor === 'number' && Number.isFinite(next.floor)
+      ? Math.max(0, Math.min(60, Math.round(next.floor)))
+      : base.floor;
+  const cooldownMs =
+    typeof next.cooldownMs === 'number' && Number.isFinite(next.cooldownMs)
+      ? Math.max(85, Math.min(260, Math.round(next.cooldownMs)))
+      : base.cooldownMs;
+  return { focus, punch, floor, cooldownMs };
+}
 
 /**
- * Аудио-движок Grisard LED v1.4.0 (с полноценной фоновой работой на Android):
- * — На Android ОБА источника («Устройство» и «Микрофон / Голос») работают в нативном
- *   LedBackgroundService (Visualizer(0) / AudioPlaybackCapture / AudioRecord 16-bit PCM)
- *   под PARTIAL_WAKE_LOCK;
- * — Обработка нативных audioFrame и отправка BLE-команд выполняются НАПРЯМУЮ в callback события,
- *   без зависимости от requestAnimationFrame (продолжает работать при свёрнутом приложении и
- *   выключенном экране!);
- * — В браузере / Demo-режиме при document.hidden === true автоматически переключается с rAF
- *   на 55 мс фоновый интервал, не останавливая отправку BLE-пакетов.
+ * Аудио-движок Grisard LED v1.5.0 (многочасовая стабильность + гибкий тюнинг ритма):
+ * — На Android оба источника («Устройство» и «Микрофон / Голос») работают в LedBackgroundService
+ *   под PARTIAL_WAKE_LOCK с 4-полосным анализом (суб-бас, голос, верха, RMS);
+ * — Прямая обработка нативных audioFrame без rAF + JS-watchdog (перезапускает поток при молчании > 3.2 с);
+ * — Запрещает readRssi коллизии через bleManager.setStreamActive(true) и сам восстанавливается
+ *   после тихого BLE-реконнекта;
+ * — Применяет фокус частот, резкость удара (punch), яркость в паузах (floor 0–60%) и плотность бита
+ *   (cooldownMs 85–260 мс) на лету на 120 Гц без перезапуска потока.
  */
 export class AudioEngine {
   private stateListeners = new Set<() => void>();
   private frameListeners = new Set<(frame: AudioLiveFrame) => void>();
 
-  private detector = new BeatDetector({ fftSize: 512, cooldownMs: 145, backgroundWindowMs: 1200 });
+  private detector = new BeatDetector({
+    fftSize: 512,
+    cooldownMs: DEFAULT_MUSIC_TUNING.cooldownMs,
+    punch: DEFAULT_MUSIC_TUNING.punch,
+    focus: DEFAULT_MUSIC_TUNING.focus,
+    backgroundWindowMs: 1200,
+  });
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private mediaStream: MediaStream | null = null;
@@ -64,9 +102,14 @@ export class AudioEngine {
 
   private nativeFrameHandle: PluginListenerHandle | null = null;
   private nativeStateHandle: PluginListenerHandle | null = null;
+  private nativeHealthHandle: PluginListenerHandle | null = null;
+  private bleReconnectUnsub: (() => void) | null = null;
 
   private rafId = 0;
   private bgIntervalId: ReturnType<typeof setInterval> | null = null;
+  private nativeWatchdogId: ReturnType<typeof setInterval> | null = null;
+  private lastNativeFrameAtMs = 0;
+  private lastNativeWatchdogRestartMs = 0;
   private activeWebChannel: AudioCaptureChannel | null = null;
   private visibilityListenerBound = false;
   private notificationPromptAttempted = false;
@@ -92,10 +135,13 @@ export class AudioEngine {
     subMode: 'pulse',
     palette: 'vinyl',
     sensitivity: 62,
+    tuning: { ...DEFAULT_MUSIC_TUNING },
     beatsDetected: 0,
     packetsSent: 0,
     packetsSkippedByDeadband: 0,
     backgroundActive: false,
+    streamStatus: 'idle',
+    audioRestarts: 0,
   };
 
   constructor() {
@@ -106,6 +152,13 @@ export class AudioEngine {
       };
       this.bindVisibilitySwitch();
     }
+
+    this.bleReconnectUnsub = bleManager.onReconnected(() => {
+      if (!this.snapshot.running) return;
+      bleManager.resetMusicDeadband();
+      bleManager.setStreamActive(true);
+      bleManager.sendColor(this.params.baseColor, this.params.baseBrightness, true);
+    });
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -162,17 +215,41 @@ export class AudioEngine {
     }
   }
 
-  /**
-   * Запускает музыкальный режим для выбранного источника (`device` или `microphone`).
-   * — На Android оба источника работают в нативном LedBackgroundService;
-   * — В браузере / Demo-режиме для `device` запускается 124 BPM тестовый бит.
-   */
+  /** Zero-render обновление параметров тюнинга во время 120 Гц драга (без рестарта потока) */
+  setTuningLive(patch: Partial<MusicTuningConfig>): void {
+    const next = sanitizeTuning(patch, this.snapshot.tuning);
+    this.applyTuningToDetector(next);
+    this.snapshot.tuning = next;
+  }
+
+  setTuning(patch: Partial<MusicTuningConfig>): void {
+    const next = sanitizeTuning(patch, this.snapshot.tuning);
+    this.applyTuningToDetector(next);
+    const cur = this.snapshot.tuning;
+    if (
+      cur.focus !== next.focus ||
+      cur.punch !== next.punch ||
+      cur.floor !== next.floor ||
+      cur.cooldownMs !== next.cooldownMs
+    ) {
+      bleManager.resetMusicDeadband();
+      this.updateSnapshot({ tuning: next });
+    }
+  }
+
+  private applyTuningToDetector(tuning: MusicTuningConfig): void {
+    this.detector.setFocus(tuning.focus);
+    this.detector.setPunch(tuning.punch);
+    this.detector.setCooldownMs(tuning.cooldownMs);
+  }
+
   async start(source: AudioSourceKind, preferDemo: boolean): Promise<boolean> {
     this.stop();
     bleManager.resetMusicDeadband();
-    bleManager.setHighPriorityLink(true);
+    bleManager.setStreamActive(true);
     this.detector.reset();
     this.detector.setSensitivity(this.snapshot.sensitivity);
+    this.applyTuningToDetector(this.snapshot.tuning);
     this.paletteIndex = 0;
 
     if (preferDemo) {
@@ -189,6 +266,7 @@ export class AudioEngine {
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
         backgroundActive: this.backgroundModeEnabled,
+        streamStatus: 'active',
       };
       this.notifyState();
       this.startWebLoop('demo');
@@ -199,7 +277,6 @@ export class AudioEngine {
       if (isNativeSystemAudioSupported()) {
         return this.startNativeAudio('visualizer', 'device');
       }
-      // На ПК в браузере нет глобального Visualizer(0) — запускаем 124 BPM демо-бит
       this.startedAtMs = this.nowMs();
       this.updateSnapshot({
         running: true,
@@ -212,29 +289,28 @@ export class AudioEngine {
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
         backgroundActive: this.backgroundModeEnabled,
+        streamStatus: 'active',
       });
       this.startWebLoop('demo');
       return true;
     }
 
-    // Источник «Микрофон / Голос»: на Android всегда используем нативный AudioRecord в LedBackgroundService
     if (isNativeSystemAudioSupported()) {
       const ok = await this.startNativeAudio('nativeMicrophone', 'microphone');
       if (ok) return true;
-      // Если пользователь явно отказал в RECORD_AUDIO, не дублируем запрос через WebView
       if (this.snapshot.permission === 'denied') return false;
     }
 
     return this.startWebMicrophone();
   }
 
-  /** Усиленный путь захвата на Android 10+: MediaProjection + AudioPlaybackCapture */
   async startAndroidPlaybackCapture(): Promise<boolean> {
     this.stop();
     bleManager.resetMusicDeadband();
-    bleManager.setHighPriorityLink(true);
+    bleManager.setStreamActive(true);
     this.detector.reset();
     this.detector.setSensitivity(this.snapshot.sensitivity);
+    this.applyTuningToDetector(this.snapshot.tuning);
     this.paletteIndex = 0;
 
     if (!isNativeSystemAudioSupported()) {
@@ -253,10 +329,12 @@ export class AudioEngine {
    */
   ingestNativeFrame(frame: SystemAudioFrame, nowMsOverride?: number): AudioLiveFrame | null {
     if (!this.snapshot.running) return null;
-    if (frame.silent !== this.snapshot.silenceHint) {
-      this.updateSnapshot({ silenceHint: frame.silent });
+    this.lastNativeFrameAtMs = Date.now();
+    const nextHealth: AudioStreamHealth = frame.silent ? 'silent' : 'active';
+    if (frame.silent !== this.snapshot.silenceHint || this.snapshot.streamStatus !== nextHealth) {
+      this.updateSnapshot({ silenceHint: frame.silent, streamStatus: nextHealth });
     }
-    const { driveEnergy, broadband } = combineAudioFrameEnergies(frame);
+    const { driveEnergy, broadband } = combineAudioFrameEnergies(frame, this.snapshot.tuning.focus);
     const ts = nowMsOverride ?? this.nowMs();
     const output = this.detector.processEnergies(driveEnergy, broadband, ts);
     return this.commitDetectorOutput(output, frame.tier, ts);
@@ -269,7 +347,35 @@ export class AudioEngine {
     try {
       await SystemAudio.requestNotificationPermission();
     } catch {
-      // Отклонение POST_NOTIFICATIONS не должно мешать работе Foreground Service
+      // ignore
+    }
+  }
+
+  private startNativeWatchdog(): void {
+    this.stopNativeWatchdog();
+    this.lastNativeFrameAtMs = Date.now();
+    this.lastNativeWatchdogRestartMs = 0;
+
+    this.nativeWatchdogId = setInterval(() => {
+      if (!this.snapshot.running) return;
+      const now = Date.now();
+      const stalled = now - this.lastNativeFrameAtMs >= NATIVE_FRAME_STALL_MS;
+      const cooledDown = now - this.lastNativeWatchdogRestartMs >= NATIVE_WATCHDOG_COOLDOWN_MS;
+      if (stalled && cooledDown) {
+        this.lastNativeWatchdogRestartMs = now;
+        this.updateSnapshot({
+          streamStatus: 'restarting',
+          audioRestarts: this.snapshot.audioRestarts + 1,
+        });
+        void SystemAudio.restartAudioCapture().catch(() => {});
+      }
+    }, NATIVE_WATCHDOG_CHECK_MS);
+  }
+
+  private stopNativeWatchdog(): void {
+    if (this.nativeWatchdogId !== null) {
+      clearInterval(this.nativeWatchdogId);
+      this.nativeWatchdogId = null;
     }
   }
 
@@ -281,6 +387,7 @@ export class AudioEngine {
       error: null,
       silenceHint: false,
       backgroundActive: false,
+      streamStatus: 'restarting',
     });
 
     await this.maybeRequestNotificationsOnce();
@@ -290,6 +397,19 @@ export class AudioEngine {
         const frame = parseSystemAudioFrame(raw);
         if (!frame) return;
         this.ingestNativeFrame(frame);
+      });
+
+      this.nativeHealthHandle = await SystemAudio.addListener('audioHealth', (ev) => {
+        if (!this.snapshot.running) return;
+        const status: AudioStreamHealth =
+          ev.status === 'restarting' ? 'restarting' : ev.status === 'silent' ? 'silent' : 'active';
+        const restarts =
+          typeof ev.restarts === 'number' && Number.isFinite(ev.restarts)
+            ? Math.max(this.snapshot.audioRestarts, ev.restarts)
+            : this.snapshot.audioRestarts;
+        if (status !== this.snapshot.streamStatus || restarts !== this.snapshot.audioRestarts) {
+          this.updateSnapshot({ streamStatus: status, audioRestarts: restarts });
+        }
       });
 
       this.nativeStateHandle = await SystemAudio.addListener('audioState', (ev) => {
@@ -329,16 +449,18 @@ export class AudioEngine {
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
         backgroundActive: backgroundStarted,
+        streamStatus: 'active',
       });
 
-      // Если нативный Foreground Service (с PARTIAL_WAKE_LOCK) не запущен — удерживаем экран
+      this.startNativeWatchdog();
+
       if (!backgroundStarted) {
         await this.acquireScreenWakeLock();
       }
       return true;
     } catch (err) {
       await this.cleanupNativeListeners();
-      bleManager.setHighPriorityLink(false);
+      bleManager.setStreamActive(false);
       const msg = err instanceof Error ? err.message : String(err);
       const denied = /denied|permission/i.test(msg);
       const cancelled = /cancel/i.test(msg);
@@ -349,6 +471,7 @@ export class AudioEngine {
         channel: tier,
         permission: denied ? 'denied' : cancelled ? 'idle' : 'unsupported',
         backgroundActive: false,
+        streamStatus: 'idle',
         error: denied
           ? source === 'microphone'
             ? 'Нужно разрешение микрофона, чтобы лента реагировала на голос и колонки.'
@@ -369,13 +492,14 @@ export class AudioEngine {
       !navigator.mediaDevices ||
       typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
-      bleManager.setHighPriorityLink(false);
+      bleManager.setStreamActive(false);
       this.updateSnapshot({
         running: false,
         source: 'microphone',
         channel: 'microphone',
         permission: 'unsupported',
         backgroundActive: false,
+        streamStatus: 'idle',
         error: 'Микрофон недоступен в этом окружении. Переключите источник на «Устройство».',
       });
       return false;
@@ -388,6 +512,7 @@ export class AudioEngine {
       error: null,
       silenceHint: false,
       backgroundActive: false,
+      streamStatus: 'restarting',
     });
 
     try {
@@ -406,13 +531,14 @@ export class AudioEngine {
 
       if (!AudioCtxCtor) {
         for (const t of stream.getTracks()) t.stop();
-        bleManager.setHighPriorityLink(false);
+        bleManager.setStreamActive(false);
         this.updateSnapshot({
           running: false,
           source: 'microphone',
           channel: 'microphone',
           permission: 'unsupported',
           backgroundActive: false,
+          streamStatus: 'idle',
           error: 'Web Audio API не поддерживается на этом устройстве.',
         });
         return false;
@@ -436,7 +562,9 @@ export class AudioEngine {
       this.detector = new BeatDetector({
         sampleRate: ctx.sampleRate,
         fftSize: analyser.fftSize,
-        cooldownMs: 145,
+        cooldownMs: this.snapshot.tuning.cooldownMs,
+        punch: this.snapshot.tuning.punch,
+        focus: this.snapshot.tuning.focus,
         backgroundWindowMs: 1200,
       });
       this.detector.setSensitivity(this.snapshot.sensitivity);
@@ -453,12 +581,13 @@ export class AudioEngine {
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
         backgroundActive: false,
+        streamStatus: 'active',
       });
       await this.acquireScreenWakeLock();
       this.startWebLoop('microphone');
       return true;
     } catch (err) {
-      bleManager.setHighPriorityLink(false);
+      bleManager.setStreamActive(false);
       const name = err instanceof Error ? err.name : '';
       const denied = name === 'NotAllowedError' || name === 'PermissionDeniedError';
       this.updateSnapshot({
@@ -467,6 +596,7 @@ export class AudioEngine {
         channel: 'microphone',
         permission: denied ? 'denied' : 'unsupported',
         backgroundActive: false,
+        streamStatus: 'idle',
         error: denied
           ? 'Доступ к микрофону отклонён. Разрешите запись или переключитесь на «Устройство».'
           : 'Не удалось включить микрофон. Проверьте, не занят ли он другим приложением.',
@@ -475,11 +605,12 @@ export class AudioEngine {
     }
   }
 
-  /** Гарантированно освобождает нативный сервис аудио, микрофон, AudioContext и WakeLock */
+  /** Гарантированно освобождает нативный сервис аудио, watchdog, микрофон, AudioContext и WakeLock */
   stop(): void {
     this.stopWebDrivers();
+    this.stopNativeWatchdog();
     this.activeWebChannel = null;
-    bleManager.setHighPriorityLink(false);
+    bleManager.setStreamActive(false);
 
     if (isNativeSystemAudioSupported()) {
       void SystemAudio.stopCapture().catch(() => {});
@@ -507,27 +638,42 @@ export class AudioEngine {
     this.lastFrame = null;
     void this.releaseScreenWakeLock();
 
-    if (this.snapshot.running || this.snapshot.silenceHint || this.snapshot.backgroundActive) {
-      this.updateSnapshot({ running: false, silenceHint: false, backgroundActive: false });
+    if (
+      this.snapshot.running ||
+      this.snapshot.silenceHint ||
+      this.snapshot.backgroundActive ||
+      this.snapshot.streamStatus !== 'idle'
+    ) {
+      this.updateSnapshot({
+        running: false,
+        silenceHint: false,
+        backgroundActive: false,
+        streamStatus: 'idle',
+      });
+    }
+  }
+
+  dispose(): void {
+    this.stop();
+    if (this.bleReconnectUnsub) {
+      this.bleReconnectUnsub();
+      this.bleReconnectUnsub = null;
     }
   }
 
   private async cleanupNativeListeners(): Promise<void> {
-    if (this.nativeFrameHandle) {
-      try {
-        await this.nativeFrameHandle.remove();
-      } catch {
-        // ignore
+    const handles = [this.nativeFrameHandle, this.nativeStateHandle, this.nativeHealthHandle];
+    this.nativeFrameHandle = null;
+    this.nativeStateHandle = null;
+    this.nativeHealthHandle = null;
+    for (const h of handles) {
+      if (h) {
+        try {
+          await h.remove();
+        } catch {
+          // ignore
+        }
       }
-      this.nativeFrameHandle = null;
-    }
-    if (this.nativeStateHandle) {
-      try {
-        await this.nativeStateHandle.remove();
-      } catch {
-        // ignore
-      }
-      this.nativeStateHandle = null;
     }
   }
 
@@ -551,7 +697,6 @@ export class AudioEngine {
     this.visibilityListenerBound = true;
     document.addEventListener('visibilitychange', () => {
       if (!this.snapshot.running || !this.activeWebChannel) return;
-      // При уходе вкладки в фон (rAF остановлен) немедленно переключаемся на фоновый интервал!
       this.startWebLoop(this.activeWebChannel);
     });
   }
@@ -576,7 +721,8 @@ export class AudioEngine {
       output = this.detector.processSpectrum(this.freqBuffer, nowMs);
     } else {
       const demo = sampleDemoBeatEnergies(nowMs - this.startedAtMs);
-      output = this.detector.processEnergies(demo.bassEnergy, demo.broadband, nowMs);
+      const combined = combineBandsForFocus(demo, this.snapshot.tuning.focus, false);
+      output = this.detector.processEnergies(combined.driveEnergy, combined.broadband, nowMs);
     }
 
     this.commitDetectorOutput(output, channel, nowMs);
@@ -647,7 +793,6 @@ export class AudioEngine {
     };
     this.lastFrame = frame;
 
-    // В фоне 0 отрисовки Canvas: шлём визуальные фреймы только пока экран видим
     if (!this.isDocumentHidden()) {
       for (const listener of this.frameListeners) {
         listener(frame);
@@ -657,31 +802,37 @@ export class AudioEngine {
     return frame;
   }
 
-  private computeLedTarget(output: { level: number; envelope: number }): {
+  /**
+   * Вычисляет целевой цвет и яркость ленты с учётом пользовательского тюнинга:
+   * — `floor` (0..60%): при 0% лента полностью гаснет между ударами для максимального эффекта «под бит»;
+   * — `punch` (0..100%): формирует кривую спада (мягкая дуга vs хлёсткий сухой удар).
+   */
+  computeLedTarget(output: { level: number; envelope: number }): {
     activeColor: RgbColor;
     targetBrightness: number;
   } {
-    const maxBr = Math.max(25, Math.min(100, this.params.baseBrightness));
+    const maxBr = Math.max(20, Math.min(100, this.params.baseBrightness));
+    const { floor, punch } = this.snapshot.tuning;
+    const floorBr = Math.max(0, Math.min(maxBr - 5, Math.round(floor)));
+    const gamma = 0.8 + (punch / 100) * 0.85; // 0.80 (мягко) .. 1.65 (хлёстко)
+    const shapedEnv = output.envelope > 0 ? output.envelope ** gamma : 0;
     const subMode = this.snapshot.subMode;
 
     if (subMode === 'pulse') {
-      const floor = Math.max(16, Math.round(maxBr * 0.34));
-      const peak = Math.min(100, Math.max(maxBr, floor + 44));
-      const targetBrightness = Math.round(floor + (peak - floor) * output.envelope);
+      const peak = Math.min(100, Math.max(maxBr, floorBr + 40));
+      const targetBrightness = Math.round(floorBr + (peak - floorBr) * shapedEnv);
       return { activeColor: this.params.baseColor, targetBrightness };
     }
 
     if (subMode === 'rhythm') {
       const palette = this.getActivePalette();
       const activeColor = palette[this.paletteIndex % palette.length] ?? this.params.baseColor;
-      const floor = Math.max(24, Math.round(maxBr * 0.56));
-      const targetBrightness = Math.round(floor + (maxBr - floor) * output.envelope);
+      const targetBrightness = Math.round(floorBr + (maxBr - floorBr) * shapedEnv);
       return { activeColor, targetBrightness };
     }
 
-    const floor = Math.max(14, Math.round(maxBr * 0.25));
-    const shaped = Math.min(1, output.level * 1.25);
-    const targetBrightness = Math.round(floor + (maxBr - floor) * shaped);
+    const shapedLvl = Math.min(1, output.level * 1.25);
+    const targetBrightness = Math.round(floorBr + (maxBr - floorBr) * shapedLvl);
     return { activeColor: this.params.baseColor, targetBrightness };
   }
 

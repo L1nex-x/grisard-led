@@ -72,10 +72,23 @@ public class MainActivity extends BridgeActivity {
     private void keepWebViewTimersAliveIfBackgroundActive() {
         if (!LedBackgroundService.isRunning()) return;
         if (getBridge() == null) return;
-        WebView webView = getBridge().getWebView();
+        final WebView webView = getBridge().getWebView();
         if (webView == null) return;
         webView.onResume();
         webView.resumeTimers();
+        // На ряде прошивок (MIUI/HyperOS/OneUI) система повторно паузит WebView через ~50–120 мс после onStop
+        webView.postDelayed(
+            () -> {
+                if (!LedBackgroundService.isRunning()) return;
+                try {
+                    webView.onResume();
+                    webView.resumeTimers();
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            },
+            150L
+        );
     }
 
     /**

@@ -66,11 +66,11 @@ jobs:
             }
             const manifest = {
               version: v,
-              minNativeVersion: "1.4.0",
+              minNativeVersion: "1.5.0",
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               bundleUrl: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Grisard LED v" + v + ": полноценная фоновая работа Android (Foreground Service + PARTIAL_WAKE_LOCK) для музыки с устройства, нативного микрофона/голоса, кастомной динамики, засыпания и таймера — даже при свёрнутом приложении и выключенном экране.",
+              notes: "Grisard LED v" + v + ": многочасовая стабильность музыкального бита (анти-дедлок BLE-очереди, защита от GATT_BUSY, автоперезапуск Visualizer/AudioRecord, самоадаптация DSP на плотных треках) + шторка тюнинга ритма (Бит/Баланс/Голос/Спектр, резкость, пауза 0–60%, плотность).",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Grisard-LED-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),

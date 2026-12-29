@@ -117,7 +117,10 @@ const DEMO_DEVICES: BleDeviceInfo[] = [
 
 const PACKET_HISTORY_LIMIT = 80;
 const THROTTLE_INTERVAL_MS = 52;
+const WRITE_TIMEOUT_MS = 520;
+const MAX_CONSECUTIVE_WRITE_FAILS = 3;
 const KEEP_ALIVE_INTERVAL_MS = 18_000;
+const KEEP_ALIVE_IDLE_MIN_MS = 15_000;
 const MAX_SILENT_RECONNECT_ATTEMPTS = 6;
 export const RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000, 8000, 8000, 8000];
 
@@ -125,6 +128,20 @@ export const RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000, 8000, 
 export function getReconnectDelayMs(attemptIndex: number): number {
   const idx = Math.max(0, Math.min(RECONNECT_BACKOFF_MS.length - 1, Math.floor(attemptIndex)));
   return RECONNECT_BACKOFF_MS[idx];
+}
+
+/**
+ * Разрешает запуск keep-alive `readRssi` ТОЛЬКО в спокойной статике:
+ * во время активного стрима музыки/динамики `readRssi` строго запрещён, чтобы на Android
+ * не вызывать коллизию GATT_BUSY поверх 20 Гц потока пакетов.
+ */
+export function shouldRunKeepAlivePing(
+  streamActive: boolean,
+  lastWriteAtMs: number,
+  nowMs: number,
+): boolean {
+  if (streamActive) return false;
+  return nowMs - lastWriteAtMs >= KEEP_ALIVE_IDLE_MIN_MS;
 }
 
 function hasWebBluetooth(): boolean {
@@ -175,6 +192,9 @@ export class BleManager {
   private lastSentUiColor: RgbColor = { r: 235, g: 132, b: 52 };
   private lastSentBrightness = 82;
   private highPriorityActive = false;
+  private streamActive = false;
+  private consecutiveWriteErrors = 0;
+  private reconnectedListeners = new Set<() => void>();
 
   private protocolOverride: ProtocolSelection = 'auto';
   private channelOrder: ChannelOrder = 'RGB';
@@ -209,12 +229,15 @@ export class BleManager {
       autoReconnectActive: true,
       keepAliveCount: 0,
       reconnectAttempt: 0,
+      recoveriesCount: 0,
+      writeTimeouts: 0,
     };
 
-    this.queue = new BleThrottleQueue<QueuedCommand>(
-      (cmd) => this.executePacket(cmd),
-      THROTTLE_INTERVAL_MS,
-    );
+    this.queue = new BleThrottleQueue<QueuedCommand>((cmd) => this.executePacket(cmd), {
+      intervalMs: THROTTLE_INTERVAL_MS,
+      timeoutMs: WRITE_TIMEOUT_MS,
+      onTimeout: (consecutive) => this.handleWriteTimeout(consecutive),
+    });
 
     if (typeof window !== 'undefined') {
       window.__GRISARD_BLE__ = {
@@ -236,6 +259,35 @@ export class BleManager {
       this.listeners.delete(listener);
     };
   };
+
+  /** Вызывается после автоматического тихого реконнекта BLE, чтобы восстановить поток музыки/динамики */
+  onReconnected(listener: () => void): () => void {
+    this.reconnectedListeners.add(listener);
+    return () => {
+      this.reconnectedListeners.delete(listener);
+    };
+  }
+
+  /** Помечает активный стрим (Музыка / Динамика / Циркадный) — полностью запрещает readRssi коллизии */
+  setStreamActive(active: boolean): void {
+    this.streamActive = active;
+    this.setHighPriorityLink(active);
+  }
+
+  isStreamActive(): boolean {
+    return this.streamActive;
+  }
+
+  private handleWriteTimeout(consecutive: number): void {
+    this.updateSnapshot({ writeTimeouts: this.snapshot.writeTimeouts + 1 });
+    if (
+      consecutive >= MAX_CONSECUTIVE_WRITE_FAILS &&
+      this.snapshot.status === 'connected' &&
+      !this.manualDisconnect
+    ) {
+      this.handleUnexpectedDisconnect();
+    }
+  }
 
   getSnapshot = (): BleStateSnapshot => this.snapshot;
 
@@ -562,17 +614,18 @@ export class BleManager {
 
   /**
    * Невидимый keep-alive heartbeat раз в 18 с:
-   * — Если за последние 14 с уже уходили команды, лишний пинг не шлёт;
-   * — В простое вызывает BleClient.readRssi(deviceId), держа BLE-канал живым без мерцания ленты.
+   * — Во время активного стрима музыки/динамики строго НЕ выполняется (исключает GATT_BUSY);
+   * — В статике вызывает BleClient.readRssi(deviceId) только если не было записей > 15 с.
    */
   private async performKeepAlivePing(): Promise<boolean> {
     if (this.snapshot.status !== 'connected' || !this.snapshot.device) return false;
     if (!Capacitor.isNativePlatform()) return true;
 
-    const deviceId = this.snapshot.device.deviceId;
-    if (Date.now() - this.lastWriteAtMs < 14_000) {
+    if (!shouldRunKeepAlivePing(this.streamActive, this.lastWriteAtMs, Date.now())) {
       return true;
     }
+
+    const deviceId = this.snapshot.device.deviceId;
 
     if (!this.rssiUnsupported) {
       try {
@@ -816,17 +869,31 @@ export class BleManager {
         isKnownLed: true,
       };
 
+      const wasReconnecting = this.snapshot.status === 'reconnecting' || silent;
+
       let initialRssi = device.rssi ?? null;
-      try {
-        initialRssi = await BleClient.readRssi(device.deviceId);
-      } catch {
-        // не критично
+      if (!this.streamActive) {
+        try {
+          initialRssi = await BleClient.readRssi(device.deviceId);
+        } catch {
+          // не критично
+        }
       }
 
-      void BleClient.requestConnectionPriority(
-        device.deviceId,
-        ConnectionPriority.CONNECTION_PRIORITY_BALANCED,
-      ).catch(() => {});
+      const desiredPriority = this.streamActive
+        ? ConnectionPriority.CONNECTION_PRIORITY_HIGH
+        : ConnectionPriority.CONNECTION_PRIORITY_BALANCED;
+      this.highPriorityActive = this.streamActive;
+      void BleClient.requestConnectionPriority(device.deviceId, desiredPriority).catch(() => {});
+
+      this.consecutiveWriteErrors = 0;
+      this.musicDeadband.reset();
+      this.streamDeadband.reset();
+
+      const nextRecoveries =
+        this.snapshot.status === 'reconnecting'
+          ? this.snapshot.recoveriesCount + 1
+          : this.snapshot.recoveriesCount;
 
       this.updateSnapshot({
         status: 'connected',
@@ -837,9 +904,29 @@ export class BleManager {
         lastError: null,
         rssi: initialRssi,
         reconnectAttempt: 0,
+        recoveriesCount: nextRecoveries,
       });
 
       this.startKeepAlive();
+
+      if (wasReconnecting && nextRecoveries > 0) {
+        // Восстанавливаем питание и цвет, чтобы музыкальный/динамический поток продолжился сам
+        const powerBytes = buildPowerPacket(this.getEffectiveProtocol(), true);
+        this.queue.flush({
+          command: 'power',
+          bytes: powerBytes,
+          protocol: this.getEffectiveProtocol(),
+          isFinal: false,
+        });
+        this.enqueueCalibratedColor(this.lastSentUiColor, this.lastSentBrightness, true);
+        for (const listener of this.reconnectedListeners) {
+          try {
+            listener();
+          } catch {
+            // ignore
+          }
+        }
+      }
       return true;
     } catch (err) {
       if (!silent) {
@@ -1223,11 +1310,17 @@ export class BleManager {
             data,
           );
         }
+        this.consecutiveWriteErrors = 0;
       } catch (err) {
+        this.consecutiveWriteErrors += 1;
         this.updateSnapshot({
           lastError:
             err instanceof Error ? `Ошибка отправки команды: ${err.message}` : 'Сбой записи BLE',
         });
+        if (this.consecutiveWriteErrors >= MAX_CONSECUTIVE_WRITE_FAILS && !this.manualDisconnect) {
+          this.consecutiveWriteErrors = 0;
+          this.handleUnexpectedDisconnect();
+        }
         return;
       }
     } else if (transportKind === 'web-bluetooth' && this.webCharRef) {

@@ -135,6 +135,7 @@ export class CustomDynamicEngine {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private wakeLockSentinel: { release(): Promise<void> } | null = null;
+  private bleReconnectUnsub: (() => void) | null = null;
   private startedAtMs = 0;
   private lastTickAtMs = 0;
   private useNativeBackground = true;
@@ -149,6 +150,15 @@ export class CustomDynamicEngine {
     activeIndex: 0,
     currentColor: { r: 255, g: 136, b: 51 },
   };
+
+  constructor() {
+    this.bleReconnectUnsub = bleManager.onReconnected(() => {
+      if (!this.snapshot.running) return;
+      bleManager.resetStreamDeadband();
+      bleManager.setStreamActive(true);
+      this.tickNow(Date.now());
+    });
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -184,7 +194,7 @@ export class CustomDynamicEngine {
   start(): void {
     this.stop();
     bleManager.resetStreamDeadband();
-    bleManager.setHighPriorityLink(true);
+    bleManager.setStreamActive(true);
     this.startedAtMs = Date.now();
     this.lastTickAtMs = this.startedAtMs;
 
@@ -247,11 +257,19 @@ export class CustomDynamicEngine {
       clearInterval(this.timer);
       this.timer = null;
     }
-    bleManager.setHighPriorityLink(false);
+    bleManager.setStreamActive(false);
     void this.releaseWakeLock();
     if (this.snapshot.running) {
       this.snapshot = { ...this.snapshot, running: false };
       this.notify();
+    }
+  }
+
+  dispose(): void {
+    this.stop();
+    if (this.bleReconnectUnsub) {
+      this.bleReconnectUnsub();
+      this.bleReconnectUnsub = null;
     }
   }
 

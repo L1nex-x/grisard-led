@@ -13,6 +13,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
@@ -35,17 +36,20 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Единый нативный Foreground Service для Grisard LED v1.4.0:
- * — Удерживает CPU (PARTIAL_WAKE_LOCK) и процесс живыми при сворачивании и выключенном экране;
- * — Выполняет нативный захват звука устройства (Visualizer(0) или Android 10+ AudioPlaybackCapture)
- *   и микрофона/голоса (AudioRecord 16-bit PCM с полосами 40–160 Гц суб-баса и 160–2500 Гц голоса);
- * — Крутит фоновый тикер (ScheduledExecutorService) для кастомной Динамики, Засыпания/Рассвета и Таймера;
- * — Строго вычисляет foregroundServiceType под Android 14/15/16+ (API 34+) только из разрешённых типов;
- * — Показывает тихое уведомление (IMPORTANCE_LOW) с возвратом в приложение и кнопкой «Стоп».
+ * Единый самовосстанавливающийся Foreground Service для Grisard LED v1.5.0:
+ * — 4-полосный анализ звука в Java (~29 Гц): суб-бас/бочка (35–140 Гц), голос/середина (180–2600 Гц),
+ *   верха/хэты (2600–8000 Гц) и широкополосный RMS;
+ * — Watchdog Visualizer(0): если музыка играет (AudioManager.isMusicActive()), а Visualizer замолчал
+ *   или шлёт нули >= 2.5 с (после смены трека, уведомления или переключения Bluetooth-аудио),
+ *   автоматически пересоздаёт Visualizer(0) без сброса режима пользователя;
+ * — Watchdog AudioRecord: при серии нулевых/ошибочных чтений > 1.5 с автоматически переоткрывает запись;
+ * — Автообновление PARTIAL_WAKE_LOCK каждые 30 минут — работает стабильно часами при выключенном экране;
+ * — Строго Android 14/15/16+ (API 34+) compliant foregroundServiceType + тихое уведомление с кнопкой «Стоп».
  */
 public class LedBackgroundService extends Service {
 
     public static final String ACTION_START_AUDIO = "app.grisard.led.action.START_AUDIO";
+    public static final String ACTION_RESTART_AUDIO = "app.grisard.led.action.RESTART_AUDIO";
     public static final String ACTION_STOP_AUDIO = "app.grisard.led.action.STOP_AUDIO";
     public static final String ACTION_START_KEEP_ALIVE = "app.grisard.led.action.START_KEEP_ALIVE";
     public static final String ACTION_STOP_KEEP_ALIVE = "app.grisard.led.action.STOP_KEEP_ALIVE";
@@ -75,14 +79,27 @@ public class LedBackgroundService extends Service {
     private static final int SAMPLE_RATE = 44100;
     private static final int CHUNK_SAMPLES = 1024;
     private static final long MIN_AUDIO_EMIT_MS = 34L; // ~29 Гц
-    private static final long WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L; // 6 ч таймаут безопасности
+    private static final long WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L; // 6 ч, продлевается каждые 30 мин
+    private static final long WAKE_LOCK_RENEW_MS = 30L * 60L * 1000L;
+    private static final long VISUALIZER_STALL_MS = 2500L;
+    private static final long VISUALIZER_RESTART_COOLDOWN_MS = 3200L;
+    private static final long RECORD_STALL_MS = 1500L;
+    private static final double NON_ZERO_EPS = 0.008;
 
-    // Опорные частоты Гёрцеля: суб-бас / бочка (40–160 Гц) и голос / инструменты (160–2500 Гц)
-    private static final double[] BASS_FREQS_HZ = new double[] { 55.0, 85.0, 120.0, 155.0 };
-    private static final double[] VOICE_FREQS_HZ = new double[] { 220.0, 420.0, 820.0, 1450.0, 2200.0 };
+    // 3 частотные группы фильтров Гёрцеля: суб-бас (35–140 Гц), голос (180–2600 Гц), верха (2600–8000 Гц)
+    private static final double[] BASS_FREQS_HZ = new double[] { 48.0, 74.0, 105.0, 138.0 };
+    private static final double[] VOICE_FREQS_HZ = new double[] { 220.0, 460.0, 920.0, 1650.0, 2400.0 };
+    private static final double[] HIGH_FREQS_HZ = new double[] { 3200.0, 5000.0, 7200.0 };
 
     public interface ServiceCallbacks {
-        void onAudioFrame(double bassEnergy, double voiceEnergy, double broadband, String tier);
+        void onAudioFrame(
+            double bassEnergy,
+            double voiceEnergy,
+            double highEnergy,
+            double broadband,
+            String tier
+        );
+        void onAudioHealth(String status, int restarts);
         void onAudioStopped(@Nullable String reason);
         void onBackgroundTick(String mode, long timestampMs);
         void onStoppedByUser();
@@ -99,7 +116,6 @@ public class LedBackgroundService extends Service {
         return serviceActive;
     }
 
-    /** Проверяет, допустим ли запуск Foreground Service для выбранной задачи на текущей версии Android. */
     public static boolean canStartForegroundFor(Context ctx, String audioMode, String keepAliveMode) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             return true;
@@ -139,7 +155,6 @@ public class LedBackgroundService extends Service {
             }
         }
 
-        // Если активен только keep-alive (динамика/таймер), достаточно CONNECTED_DEVICE
         if (fgsType == 0 && !KEEP_NONE.equals(keepAliveMode) && hasBle) {
             fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
         }
@@ -148,8 +163,10 @@ public class LedBackgroundService extends Service {
     }
 
     private final AtomicBoolean pcmRunning = new AtomicBoolean(false);
-    private String currentAudioMode = AUDIO_NONE;
-    private String currentKeepAliveMode = KEEP_NONE;
+    private final Object visualizerLock = new Object();
+
+    private volatile String currentAudioMode = AUDIO_NONE;
+    private volatile String currentKeepAliveMode = KEEP_NONE;
     private String currentKeepAliveLabel = null;
     private long currentTickIntervalMs = 75L;
 
@@ -161,9 +178,19 @@ public class LedBackgroundService extends Service {
 
     private ScheduledExecutorService tickExecutor;
     private ScheduledFuture<?> tickFuture;
+    private ScheduledExecutorService watchdogExecutor;
+    private ScheduledFuture<?> watchdogFuture;
 
     private PowerManager.WakeLock wakeLock;
+    private long lastWakeLockRenewMs = 0L;
     private boolean foregroundPromoted = false;
+
+    // Watchdog-телеметрия аудиопотока
+    private volatile long lastAudioCallbackMs = 0L;
+    private volatile long lastNonZeroAudioMs = 0L;
+    private volatile long lastAudioRestartMs = 0L;
+    private volatile int audioRestartCount = 0;
+    private volatile String lastHealthStatus = "active";
 
     @Nullable
     @Override
@@ -209,11 +236,19 @@ public class LedBackgroundService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (ACTION_RESTART_AUDIO.equals(action)) {
+            if (AUDIO_VISUALIZER.equals(currentAudioMode)) {
+                restartVisualizerSafely();
+            } else if (AUDIO_MICROPHONE.equals(currentAudioMode)) {
+                restartMicrophoneSafely();
+            }
+            return START_NOT_STICKY;
+        }
+
         if (ACTION_START_AUDIO.equals(action)) {
             String requestedMode = intent.getStringExtra(EXTRA_AUDIO_MODE);
             if (requestedMode == null) requestedMode = AUDIO_VISUALIZER;
 
-            // Освобождаем предыдущий аудио-источник перед переключением
             stopAudioInternal(null);
             currentAudioMode = requestedMode;
 
@@ -228,6 +263,11 @@ public class LedBackgroundService extends Service {
 
             acquireWakeLock();
             serviceActive = true;
+            long now = System.currentTimeMillis();
+            lastAudioCallbackMs = now;
+            lastNonZeroAudioMs = now;
+            emitHealthIfChanged("active");
+            ensureWatchdogStarted();
 
             if (AUDIO_VISUALIZER.equals(requestedMode)) {
                 startVisualizerInternal();
@@ -239,11 +279,7 @@ public class LedBackgroundService extends Service {
                 if (resultCode != Activity.RESULT_OK || resultData == null) {
                     currentAudioMode = AUDIO_NONE;
                     notifyAudioStopped("Захват звука устройства отменён пользователем.");
-                    if (KEEP_NONE.equals(currentKeepAliveMode)) {
-                        stopEverythingAndSelf(false, null);
-                    } else {
-                        promoteOrUpdateForeground();
-                    }
+                    finishIfIdle();
                     return START_NOT_STICKY;
                 }
                 startPlaybackCaptureInternal(resultCode, resultData);
@@ -270,6 +306,7 @@ public class LedBackgroundService extends Service {
 
             acquireWakeLock();
             serviceActive = true;
+            ensureWatchdogStarted();
             startKeepAliveTicker();
             return START_NOT_STICKY;
         }
@@ -277,9 +314,6 @@ public class LedBackgroundService extends Service {
         return START_NOT_STICKY;
     }
 
-    /**
-     * Поднимает сервис в Foreground (или обновляет тип/уведомление) строго по правилам Android 14/15/16+.
-     */
     private boolean promoteOrUpdateForeground() {
         ensureChannel();
         Notification notification = buildNotification();
@@ -296,7 +330,6 @@ public class LedBackgroundService extends Service {
         } catch (SecurityException se) {
             return false;
         } catch (Exception e) {
-            // Запасная попытка обновить текст уведомления, если сервис уже был в foreground
             if (foregroundPromoted) {
                 NotificationManager nm = getSystemService(NotificationManager.class);
                 if (nm != null) {
@@ -308,6 +341,88 @@ public class LedBackgroundService extends Service {
         }
     }
 
+    /**
+     * Периодический 1 Гц watchdog:
+     * 1) Продлевает PARTIAL_WAKE_LOCK каждые 30 минут (для многочасовой работы в фоне);
+     * 2) Отслеживает залипание Visualizer(0) при активной музыке (AudioManager.isMusicActive())
+     *    или отсутствии FFT-колбэков >= 2.5 с и мягко пересоздаёт Visualizer без сброса режима.
+     */
+    private void ensureWatchdogStarted() {
+        if (watchdogExecutor == null || watchdogExecutor.isShutdown()) {
+            watchdogExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "GrisardAudioWatchdog");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        if (watchdogFuture != null && !watchdogFuture.isCancelled()) return;
+
+        watchdogFuture = watchdogExecutor.scheduleAtFixedRate(
+            this::runWatchdogStep,
+            1500L,
+            1000L,
+            TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void runWatchdogStep() {
+        if (!serviceActive) return;
+        long now = System.currentTimeMillis();
+
+        // 1. Продление WakeLock для стабильной многочасовой работы с выключенным экраном
+        if (now - lastWakeLockRenewMs >= WAKE_LOCK_RENEW_MS) {
+            acquireWakeLock();
+        }
+
+        // 2. Watchdog Visualizer(0)
+        if (AUDIO_VISUALIZER.equals(currentAudioMode)) {
+            boolean noCallbacks = (now - lastAudioCallbackMs) >= VISUALIZER_STALL_MS;
+            boolean musicPlaying = isSystemMusicActive();
+            boolean silentWhileMusic = musicPlaying && (now - lastNonZeroAudioMs) >= VISUALIZER_STALL_MS;
+
+            if ((noCallbacks || silentWhileMusic) && (now - lastAudioRestartMs) >= VISUALIZER_RESTART_COOLDOWN_MS) {
+                restartVisualizerSafely();
+            } else if (!musicPlaying && (now - lastNonZeroAudioMs) >= VISUALIZER_STALL_MS) {
+                emitHealthIfChanged("silent");
+            }
+        }
+    }
+
+    private boolean isSystemMusicActive() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            return am != null && am.isMusicActive();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void restartVisualizerSafely() {
+        if (!AUDIO_VISUALIZER.equals(currentAudioMode)) return;
+        lastAudioRestartMs = System.currentTimeMillis();
+        audioRestartCount += 1;
+        emitHealthIfChanged("restarting");
+
+        releaseVisualizerOnly();
+        boolean ok = openVisualizer();
+        if (ok) {
+            long now = System.currentTimeMillis();
+            lastAudioCallbackMs = now;
+            lastNonZeroAudioMs = now;
+            emitHealthIfChanged("active");
+        }
+    }
+
+    private void restartMicrophoneSafely() {
+        if (!AUDIO_MICROPHONE.equals(currentAudioMode)) return;
+        lastAudioRestartMs = System.currentTimeMillis();
+        audioRestartCount += 1;
+        emitHealthIfChanged("restarting");
+        stopAudioInternal(null);
+        currentAudioMode = AUDIO_MICROPHONE;
+        startMicrophoneInternal();
+    }
+
     private void startVisualizerInternal() {
         if (!hasRecordAudioPermission(this)) {
             currentAudioMode = AUDIO_NONE;
@@ -316,103 +431,159 @@ public class LedBackgroundService extends Service {
             return;
         }
 
-        try {
-            Visualizer vis = new Visualizer(0);
-            int[] range = Visualizer.getCaptureSizeRange();
-            int captureSize = range.length >= 2 ? Math.min(1024, range[1]) : 512;
-            vis.setCaptureSize(captureSize);
-            vis.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED);
-
-            int maxRate = Visualizer.getMaxCaptureRate();
-            int rateMilliHz = Math.min(maxRate, 28000);
-
-            vis.setDataCaptureListener(
-                new Visualizer.OnDataCaptureListener() {
-                    @Override
-                    public void onWaveFormDataCapture(Visualizer v, byte[] waveform, int samplingRate) {
-                        // Используем только FFT
-                    }
-
-                    @Override
-                    public void onFftDataCapture(Visualizer v, byte[] fft, int samplingRateMilliHz) {
-                        if (fft == null || fft.length < 8) return;
-                        double sampleRateHz = Math.max(8000.0, samplingRateMilliHz / 1000.0);
-                        int binsCount = fft.length / 2;
-                        double binHz = sampleRateHz / fft.length;
-
-                        int bassStart = Math.max(1, (int) Math.floor(40.0 / binHz));
-                        int bassEnd = Math.min(
-                            binsCount - 1,
-                            Math.max(bassStart + 1, (int) Math.ceil(160.0 / binHz))
-                        );
-                        int voiceStart = Math.min(binsCount - 1, Math.max(bassEnd + 1, (int) Math.floor(160.0 / binHz)));
-                        int voiceEnd = Math.min(
-                            binsCount - 1,
-                            Math.max(voiceStart + 1, (int) Math.ceil(2500.0 / binHz))
-                        );
-                        int fullEnd = Math.min(
-                            binsCount - 1,
-                            Math.max(voiceEnd + 1, (int) Math.ceil(6000.0 / binHz))
-                        );
-
-                        double bassSum = 0.0;
-                        double bassWeights = 0.0;
-                        for (int k = bassStart; k <= bassEnd; k++) {
-                            double mag = Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
-                            double w = (k == bassStart) ? 1.35 : 1.0;
-                            bassSum += mag * w;
-                            bassWeights += w;
-                        }
-                        double bassNorm = bassWeights > 0 ? bassSum / bassWeights : 0.0;
-
-                        double voiceSum = 0.0;
-                        int voiceCount = 0;
-                        for (int k = voiceStart; k <= voiceEnd; k++) {
-                            voiceSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
-                            voiceCount++;
-                        }
-                        double voiceNorm = voiceCount > 0 ? voiceSum / voiceCount : 0.0;
-
-                        double fullSum = 0.0;
-                        int fullCount = 0;
-                        for (int k = bassStart; k <= fullEnd; k++) {
-                            fullSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
-                            fullCount++;
-                        }
-                        double fullNorm = fullCount > 0 ? fullSum / fullCount : bassNorm;
-
-                        double bassEnergy = Math.min(1.0, Math.log1p(bassNorm * 3.4) / Math.log(4.4));
-                        double voiceEnergy = Math.min(1.0, Math.log1p(voiceNorm * 3.6) / Math.log(4.6));
-                        double broadband = Math.min(1.0, Math.log1p(fullNorm * 3.8) / Math.log(4.8));
-
-                        ServiceCallbacks cb = callbacks;
-                        if (cb != null) {
-                            cb.onAudioFrame(bassEnergy, voiceEnergy, broadband, AUDIO_VISUALIZER);
-                        }
-                    }
-                },
-                rateMilliHz,
-                false,
-                true
-            );
-
-            vis.setEnabled(true);
-            this.visualizer = vis;
-        } catch (Exception e) {
+        if (!openVisualizer()) {
             currentAudioMode = AUDIO_NONE;
-            notifyAudioStopped("Не удалось запустить Visualizer(0): " + e.getMessage());
+            notifyAudioStopped("Не удалось запустить Visualizer(0).");
             finishIfIdle();
         }
     }
 
-    private void startMicrophoneInternal() {
-        if (!hasRecordAudioPermission(this)) {
-            currentAudioMode = AUDIO_NONE;
-            notifyAudioStopped("Нет разрешения RECORD_AUDIO для микрофона.");
-            finishIfIdle();
-            return;
+    private void releaseVisualizerOnly() {
+        synchronized (visualizerLock) {
+            if (visualizer != null) {
+                try {
+                    visualizer.setEnabled(false);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+                try {
+                    visualizer.release();
+                } catch (Exception ignored) {
+                    // ignore
+                }
+                visualizer = null;
+            }
         }
+    }
 
+    private boolean openVisualizer() {
+        synchronized (visualizerLock) {
+            releaseVisualizerOnly();
+            try {
+                Visualizer vis = new Visualizer(0);
+                int[] range = Visualizer.getCaptureSizeRange();
+                int captureSize = range.length >= 2 ? Math.min(1024, range[1]) : 512;
+                vis.setCaptureSize(captureSize);
+                vis.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED);
+
+                int maxRate = Visualizer.getMaxCaptureRate();
+                int rateMilliHz = Math.min(maxRate, 28000);
+
+                vis.setDataCaptureListener(
+                    new Visualizer.OnDataCaptureListener() {
+                        @Override
+                        public void onWaveFormDataCapture(Visualizer v, byte[] waveform, int samplingRate) {}
+
+                        @Override
+                        public void onFftDataCapture(Visualizer v, byte[] fft, int samplingRateMilliHz) {
+                            if (fft == null || fft.length < 8) return;
+                            long now = System.currentTimeMillis();
+                            lastAudioCallbackMs = now;
+
+                            double sampleRateHz = Math.max(8000.0, samplingRateMilliHz / 1000.0);
+                            int binsCount = fft.length / 2;
+                            double binHz = sampleRateHz / fft.length;
+
+                            int bassStart = Math.max(1, (int) Math.floor(35.0 / binHz));
+                            int bassEnd = Math.min(
+                                binsCount - 1,
+                                Math.max(bassStart + 1, (int) Math.ceil(140.0 / binHz))
+                            );
+                            int voiceStart = Math.min(
+                                binsCount - 1,
+                                Math.max(bassEnd + 1, (int) Math.floor(180.0 / binHz))
+                            );
+                            int voiceEnd = Math.min(
+                                binsCount - 1,
+                                Math.max(voiceStart + 1, (int) Math.ceil(2600.0 / binHz))
+                            );
+                            int highStart = Math.min(
+                                binsCount - 1,
+                                Math.max(voiceEnd + 1, (int) Math.floor(2600.0 / binHz))
+                            );
+                            int highEnd = Math.min(
+                                binsCount - 1,
+                                Math.max(highStart + 1, (int) Math.ceil(8000.0 / binHz))
+                            );
+
+                            double bassSum = 0.0;
+                            double bassWeights = 0.0;
+                            for (int k = bassStart; k <= bassEnd; k++) {
+                                double mag = Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
+                                double w = (k == bassStart) ? 1.4 : 1.0;
+                                bassSum += mag * w;
+                                bassWeights += w;
+                            }
+                            double bassNorm = bassWeights > 0 ? bassSum / bassWeights : 0.0;
+
+                            double voiceSum = 0.0;
+                            int voiceCount = 0;
+                            for (int k = voiceStart; k <= voiceEnd; k++) {
+                                voiceSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
+                                voiceCount++;
+                            }
+                            double voiceNorm = voiceCount > 0 ? voiceSum / voiceCount : 0.0;
+
+                            double highSum = 0.0;
+                            int highCount = 0;
+                            for (int k = highStart; k <= highEnd; k++) {
+                                highSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
+                                highCount++;
+                            }
+                            double highNorm = highCount > 0 ? highSum / highCount : 0.0;
+
+                            double fullSum = 0.0;
+                            int fullCount = 0;
+                            for (int k = bassStart; k <= highEnd; k++) {
+                                fullSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
+                                fullCount++;
+                            }
+                            double fullNorm = fullCount > 0 ? fullSum / fullCount : bassNorm;
+
+                            double bassEnergy = Math.min(1.0, Math.log1p(bassNorm * 3.5) / Math.log(4.5));
+                            double voiceEnergy = Math.min(1.0, Math.log1p(voiceNorm * 3.6) / Math.log(4.6));
+                            double highEnergy = Math.min(1.0, Math.log1p(highNorm * 4.2) / Math.log(5.2));
+                            double broadband = Math.min(1.0, Math.log1p(fullNorm * 3.8) / Math.log(4.8));
+
+                            if (
+                                bassEnergy > NON_ZERO_EPS ||
+                                voiceEnergy > NON_ZERO_EPS ||
+                                highEnergy > NON_ZERO_EPS ||
+                                broadband > NON_ZERO_EPS
+                            ) {
+                                lastNonZeroAudioMs = now;
+                                emitHealthIfChanged("active");
+                            }
+
+                            ServiceCallbacks cb = callbacks;
+                            if (cb != null) {
+                                cb.onAudioFrame(
+                                    bassEnergy,
+                                    voiceEnergy,
+                                    highEnergy,
+                                    broadband,
+                                    AUDIO_VISUALIZER
+                                );
+                            }
+                        }
+                    },
+                    rateMilliHz,
+                    false,
+                    true
+                );
+
+                vis.setEnabled(true);
+                this.visualizer = vis;
+                return true;
+            } catch (Exception e) {
+                releaseVisualizerOnly();
+                return false;
+            }
+        }
+    }
+
+    @Nullable
+    private AudioRecord createMicrophoneRecord() {
         int minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -420,7 +591,6 @@ public class LedBackgroundService extends Service {
         );
         int bufBytes = Math.max(minBuf * 2, CHUNK_SAMPLES * 4);
 
-        // Предпочитаем UNPROCESSED или VOICE_RECOGNITION (меньше агрессивного AGC/шумодава), резерв — MIC
         int[] candidateSources = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
             ? new int[] {
                 MediaRecorder.AudioSource.UNPROCESSED,
@@ -432,7 +602,6 @@ public class LedBackgroundService extends Service {
                 MediaRecorder.AudioSource.MIC,
             };
 
-        AudioRecord created = null;
         for (int src : candidateSources) {
             try {
                 AudioRecord candidate = new AudioRecord(
@@ -443,15 +612,65 @@ public class LedBackgroundService extends Service {
                     bufBytes
                 );
                 if (candidate.getState() == AudioRecord.STATE_INITIALIZED) {
-                    created = candidate;
-                    break;
+                    return candidate;
                 }
                 candidate.release();
             } catch (Exception ignored) {
                 // пробуем следующий источник
             }
         }
+        return null;
+    }
 
+    @Nullable
+    private AudioRecord createPlaybackAudioRecord(MediaProjection projection) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || projection == null) return null;
+        try {
+            AudioPlaybackCaptureConfiguration config =
+                new AudioPlaybackCaptureConfiguration.Builder(projection)
+                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .build();
+
+            AudioFormat format = new AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .build();
+
+            int minBuf = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            );
+            int bufBytes = Math.max(minBuf * 2, CHUNK_SAMPLES * 4);
+
+            AudioRecord rec = new AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufBytes)
+                .setAudioPlaybackCaptureConfig(config)
+                .build();
+
+            if (rec.getState() == AudioRecord.STATE_INITIALIZED) {
+                return rec;
+            }
+            rec.release();
+        } catch (Exception ignored) {
+            // ignore
+        }
+        return null;
+    }
+
+    private void startMicrophoneInternal() {
+        if (!hasRecordAudioPermission(this)) {
+            currentAudioMode = AUDIO_NONE;
+            notifyAudioStopped("Нет разрешения RECORD_AUDIO для микрофона.");
+            finishIfIdle();
+            return;
+        }
+
+        AudioRecord created = createMicrophoneRecord();
         if (created == null) {
             currentAudioMode = AUDIO_NONE;
             notifyAudioStopped("Не удалось открыть микрофон (AudioRecord).");
@@ -463,6 +682,7 @@ public class LedBackgroundService extends Service {
             audioRecord = created;
             pcmRunning.set(true);
             audioRecord.startRecording();
+            emitHealthIfChanged("active");
 
             captureThread = new Thread(
                 () -> runPcmCaptureLoop(AUDIO_MICROPHONE, true),
@@ -519,40 +739,17 @@ public class LedBackgroundService extends Service {
             };
             mediaProjection.registerCallback(projectionCallback, new Handler(Looper.getMainLooper()));
 
-            AudioPlaybackCaptureConfiguration config =
-                new AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
-                    .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                    .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                    .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build();
-
-            AudioFormat format = new AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(SAMPLE_RATE)
-                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                .build();
-
-            int minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            );
-            int bufBytes = Math.max(minBuf * 2, CHUNK_SAMPLES * 4);
-
-            audioRecord = new AudioRecord.Builder()
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(bufBytes)
-                .setAudioPlaybackCaptureConfig(config)
-                .build();
-
-            if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+            AudioRecord rec = createPlaybackAudioRecord(mediaProjection);
+            if (rec == null) {
                 stopAudioInternal("Не удалось инициализировать AudioRecord для захвата.");
                 finishIfIdle();
                 return;
             }
 
+            audioRecord = rec;
             pcmRunning.set(true);
             audioRecord.startRecording();
+            emitHealthIfChanged("active");
 
             captureThread = new Thread(
                 () -> runPcmCaptureLoop(AUDIO_PLAYBACK_CAPTURE, false),
@@ -570,30 +767,62 @@ public class LedBackgroundService extends Service {
     }
 
     /**
-     * Общий PCM-16 цикл анализа на выделенном потоке (< 0.4% CPU):
-     * — Считает суб-бас 40–160 Гц (бочка), голосовой диапазон 160–2500 Гц (речь/вокал/колонки) и общий RMS;
-     * — Для микрофона применяет мягкую логарифмическую кривую чувствительности, чтобы уверенно ловить
-     *   и спокойный разговор в комнате, и громкую музыку с колонок без клиппинга.
+     * PCM-16 цикл анализа с автоперезапуском AudioRecord при серии нулевых/ошибочных чтений > 1.5 с:
+     * считает суб-бас (35–140 Гц), голос/середину (180–2600 Гц), верха (2600–8000 Гц) и RMS.
      */
     private void runPcmCaptureLoop(String tier, boolean isMicrophone) {
         final short[] pcm = new short[CHUNK_SAMPLES];
         final double[] bassCoeffs = buildGoertzelCoeffs(BASS_FREQS_HZ, SAMPLE_RATE);
         final double[] voiceCoeffs = buildGoertzelCoeffs(VOICE_FREQS_HZ, SAMPLE_RATE);
+        final double[] highCoeffs = buildGoertzelCoeffs(HIGH_FREQS_HZ, SAMPLE_RATE);
 
         long lastEmitMs = 0L;
+        long errorSinceMs = 0L;
 
         while (pcmRunning.get()) {
             AudioRecord rec = audioRecord;
             if (rec == null) break;
 
-            int read = rec.read(pcm, 0, pcm.length, AudioRecord.READ_BLOCKING);
-            if (read <= 0) continue;
+            int read;
+            try {
+                read = rec.read(pcm, 0, pcm.length, AudioRecord.READ_BLOCKING);
+            } catch (Exception e) {
+                read = -1;
+            }
 
             long nowMs = System.currentTimeMillis();
+
+            if (read <= 0) {
+                if (errorSinceMs == 0L) {
+                    errorSinceMs = nowMs;
+                }
+                if (nowMs - errorSinceMs >= RECORD_STALL_MS) {
+                    errorSinceMs = 0L;
+                    if (!reopenAudioRecordInline(isMicrophone)) {
+                        try {
+                            Thread.sleep(250);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                } else {
+                    try {
+                        Thread.sleep(45);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            errorSinceMs = 0L;
+            lastAudioCallbackMs = nowMs;
+
             if (nowMs - lastEmitMs < MIN_AUDIO_EMIT_MS) continue;
             lastEmitMs = nowMs;
 
-            // Удаляем возможный DC-offset микрофона и вычисляем RMS
             double mean = 0.0;
             for (int i = 0; i < read; i++) {
                 mean += pcm[i];
@@ -609,26 +838,88 @@ public class LedBackgroundService extends Service {
 
             double bassAvg = computeGoertzelBand(pcm, read, mean, bassCoeffs);
             double voiceAvg = computeGoertzelBand(pcm, read, mean, voiceCoeffs);
+            double highAvg = computeGoertzelBand(pcm, read, mean, highCoeffs);
 
             double bassEnergy;
             double voiceEnergy;
+            double highEnergy;
             double broadband;
 
             if (isMicrophone) {
-                // Повышенное усиление + мягкая лог-компрессия для голоса и колонок в комнате
-                bassEnergy = Math.min(1.0, Math.log1p(bassAvg * 14.0) / Math.log(15.0));
+                bassEnergy = Math.min(1.0, Math.log1p(bassAvg * 14.5) / Math.log(15.5));
                 voiceEnergy = Math.min(1.0, Math.log1p(voiceAvg * 24.0) / Math.log(25.0));
+                highEnergy = Math.min(1.0, Math.log1p(highAvg * 28.0) / Math.log(29.0));
                 broadband = Math.min(1.0, Math.log1p(rms * 11.5) / Math.log(12.5));
             } else {
-                bassEnergy = Math.min(1.0, Math.max(0.0, bassAvg * 2.8));
+                bassEnergy = Math.min(1.0, Math.max(0.0, bassAvg * 2.9));
                 voiceEnergy = Math.min(1.0, Math.max(0.0, voiceAvg * 3.2));
+                highEnergy = Math.min(1.0, Math.max(0.0, highAvg * 4.4));
                 broadband = Math.min(1.0, Math.max(0.0, rms * 2.4));
+            }
+
+            if (
+                bassEnergy > NON_ZERO_EPS ||
+                voiceEnergy > NON_ZERO_EPS ||
+                highEnergy > NON_ZERO_EPS ||
+                broadband > NON_ZERO_EPS
+            ) {
+                lastNonZeroAudioMs = nowMs;
+                emitHealthIfChanged("active");
             }
 
             ServiceCallbacks cb = callbacks;
             if (cb != null) {
-                cb.onAudioFrame(bassEnergy, voiceEnergy, broadband, tier);
+                cb.onAudioFrame(bassEnergy, voiceEnergy, highEnergy, broadband, tier);
             }
+        }
+    }
+
+    private boolean reopenAudioRecordInline(boolean isMicrophone) {
+        if (!pcmRunning.get()) return false;
+        audioRestartCount += 1;
+        emitHealthIfChanged("restarting");
+
+        AudioRecord old = audioRecord;
+        audioRecord = null;
+        if (old != null) {
+            try {
+                old.stop();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            try {
+                old.release();
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+
+        AudioRecord fresh = isMicrophone
+            ? createMicrophoneRecord()
+            : createPlaybackAudioRecord(mediaProjection);
+        if (fresh == null) return false;
+
+        try {
+            fresh.startRecording();
+            audioRecord = fresh;
+            emitHealthIfChanged("active");
+            return true;
+        } catch (Exception e) {
+            try {
+                fresh.release();
+            } catch (Exception ignored) {
+                // ignore
+            }
+            return false;
+        }
+    }
+
+    private void emitHealthIfChanged(String nextStatus) {
+        if (nextStatus.equals(lastHealthStatus) && !"restarting".equals(nextStatus)) return;
+        lastHealthStatus = nextStatus;
+        ServiceCallbacks cb = callbacks;
+        if (cb != null) {
+            cb.onAudioHealth(nextStatus, audioRestartCount);
         }
     }
 
@@ -701,20 +992,7 @@ public class LedBackgroundService extends Service {
 
     private void stopAudioInternal(@Nullable String reason) {
         pcmRunning.set(false);
-
-        if (visualizer != null) {
-            try {
-                visualizer.setEnabled(false);
-            } catch (Exception ignored) {
-                // ignore
-            }
-            try {
-                visualizer.release();
-            } catch (Exception ignored) {
-                // ignore
-            }
-            visualizer = null;
-        }
+        releaseVisualizerOnly();
 
         if (captureThread != null) {
             captureThread.interrupt();
@@ -771,6 +1049,14 @@ public class LedBackgroundService extends Service {
         stopAudioInternal(audioReason);
         stopKeepAliveInternal();
 
+        if (watchdogFuture != null) {
+            watchdogFuture.cancel(false);
+            watchdogFuture = null;
+        }
+        if (watchdogExecutor != null) {
+            watchdogExecutor.shutdownNow();
+            watchdogExecutor = null;
+        }
         if (tickExecutor != null) {
             tickExecutor.shutdownNow();
             tickExecutor = null;
@@ -817,6 +1103,7 @@ public class LedBackgroundService extends Service {
             }
             if (wakeLock != null) {
                 wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                lastWakeLockRenewMs = System.currentTimeMillis();
             }
         } catch (Exception ignored) {
             // ignore

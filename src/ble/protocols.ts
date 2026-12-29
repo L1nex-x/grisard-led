@@ -259,7 +259,7 @@ export function buildBrightnessPacket(
   brightnessPct: number,
   channelOrder: ChannelOrder,
 ): number[] {
-  const br = clampPercent(brightnessPct, 1, 100);
+  const br = clampPercent(brightnessPct, 0, 100);
   if (protocol === 'elk-bledom') {
     return [0x7e, 0x00, 0x01, br, 0x00, 0x00, 0x00, 0x00, 0xef];
   }

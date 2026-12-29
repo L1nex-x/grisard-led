@@ -98,4 +98,8 @@ export interface BleStateSnapshot {
   keepAliveCount: number;
   /** Текущая попытка тихого переподключения (0 = связь стабильна) */
   reconnectAttempt: number;
+  /** Сколько раз связь или очередь BLE была автоматически восстановлена в текущей сессии */
+  recoveriesCount: number;
+  /** Счётчик таймаутов записи BLE (защита от дедлока GATT) */
+  writeTimeouts: number;
 }

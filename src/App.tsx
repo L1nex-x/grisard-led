@@ -6,7 +6,12 @@ import {
   isNativeSystemAudioSupported,
   SystemAudio,
 } from './audio/systemAudio';
-import type { AudioSourceKind, MusicPaletteId, MusicSubMode } from './audio/types';
+import type {
+  AudioSourceKind,
+  MusicPaletteId,
+  MusicSubMode,
+  MusicTuningConfig,
+} from './audio/types';
 import { bleManager } from './ble/BleManager';
 import { sampleCircadianFrame } from './ble/circadianEngine';
 import { customDynamicEngine } from './ble/dynamicEngine';
@@ -29,6 +34,7 @@ import { DynamicPanel } from './components/DynamicPanel';
 import { LightStage } from './components/LightStage';
 import { type DockTab, ModeRail } from './components/ModeRail';
 import { MusicPanel } from './components/MusicPanel';
+import { MusicTuningSheet } from './components/MusicTuningSheet';
 import { PhotoPaletteSheet } from './components/PhotoPaletteSheet';
 import { PowerKey } from './components/PowerKey';
 import { type ActiveCircadianView, ScenesPanel } from './components/ScenesPanel';
@@ -107,6 +113,8 @@ export default function App() {
   const [timerSheetMounted, setTimerSheetMounted] = useState(false);
   const [photoSheetOpen, setPhotoSheetOpen] = useState(false);
   const [photoSheetMounted, setPhotoSheetMounted] = useState(false);
+  const [tuningSheetOpen, setTuningSheetOpen] = useState(false);
+  const [tuningSheetMounted, setTuningSheetMounted] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
 
   // Циркадная программа (Засыпание / Рассвет)
@@ -192,6 +200,7 @@ export default function App() {
     audioEngine.setSubMode(state.musicSubMode);
     audioEngine.setPalette(state.musicPalette);
     audioEngine.setSensitivity(state.musicSensitivity);
+    audioEngine.setTuning(state.musicTuning);
     audioEngine.updateRuntimeParams({
       baseColor: state.color,
       baseBrightness: state.brightness,
@@ -201,6 +210,7 @@ export default function App() {
     state.musicSubMode,
     state.musicPalette,
     state.musicSensitivity,
+    state.musicTuning,
     state.color,
     state.brightness,
     state.customSwatches,
@@ -271,6 +281,7 @@ export default function App() {
     }
 
     bleManager.resetStreamDeadband();
+    bleManager.setStreamActive(true);
     const totalMs = Math.max(1000, circadianSession.endsAtMs - circadianSession.startedAtMs);
 
     const tick = (forceSend: boolean) => {
@@ -325,6 +336,7 @@ export default function App() {
     const id = window.setInterval(() => tick(false), 1000);
     return () => {
       circadianTickRef.current = null;
+      bleManager.setStreamActive(false);
       window.clearInterval(id);
     };
   }, [circadianSession, state.mode, state.power, showToast]);
@@ -405,6 +417,10 @@ export default function App() {
         setUpdateSheetTarget(null);
         return true;
       }
+      if (tuningSheetOpen) {
+        setTuningSheetOpen(false);
+        return true;
+      }
       if (photoSheetOpen) {
         setPhotoSheetOpen(false);
         return true;
@@ -419,7 +435,7 @@ export default function App() {
       }
       return false;
     });
-  }, [deviceSheetOpen, timerSheetOpen, photoSheetOpen, updateSheetTarget]);
+  }, [deviceSheetOpen, timerSheetOpen, photoSheetOpen, tuningSheetOpen, updateSheetTarget]);
 
   // Персистентный обратный отсчёт таймера + мягкое затухание за последние 2 минуты
   const activeTimerEndAt = state.activeTimer?.endAtMs ?? null;
@@ -1095,6 +1111,35 @@ export default function App() {
     setState((prev) => ({ ...prev, musicSensitivity: val }));
   }, []);
 
+  const handleTuningLiveChange = useCallback((patch: Partial<MusicTuningConfig>) => {
+    audioEngine.setTuningLive(patch);
+  }, []);
+
+  const handleTuningCommitChange = useCallback((patch: Partial<MusicTuningConfig>) => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    audioEngine.setTuning(patch);
+    setState((prev) => ({
+      ...prev,
+      musicTuning: { ...prev.musicTuning, ...patch },
+    }));
+  }, []);
+
+  const handleApplyTuningPreset = useCallback(
+    (tuning: MusicTuningConfig, label: string) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      audioEngine.setTuning(tuning);
+      setState((prev) => ({ ...prev, musicTuning: { ...tuning } }));
+      showToast(`Профиль: ${label}`);
+    },
+    [showToast],
+  );
+
+  const handleOpenTuningSheet = useCallback(() => {
+    setTuningSheetMounted(true);
+    setTuningSheetOpen(true);
+  }, []);
+  const handleCloseTuningSheet = useCallback(() => setTuningSheetOpen(false), []);
+
   const handleRetryAudioSource = useCallback(() => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     const preferDemo =
@@ -1434,6 +1479,7 @@ export default function App() {
               onRetrySource={handleRetryAudioSource}
               onStartPlaybackCapture={handleStartPlaybackCapture}
               onStartDemoBeat={handleStartDemoBeat}
+              onOpenTuningSheet={handleOpenTuningSheet}
             />
           </div>
 
@@ -1475,6 +1521,7 @@ export default function App() {
             open={deviceSheetOpen}
             onClose={handleCloseDeviceSheet}
             ble={ble}
+            audio={audio}
             currentColor={state.color}
             brightness={state.brightness}
             channelOrder={state.channelOrder}
@@ -1510,6 +1557,17 @@ export default function App() {
             onClose={handleClosePhotoSheet}
             onApplyColor={handleApplyPhotoColor}
             onSendToDynamic={handlePhotoToDynamic}
+          />
+        ) : null}
+
+        {tuningSheetMounted ? (
+          <MusicTuningSheet
+            open={tuningSheetOpen}
+            onClose={handleCloseTuningSheet}
+            tuning={state.musicTuning}
+            onLiveChange={handleTuningLiveChange}
+            onCommitChange={handleTuningCommitChange}
+            onApplyPreset={handleApplyTuningPreset}
           />
         ) : null}
 

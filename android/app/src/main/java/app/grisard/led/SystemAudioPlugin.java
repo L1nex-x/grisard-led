@@ -26,12 +26,11 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 /**
- * Нативный Capacitor-плагин Grisard LED v1.4.0:
- * — Управляет единым Foreground Service (LedBackgroundService) для работы в фоне и при выключенном экране;
- * — Нативный захват звука устройства (Visualizer(0) + Android 10+ AudioPlaybackCapture);
- * — Нативный захват микрофона/голоса (AudioRecord 16-bit PCM: суб-бас 40–160 Гц + голос 160–2500 Гц + RMS);
- * — Фоновый тикер для кастомной Динамики, Засыпания/Рассвета и Таймера;
- * — Проверка и запрос отключения оптимизации батареи + мягкий запрос POST_NOTIFICATIONS (Android 13+).
+ * Нативный Capacitor-плагин Grisard LED v1.5.0:
+ * — Управляет самовосстанавливающимся LedBackgroundService (суб-бас 35–140 Гц, голос 180–2600 Гц,
+ *   верха 2600–8000 Гц и RMS);
+ * — Поддерживает мягкий перезапуск аудиопотока по запросу JS-watchdog (`restartAudioCapture`);
+ * — Прокидывает диагностический статус потока `audioHealth` (`active | silent | restarting`).
  */
 @CapacitorPlugin(
     name = "SystemAudio",
@@ -57,10 +56,19 @@ public class SystemAudioPlugin extends Plugin {
             public void onAudioFrame(
                 double bassEnergy,
                 double voiceEnergy,
+                double highEnergy,
                 double broadband,
                 String tier
             ) {
-                emitAudioFrame(bassEnergy, voiceEnergy, broadband, tier);
+                emitAudioFrame(bassEnergy, voiceEnergy, highEnergy, broadband, tier);
+            }
+
+            @Override
+            public void onAudioHealth(String status, int restarts) {
+                JSObject ev = new JSObject();
+                ev.put("status", status);
+                ev.put("restarts", restarts);
+                notifyListeners("audioHealth", ev);
             }
 
             @Override
@@ -173,10 +181,28 @@ public class SystemAudioPlugin extends Plugin {
         call.resolve(res);
     }
 
-    /**
-     * Запускает захват глобального выходного микса (Visualizer(0)) через LedBackgroundService
-     * (при backgroundEnabled=true) или напрямую в плагине (если фоновый режим отключён).
-     */
+    /** Мягкий перезапуск текущего нативного аудиопотока по запросу JS-watchdog */
+    @PluginMethod
+    public void restartAudioCapture(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null && LedBackgroundService.isRunning()) {
+            try {
+                Intent restartIntent = new Intent(ctx, LedBackgroundService.class);
+                restartIntent.setAction(LedBackgroundService.ACTION_RESTART_AUDIO);
+                ctx.startService(restartIntent);
+                JSObject out = new JSObject();
+                out.put("restarted", true);
+                call.resolve(out);
+                return;
+            } catch (Exception ignored) {
+                // fallback
+            }
+        }
+        JSObject out = new JSObject();
+        out.put("restarted", false);
+        call.resolve(out);
+    }
+
     @PluginMethod
     public void startVisualizer(PluginCall call) {
         if (getPermissionState("audio") != PermissionState.GRANTED) {
@@ -229,11 +255,10 @@ public class SystemAudioPlugin extends Plugin {
                 call.resolve(out);
                 return;
             } catch (Exception ignored) {
-                // Фоллбэк на локальный Visualizer внутри плагина (без FGS)
+                // Фоллбэк на локальный Visualizer
             }
         }
 
-        // Резервный локальный Visualizer без Foreground Service (если фоновый режим выключен)
         stopServiceAudioOnly();
         try {
             Visualizer vis = new Visualizer(0);
@@ -255,29 +280,33 @@ public class SystemAudioPlugin extends Plugin {
                         int binsCount = fft.length / 2;
                         double binHz = sampleRateHz / fft.length;
 
-                        int bassStart = Math.max(1, (int) Math.floor(40.0 / binHz));
+                        int bassStart = Math.max(1, (int) Math.floor(35.0 / binHz));
                         int bassEnd = Math.min(
                             binsCount - 1,
-                            Math.max(bassStart + 1, (int) Math.ceil(160.0 / binHz))
+                            Math.max(bassStart + 1, (int) Math.ceil(140.0 / binHz))
                         );
                         int voiceStart = Math.min(
                             binsCount - 1,
-                            Math.max(bassEnd + 1, (int) Math.floor(160.0 / binHz))
+                            Math.max(bassEnd + 1, (int) Math.floor(180.0 / binHz))
                         );
                         int voiceEnd = Math.min(
                             binsCount - 1,
-                            Math.max(voiceStart + 1, (int) Math.ceil(2500.0 / binHz))
+                            Math.max(voiceStart + 1, (int) Math.ceil(2600.0 / binHz))
                         );
-                        int fullEnd = Math.min(
+                        int highStart = Math.min(
                             binsCount - 1,
-                            Math.max(voiceEnd + 1, (int) Math.ceil(6000.0 / binHz))
+                            Math.max(voiceEnd + 1, (int) Math.floor(2600.0 / binHz))
+                        );
+                        int highEnd = Math.min(
+                            binsCount - 1,
+                            Math.max(highStart + 1, (int) Math.ceil(8000.0 / binHz))
                         );
 
                         double bassSum = 0.0;
                         double bassWeights = 0.0;
                         for (int k = bassStart; k <= bassEnd; k++) {
                             double mag = Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
-                            double w = (k == bassStart) ? 1.35 : 1.0;
+                            double w = (k == bassStart) ? 1.4 : 1.0;
                             bassSum += mag * w;
                             bassWeights += w;
                         }
@@ -291,19 +320,34 @@ public class SystemAudioPlugin extends Plugin {
                         }
                         double voiceNorm = voiceCount > 0 ? voiceSum / voiceCount : 0.0;
 
+                        double highSum = 0.0;
+                        int highCount = 0;
+                        for (int k = highStart; k <= highEnd; k++) {
+                            highSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
+                            highCount++;
+                        }
+                        double highNorm = highCount > 0 ? highSum / highCount : 0.0;
+
                         double fullSum = 0.0;
                         int fullCount = 0;
-                        for (int k = bassStart; k <= fullEnd; k++) {
+                        for (int k = bassStart; k <= highEnd; k++) {
                             fullSum += Math.hypot(fft[2 * k], fft[2 * k + 1]) / 128.0;
                             fullCount++;
                         }
                         double fullNorm = fullCount > 0 ? fullSum / fullCount : bassNorm;
 
-                        double bassEnergy = Math.min(1.0, Math.log1p(bassNorm * 3.4) / Math.log(4.4));
+                        double bassEnergy = Math.min(1.0, Math.log1p(bassNorm * 3.5) / Math.log(4.5));
                         double voiceEnergy = Math.min(1.0, Math.log1p(voiceNorm * 3.6) / Math.log(4.6));
+                        double highEnergy = Math.min(1.0, Math.log1p(highNorm * 4.2) / Math.log(5.2));
                         double broadband = Math.min(1.0, Math.log1p(fullNorm * 3.8) / Math.log(4.8));
 
-                        emitAudioFrame(bassEnergy, voiceEnergy, broadband, LedBackgroundService.AUDIO_VISUALIZER);
+                        emitAudioFrame(
+                            bassEnergy,
+                            voiceEnergy,
+                            highEnergy,
+                            broadband,
+                            LedBackgroundService.AUDIO_VISUALIZER
+                        );
                     }
                 },
                 rateMilliHz,
@@ -332,10 +376,6 @@ public class SystemAudioPlugin extends Plugin {
         }
     }
 
-    /**
-     * Запускает полностью нативный захват микрофона/голоса (AudioRecord PCM-16) в LedBackgroundService,
-     * чтобы реакция на голос и внешние колонки работала в фоне и при выключенном экране.
-     */
     @PluginMethod
     public void startMicrophone(PluginCall call) {
         if (getPermissionState("audio") != PermissionState.GRANTED) {
@@ -396,7 +436,6 @@ public class SystemAudioPlugin extends Plugin {
         }
     }
 
-    /** Усиленный путь для Android 10+: AudioPlaybackCapture через MediaProjection + LedBackgroundService. */
     @PluginMethod
     public void startPlaybackCapture(PluginCall call) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -486,10 +525,6 @@ public class SystemAudioPlugin extends Plugin {
         }
     }
 
-    /**
-     * Запускает фоновый режим (FGS connectedDevice + PARTIAL_WAKE_LOCK + нативный тикер)
-     * для кастомной Динамики, Засыпания/Рассвета и Таймера погашения.
-     */
     @PluginMethod
     public void startBackgroundKeepAlive(PluginCall call) {
         Context ctx = getContext();
@@ -596,12 +631,16 @@ public class SystemAudioPlugin extends Plugin {
     private void emitAudioFrame(
         double bassEnergy,
         double voiceEnergy,
+        double highEnergy,
         double broadband,
         String tier
     ) {
         long now = System.currentTimeMillis();
         boolean isQuiet =
-            bassEnergy < SILENCE_EPS && voiceEnergy < SILENCE_EPS && broadband < SILENCE_EPS;
+            bassEnergy < SILENCE_EPS &&
+            voiceEnergy < SILENCE_EPS &&
+            highEnergy < SILENCE_EPS &&
+            broadband < SILENCE_EPS;
         if (!isQuiet) {
             silentSinceMs = now;
             silenceNotified = false;
@@ -614,6 +653,7 @@ public class SystemAudioPlugin extends Plugin {
         JSObject payload = new JSObject();
         payload.put("bassEnergy", Math.max(0.0, Math.min(1.0, bassEnergy)));
         payload.put("voiceEnergy", Math.max(0.0, Math.min(1.0, voiceEnergy)));
+        payload.put("highEnergy", Math.max(0.0, Math.min(1.0, highEnergy)));
         payload.put("broadband", Math.max(0.0, Math.min(1.0, broadband)));
         payload.put("tier", tier);
         payload.put("silent", silentWarning || (isQuiet && silenceNotified));

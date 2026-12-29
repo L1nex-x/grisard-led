@@ -1,13 +1,13 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 /**
- * Нативная схема Android v1.4.0 (единый LedBackgroundService, нативный AudioRecord микрофона/голоса,
- * PARTIAL_WAKE_LOCK и фоновые BLE-тикеры). Для обновления со старой оболочки 1.1.0 -> 1.4.0
- * требуется установка подписанного APK; следующие веб-релизы 1.4.x снова придут по OTA.
+ * Нативная схема Android v1.5.0 (4-полосный анализ 35–8000 Гц, авто-перезапуск Visualizer(0) и AudioRecord,
+ * продление PARTIAL_WAKE_LOCK, усиленная защита WebView от паузы). Для обновления с 1.4.0 -> 1.5.0
+ * требуется установка подписанного APK; следующие веб-релизы 1.5.x снова придут по OTA.
  */
-export const NATIVE_SCHEMA_VERSION = '1.4.0';
+export const NATIVE_SCHEMA_VERSION = '1.5.0';
 
 /** Прямой канал OTA на GitHub Pages (HTTP 200 без 302-редиректов и без rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';

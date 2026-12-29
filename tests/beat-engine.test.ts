@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { AudioEngine } from '../src/audio/AudioEngine';
-import { BeatDetector } from '../src/audio/beatDetector';
+import { BeatDetector, punchToDecayMs } from '../src/audio/beatDetector';
 import { DEMO_BPM, sampleDemoBeatEnergies } from '../src/audio/demoBeatSynth';
-import { combineAudioFrameEnergies, parseSystemAudioFrame } from '../src/audio/systemAudio';
+import {
+  combineAudioFrameEnergies,
+  combineBandsForFocus,
+  parseSystemAudioFrame,
+} from '../src/audio/systemAudio';
 import { bleManager, getReconnectDelayMs } from '../src/ble/BleManager';
 import { sampleCircadianFrame } from '../src/ble/circadianEngine';
 import { BleDeadbandFilter } from '../src/ble/deadband';
@@ -79,11 +83,12 @@ import {
   assert.ok(beats >= 6 && beats <= 10, `Expected ~8 beats in 4s at 124 BPM, got ${beats}`);
 }
 
-// 4. Парсинг FFT/PCM фреймов (включая voiceEnergy 160–2500 Гц и nativeMicrophone) от SystemAudioPlugin
+// 4. Парсинг 4-полосных FFT/PCM фреймов (суб-бас, голос 180–2600 Гц, верха 2600–8000 Гц, RMS)
 {
   const visFrame = parseSystemAudioFrame({
     bassEnergy: 0.78,
     voiceEnergy: 0.42,
+    highEnergy: 0.31,
     broadband: 0.54,
     tier: 'visualizer',
     silent: false,
@@ -93,14 +98,16 @@ import {
   assert.equal(visFrame.tier, 'visualizer');
   assert.equal(visFrame.bassEnergy, 0.78);
   assert.equal(visFrame.voiceEnergy, 0.42);
+  assert.equal(visFrame.highEnergy, 0.31);
   assert.equal(visFrame.broadband, 0.54);
   assert.equal(visFrame.silent, false);
-  const visCombined = combineAudioFrameEnergies(visFrame);
-  assert.equal(visCombined.driveEnergy, 0.78, 'Visualizer keeps pure sub-bass drive');
+  const visCombined = combineAudioFrameEnergies(visFrame, 'beat');
+  assert.ok(visCombined.driveEnergy > 0.65, 'Beat focus isolates strong bass');
 
   const micFrame = parseSystemAudioFrame({
     bassEnergy: 0.09,
     voiceEnergy: 0.86,
+    highEnergy: 0.2,
     broadband: 0.52,
     tier: 'nativeMicrophone',
     silent: false,
@@ -108,10 +115,10 @@ import {
   });
   assert.ok(micFrame !== null);
   assert.equal(micFrame.tier, 'nativeMicrophone');
-  const micCombined = combineAudioFrameEnergies(micFrame);
+  const micCombined = combineAudioFrameEnergies(micFrame, 'balance');
   assert.ok(
     micCombined.driveEnergy >= 0.78,
-    `Native mic must respond strongly to voice band 160–2500 Hz (got ${micCombined.driveEnergy})`,
+    `Native mic must respond strongly to voice band 180–2600 Hz (got ${micCombined.driveEnergy})`,
   );
 
   // Голосовой импульс на нативном микрофоне (при тихом басе) обязан уверенно триггерить BeatDetector
@@ -121,6 +128,7 @@ import {
     const bg = combineAudioFrameEnergies({
       bassEnergy: 0.06,
       voiceEnergy: 0.08,
+      highEnergy: 0.05,
       broadband: 0.08,
       tier: 'nativeMicrophone',
       silent: false,
@@ -133,12 +141,13 @@ import {
   assert.equal(
     voiceHit.isBeat,
     true,
-    'Voice transient 160–2500 Hz must trigger beat on native mic',
+    'Voice transient 180–2600 Hz must trigger beat on native mic',
   );
 
   const clamped = parseSystemAudioFrame({
     bassEnergy: 1.9,
     voiceEnergy: -0.2,
+    highEnergy: 4.5,
     broadband: -0.4,
     tier: 'playbackCapture',
     silent: true,
@@ -148,6 +157,7 @@ import {
   assert.equal(clamped.tier, 'playbackCapture');
   assert.equal(clamped.bassEnergy, 1);
   assert.equal(clamped.voiceEnergy, 0);
+  assert.equal(clamped.highEnergy, 1);
   assert.equal(clamped.broadband, 0);
   assert.equal(clamped.silent, true);
 
@@ -156,7 +166,7 @@ import {
   assert.equal(parseSystemAudioFrame({ bassEnergy: '0.5', broadband: 0.2 }), null);
 }
 
-// 5. Температурная шкала «Белый» (2200K–6500K) для нового 2D Light Pad
+// 5. Температурная шкала «Белый» (2200K–6500K)
 {
   const candle = kelvinToRgb(2200, 1);
   const daylight = kelvinToRgb(6500, 1);
@@ -171,7 +181,7 @@ import {
   assert.equal(describeKelvin(6500), 'Дневной 6500K');
 }
 
-// 6. BLE Deadband-фильтр отсекает микроколебания и пропускает значимые изменения
+// 6. BLE Deadband-фильтр отсекает микроколебания, но пропускает граничные 0% / 1% / 100%
 {
   const db = new BleDeadbandFilter(3.5, 5);
   assert.equal(db.shouldSendBrightness(50), true);
@@ -180,6 +190,8 @@ import {
   assert.equal(db.shouldSendBrightness(53), false);
   assert.equal(db.shouldSendBrightness(54), true);
   assert.equal(db.shouldSendBrightness(53), false);
+  assert.equal(db.shouldSendBrightness(0), true, '0% pause edge must always pass deadband');
+  assert.equal(db.shouldSendBrightness(0), false);
   assert.equal(db.shouldSendBrightness(100), true);
 
   assert.equal(db.shouldSendColor({ r: 100, g: 120, b: 140 }), true);
@@ -216,59 +228,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.4.0:
-//    — для старого APK v1.1.0/v1.3.0 (nativeSchema = '1.1.0') апдейт 1.4.0 (minNativeVersion = '1.4.0')
+// 8. OTA-логика v1.5.0:
+//    — для установленного APK v1.4.0 (nativeSchema = '1.4.0') релиз v1.5.0 (minNativeVersion = '1.5.0')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.4.0 (1.4.0 -> 1.4.1) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.5.0 (1.5.0 -> 1.5.1) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.4.0');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.4.0');
-  assert.equal(cleanVersion('v1.4.0-rc1'), '1.4.0');
-  assert.equal(isNewerVersion('1.4.0', '1.3.0'), true);
-  assert.equal(isNewerVersion('1.4.0', '1.4.0'), false);
+  assert.equal(APP_VERSION, '1.5.0');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.5.0');
+  assert.equal(cleanVersion('v1.5.0-rc1'), '1.5.0');
+  assert.equal(isNewerVersion('1.5.0', '1.4.0'), true);
+  assert.equal(isNewerVersion('1.5.0', '1.5.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  // Сценарий пользователя на телефоне с APK v1.1.0 / OTA v1.3.0 при выходе v1.4.0:
-  const nativeUpgrade140 = parsePagesManifest(
+  const nativeUpgrade150 = parsePagesManifest(
     {
-      version: '1.4.0',
+      version: '1.5.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.4.0',
+      minNativeVersion: '1.5.0',
     },
-    '1.1.0',
+    '1.4.0',
   );
-  assert.ok(nativeUpgrade140 !== null);
-  assert.equal(nativeUpgrade140.version, '1.4.0');
+  assert.ok(nativeUpgrade150 !== null);
+  assert.equal(nativeUpgrade150.version, '1.5.0');
   assert.equal(
-    nativeUpgrade140.requiresApkUpdate,
+    nativeUpgrade150.requiresApkUpdate,
     true,
-    '1.3.0 (native 1.1.0) -> 1.4.0 MUST require APK install',
+    '1.4.0 -> 1.5.0 MUST require APK install due to native watchdog & 4-band DSP',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade140, true),
+    canInstallOtaUpdate(nativeUpgrade150, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  // Будущее веб-обновление 1.4.1 поверх установленного APK v1.4.0 — снова бесшовный OTA!
-  const futureOta141 = parsePagesManifest(
+  const futureOta151 = parsePagesManifest(
     {
-      version: '1.4.1',
+      version: '1.5.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.4.0',
+      minNativeVersion: '1.5.0',
     },
-    '1.4.0',
+    '1.5.0',
   );
-  assert.ok(futureOta141 !== null);
-  assert.equal(futureOta141.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta141, true), true);
+  assert.ok(futureOta151 !== null);
+  assert.equal(futureOta151.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta151, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta141, false),
+    canInstallOtaUpdate(futureOta151, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -309,7 +319,6 @@ import {
   assert.equal(getReconnectDelayMs(3), 8000);
   assert.equal(getReconnectDelayMs(5), 8000);
 
-  // Экстрактор палитры из RGBA-буфера находит доминирующие световые оттенки и отсекает чёрный
   const rgba = new Uint8ClampedArray(4 * 120);
   for (let i = 0; i < 40; i += 1) {
     rgba[i * 4] = 255;
@@ -349,7 +358,6 @@ import {
 
     bleManager.enableDemoMode();
 
-    // 10a. AudioEngine: ingestNativeFrame в фоне шлёт BLE-пакеты напрямую без rAF и не рисует Canvas
     const engine = new AudioEngine();
     let canvasCallbacksInHidden = 0;
     const unsub = engine.subscribeFrame(() => {
@@ -357,13 +365,13 @@ import {
     });
 
     await engine.start('device', true);
-    // Останавливаем демо-интервал, чтобы тестировать чистый нативный путь ingestNativeFrame
     const beforePackets = engine.getSnapshot().packetsSent;
     for (let t = 0; t < 450; t += 34) {
       engine.ingestNativeFrame(
         {
           bassEnergy: 0.08,
           voiceEnergy: 0.08,
+          highEnergy: 0.04,
           broadband: 0.09,
           tier: 'nativeMicrophone',
           silent: false,
@@ -376,6 +384,7 @@ import {
       {
         bassEnergy: 0.12,
         voiceEnergy: 0.9,
+        highEnergy: 0.25,
         broadband: 0.72,
         tier: 'nativeMicrophone',
         silent: false,
@@ -397,9 +406,8 @@ import {
       'AudioEngine must skip Canvas frame callbacks while document.hidden === true',
     );
     unsub();
-    engine.stop();
+    engine.dispose();
 
-    // 10b. CustomDynamicEngine: tickNow в фоне шлёт BLE-пакеты без rAF и мгновенно замолкает после stop()
     const dyn = new CustomDynamicEngine();
     dyn.updateParams({
       colors: ['#FF4400', '#0088FF'],
@@ -409,11 +417,9 @@ import {
     });
     dyn.start();
     const t0 = Date.now() + 200;
-    const ticked1 = dyn.tickNow(t0);
-    const ticked2 = dyn.tickNow(t0 + 400);
-    assert.equal(ticked1, true);
-    assert.equal(ticked2, true);
-    dyn.stop();
+    assert.equal(dyn.tickNow(t0), true);
+    assert.equal(dyn.tickNow(t0 + 400), true);
+    dyn.dispose();
     assert.equal(dyn.tickNow(t0 + 800), false, 'Stopped dynamic engine must ignore ticks');
   } finally {
     if (prevDoc === undefined) {
@@ -424,6 +430,162 @@ import {
   }
 }
 
+// 11. 10-МИНУТНЫЙ СТРЕСС-ТЕСТ BeatDetector (18 180+ кадров, 600 секунд):
+//     плотный сжатый EDM/рэп -> пауза -> тихий куплет -> новый трек + NaN/Infinity-вброс
+{
+  const det = new BeatDetector({ sampleRate: 44100, fftSize: 512, cooldownMs: 145, punch: 70 });
+  det.setSensitivity(62);
+
+  let beatsMin1 = 0;
+  let beatsMin3 = 0;
+  let beatsPause = 0;
+  let beatsQuietVerse = 0;
+  let beatsMin10 = 0;
+  let frames = 0;
+
+  for (let t = 0; t <= 600_000; t += 33) {
+    frames += 1;
+    let bass = 0.01;
+    let broad = 0.01;
+
+    if (t < 180_000) {
+      // 0..3 мин: плотный сжатый рэп/EDM (высокий фон баса 0.56 + удары 0.90, 124 BPM)
+      const phase = t % 484;
+      const kick = phase < 40 ? 0.34 : phase < 120 ? 0.34 * Math.exp(-(phase - 40) / 36) : 0;
+      bass = 0.56 + kick;
+      broad = 0.62 + kick * 0.6;
+    } else if (t < 186_000) {
+      // 3:00..3:06: тихая пауза между треками
+      bass = 0.01;
+      broad = 0.01;
+    } else if (t < 390_000) {
+      // 3:06..6:30: тихий куплет (фон 0.09, удары 0.38, 100 BPM)
+      const phase = (t - 186_000) % 600;
+      const kick = phase < 36 ? 0.29 : phase < 110 ? 0.29 * Math.exp(-(phase - 36) / 35) : 0;
+      bass = 0.09 + kick;
+      broad = 0.14 + kick * 0.7;
+    } else {
+      // 6:30..10:00: новый громкий трек + вброс NaN/Infinity на 7-й минуте
+      if (t >= 420_000 && t < 420_033) {
+        const badOut = det.processEnergies(Number.NaN, Number.POSITIVE_INFINITY, t);
+        assert.ok(Number.isFinite(badOut.envelope) && Number.isFinite(badOut.level));
+        continue;
+      }
+      const phase = (t - 390_000) % 484;
+      const kick = phase < 38 ? 0.42 : phase < 120 ? 0.42 * Math.exp(-(phase - 38) / 36) : 0;
+      bass = 0.44 + kick;
+      broad = 0.5 + kick * 0.55;
+    }
+
+    const out = det.processEnergies(bass, broad, t);
+    assert.ok(
+      Number.isFinite(out.level) && Number.isFinite(out.envelope) && Number.isFinite(out.threshold),
+      `NaN detected at t=${t}ms`,
+    );
+
+    if (out.isBeat) {
+      if (t >= 5_000 && t < 65_000) beatsMin1 += 1;
+      else if (t >= 120_000 && t < 180_000) beatsMin3 += 1;
+      else if (t >= 181_000 && t < 186_000) beatsPause += 1;
+      else if (t >= 195_000 && t < 255_000) beatsQuietVerse += 1;
+      else if (t >= 540_000 && t <= 600_000) beatsMin10 += 1;
+    }
+  }
+
+  assert.ok(frames >= 18_000, `Expected >= 18000 frames, got ${frames}`);
+  assert.ok(beatsMin1 >= 90, `Minute 1 compressed EDM beats too low: ${beatsMin1}`);
+  assert.ok(beatsMin3 >= 90, `Minute 3 compressed EDM must NOT saturate/die: ${beatsMin3}`);
+  assert.equal(beatsPause, 0, `Silence pause between tracks must produce 0 beats: ${beatsPause}`);
+  assert.ok(
+    beatsQuietVerse >= 70,
+    `Quiet verse after loud drop must re-adapt cleanly: ${beatsQuietVerse}`,
+  );
+  assert.ok(beatsMin10 >= 90, `Minute 10 beats must stay rock solid: ${beatsMin10}`);
+}
+
+// 12. Тюнинг ритма: focus (Бит / Голос / Спектр), floor = 0%, punch (спад) и cooldownMs (плотность)
+{
+  const vocalOnly = { bassEnergy: 0.08, voiceEnergy: 0.9, highEnergy: 0.65, broadband: 0.68 };
+  const beatFocus = combineBandsForFocus(vocalOnly, 'beat', false);
+  const voiceFocus = combineBandsForFocus(vocalOnly, 'voice', false);
+  assert.ok(
+    beatFocus.driveEnergy < 0.05,
+    `focus='beat' must reject vocal-only energy (got ${beatFocus.driveEnergy})`,
+  );
+  assert.ok(
+    voiceFocus.driveEnergy >= 0.85,
+    `focus='voice' must maximize vocal energy (got ${voiceFocus.driveEnergy})`,
+  );
+
+  const hiHatOnly = { bassEnergy: 0.08, voiceEnergy: 0.12, highEnergy: 0.88, broadband: 0.45 };
+  const specFocus = combineBandsForFocus(hiHatOnly, 'spectrum', false);
+  assert.ok(
+    specFocus.driveEnergy >= 0.78,
+    `focus='spectrum' must pick up 2600–8000 Hz highs (got ${specFocus.driveEnergy})`,
+  );
+
+  const engine = new AudioEngine();
+  engine.updateRuntimeParams({ baseBrightness: 85 });
+  engine.setTuning({ floor: 0, punch: 85 });
+  assert.equal(
+    engine.computeLedTarget({ level: 0, envelope: 0 }).targetBrightness,
+    0,
+    'floor=0 must drop pause brightness to 0%',
+  );
+
+  engine.setTuning({ floor: 32, punch: 30 });
+  assert.equal(
+    engine.computeLedTarget({ level: 0, envelope: 0 }).targetBrightness,
+    32,
+    'floor=32 must hold 32% ambient floor',
+  );
+  engine.dispose();
+
+  assert.ok(punchToDecayMs(100) <= 105);
+  assert.ok(punchToDecayMs(0) >= 390);
+  const softDet = new BeatDetector({ punch: 0, cooldownMs: 145 });
+  const hardDet = new BeatDetector({ punch: 100, cooldownMs: 145 });
+  for (let t = 0; t < 400; t += 20) {
+    softDet.processEnergies(0.1, 0.1, t);
+    hardDet.processEnergies(0.1, 0.1, t);
+  }
+  softDet.processEnergies(0.92, 0.8, 420);
+  hardDet.processEnergies(0.92, 0.8, 420);
+  let softEnv = 1;
+  let hardEnv = 1;
+  for (let t = 440; t <= 580; t += 20) {
+    softEnv = softDet.processEnergies(0.1, 0.1, t).envelope;
+    hardEnv = hardDet.processEnergies(0.1, 0.1, t).envelope;
+  }
+  assert.ok(
+    softEnv > hardEnv + 0.2,
+    `punch=0 envelope (${softEnv}) must stay much longer than punch=100 (${hardEnv})`,
+  );
+
+  const fastDet = new BeatDetector({ cooldownMs: 90 });
+  const slowDet = new BeatDetector({ cooldownMs: 240 });
+  for (let t = 0; t < 400; t += 20) {
+    fastDet.processEnergies(0.1, 0.1, t);
+    slowDet.processEnergies(0.1, 0.1, t);
+  }
+  assert.equal(fastDet.processEnergies(0.9, 0.7, 420).isBeat, true);
+  assert.equal(slowDet.processEnergies(0.9, 0.7, 420).isBeat, true);
+  for (let t = 440; t <= 560; t += 20) {
+    fastDet.processEnergies(0.1, 0.1, t);
+    slowDet.processEnergies(0.1, 0.1, t);
+  }
+  assert.equal(
+    fastDet.processEnergies(0.92, 0.75, 580).isBeat,
+    true,
+    'cooldown=90ms allows 160ms hit',
+  );
+  assert.equal(
+    slowDet.processEnergies(0.92, 0.75, 580).isBeat,
+    false,
+    'cooldown=240ms blocks 160ms hit',
+  );
+}
+
 console.log(
-  '✓ Beat DSP, Voice 160–2500Hz, Background (hidden/no-rAF) Audio & Dynamic, Kelvin, Custom Timer, BLE deadband, Circadian, Photo Palette & OTA v1.4.0 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), 4-band Focus/Punch/Floor/Cooldown tuning, Background (hidden/no-rAF) Audio & Dynamic, Kelvin, Custom Timer & OTA v1.5.0 tests passed',
 );

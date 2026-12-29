@@ -1,4 +1,11 @@
-import type { AudioSourceKind, MusicPaletteId, MusicSubMode } from '../audio/types';
+import {
+  type AudioSourceKind,
+  DEFAULT_MUSIC_TUNING,
+  type MusicFrequencyFocus,
+  type MusicPaletteId,
+  type MusicSubMode,
+  type MusicTuningConfig,
+} from '../audio/types';
 import { CHANNEL_ORDERS, clampByte, clampPercent } from '../ble/channelOrder';
 import { BUILTIN_DYNAMIC_PRESETS } from '../ble/dynamicEngine';
 import { DEFAULT_CALIBRATION_CONFIG } from '../ble/ledCalibration';
@@ -49,6 +56,7 @@ export interface PersistedAppState {
   musicSubMode: MusicSubMode;
   musicPalette: MusicPaletteId;
   musicSensitivity: number;
+  musicTuning: MusicTuningConfig;
   /** BLE и устройство */
   channelOrder: ChannelOrder;
   protocolOverride: ProtocolSelection;
@@ -86,6 +94,7 @@ export const DEFAULT_APP_STATE: PersistedAppState = {
   musicSubMode: 'pulse',
   musicPalette: 'vinyl',
   musicSensitivity: 62,
+  musicTuning: { ...DEFAULT_MUSIC_TUNING },
   channelOrder: 'RGB',
   protocolOverride: 'auto',
   lastDevice: null,
@@ -109,6 +118,12 @@ const VALID_MODES: readonly StripMode[] = [
 const VALID_MUSIC_SOURCES: readonly AudioSourceKind[] = ['device', 'microphone'];
 const VALID_MUSIC_SUBMODES: readonly MusicSubMode[] = ['pulse', 'rhythm', 'flow'];
 const VALID_MUSIC_PALETTES: readonly MusicPaletteId[] = ['swatches', 'vinyl', 'club', 'contrast'];
+const VALID_MUSIC_FOCUSES: readonly MusicFrequencyFocus[] = [
+  'beat',
+  'balance',
+  'voice',
+  'spectrum',
+];
 const VALID_PROTOCOLS: readonly ProtocolSelection[] = ['auto', 'elk-bledom', 'triones', 'zengge'];
 const VALID_REAL_PROTOCOLS: readonly ProtocolId[] = ['elk-bledom', 'triones', 'zengge'];
 const VALID_TIMER_MODES: readonly TimerMode[] = ['duration', 'clock'];
@@ -281,6 +296,39 @@ export function loadPersistedState(): PersistedAppState {
       100,
     );
 
+    let musicTuning: MusicTuningConfig = { ...DEFAULT_MUSIC_TUNING };
+    if (isRecord(parsed.musicTuning)) {
+      const focus: MusicFrequencyFocus = VALID_MUSIC_FOCUSES.includes(
+        parsed.musicTuning.focus as MusicFrequencyFocus,
+      )
+        ? (parsed.musicTuning.focus as MusicFrequencyFocus)
+        : DEFAULT_MUSIC_TUNING.focus;
+      musicTuning = {
+        focus,
+        punch: clampPercent(
+          typeof parsed.musicTuning.punch === 'number'
+            ? parsed.musicTuning.punch
+            : DEFAULT_MUSIC_TUNING.punch,
+          0,
+          100,
+        ),
+        floor: clampPercent(
+          typeof parsed.musicTuning.floor === 'number'
+            ? parsed.musicTuning.floor
+            : DEFAULT_MUSIC_TUNING.floor,
+          0,
+          60,
+        ),
+        cooldownMs: clampPercent(
+          typeof parsed.musicTuning.cooldownMs === 'number'
+            ? parsed.musicTuning.cooldownMs
+            : DEFAULT_MUSIC_TUNING.cooldownMs,
+          85,
+          260,
+        ),
+      };
+    }
+
     const channelOrder: ChannelOrder = CHANNEL_ORDERS.includes(parsed.channelOrder as ChannelOrder)
       ? (parsed.channelOrder as ChannelOrder)
       : 'RGB';
@@ -376,6 +424,7 @@ export function loadPersistedState(): PersistedAppState {
       musicSubMode,
       musicPalette,
       musicSensitivity,
+      musicTuning,
       channelOrder,
       protocolOverride,
       lastDevice,
