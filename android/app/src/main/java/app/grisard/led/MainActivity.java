@@ -2,6 +2,7 @@ package app.grisard.led;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
@@ -74,7 +75,15 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
 
-                if (!getBridge().isTrustedOrigin(request.getOrigin())) {
+                Uri origin = request.getOrigin();
+                Uri localUri = Uri.parse(getBridge().getLocalUrl());
+                boolean trustedOrigin = origin != null
+                    && localUri.getScheme() != null
+                    && localUri.getHost() != null
+                    && localUri.getScheme().equalsIgnoreCase(origin.getScheme())
+                    && localUri.getHost().equalsIgnoreCase(origin.getHost());
+
+                if (!trustedOrigin) {
                     request.deny();
                     return;
                 }
