@@ -3,8 +3,11 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BUILTIN_DYNAMIC_PRESETS,
   DYNAMIC_STYLES,
+  FULL_SPECTRUM_PRESET,
   MAX_DYNAMIC_STEP_SECONDS,
+  MAX_SPECTRUM_CYCLE_SECONDS,
   MIN_DYNAMIC_STEP_SECONDS,
+  MIN_SPECTRUM_CYCLE_SECONDS,
 } from '../ble/dynamicEngine';
 import type { CustomDynamicPreset, DynamicTransitionStyle, StripMode } from '../ble/types';
 import { DynamicPreviewStrip } from './DynamicPreviewStrip';
@@ -37,6 +40,8 @@ interface DynamicPanelProps {
   onChangeStyle: (style: DynamicTransitionStyle) => void;
   onDragStepSeconds: (sec: number) => void;
   onCommitStepSeconds: (sec: number) => void;
+  onDragDepth: (depth: number) => void;
+  onCommitDepth: (depth: number) => void;
   onApplyPreset: (preset: CustomDynamicPreset) => void;
   onDeleteSavedPreset: (id: string) => void;
   onOpenStudio: () => void;
@@ -48,9 +53,9 @@ interface DynamicPanelProps {
 const LONG_PRESS_MS = 460;
 
 /**
- * Компактная консоль «Динамика» на главном экране v1.6.0 (посадка 390×844 без скролла):
- * — Живое 120 Гц превью, цепочка цветов (до 10), 6 шаблонов + библиотека, 7 алгоритмов,
- *   и кнопка «Студия» для глубокого конструктора с гармонией, глубиной и сохранением.
+ * Компактная консоль «Динамика» в стиле «Ореол» v1.8.0 (посадка 390×844 без скролла):
+ * — 12-LED живое превью, режим «Весь RGB» (полный 360° проход 5–120 с + насыщенность),
+ *   безлимитная цепочка цветов (2..∞), шаблоны + библиотека, 8 алгоритмов и «Студия».
  */
 export const DynamicPanel = memo(function DynamicPanel({
   source,
@@ -72,6 +77,8 @@ export const DynamicPanel = memo(function DynamicPanel({
   onChangeStyle,
   onDragStepSeconds,
   onCommitStepSeconds,
+  onDragDepth,
+  onCommitDepth,
   onApplyPreset,
   onDeleteSavedPreset,
   onOpenStudio,
@@ -96,13 +103,17 @@ export const DynamicPanel = memo(function DynamicPanel({
     }
   };
 
-  const allPresets = useMemo(() => [...BUILTIN_DYNAMIC_PRESETS, ...savedPresets], [savedPresets]);
+  const allPresets = useMemo(
+    () => [FULL_SPECTRUM_PRESET, ...BUILTIN_DYNAMIC_PRESETS, ...savedPresets],
+    [savedPresets],
+  );
+  const isSpectrum = style === 'spectrum';
 
   return (
     <section
       data-testid="dynamic-panel"
       aria-label="Динамические сценарии"
-      className="flex w-full flex-col gap-2.5"
+      className="flex w-full flex-col gap-2"
       style={{ contain: 'layout style' }}
     >
       {/* Верхняя строка: Свои / Встроенные + кнопка «Студия» */}
@@ -111,7 +122,7 @@ export const DynamicPanel = memo(function DynamicPanel({
           role="tablist"
           aria-label="Тип динамического режима"
           data-testid="dynamic-source-switch"
-          className="inline-grid grid-cols-2 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/65"
+          className="inline-grid grid-cols-2 overflow-hidden rounded-full border border-line bg-surface p-0.5"
         >
           <button
             type="button"
@@ -119,7 +130,7 @@ export const DynamicPanel = memo(function DynamicPanel({
             aria-selected={source === 'custom'}
             data-testid="dynamic-source-custom"
             onClick={() => onChangeSource('custom')}
-            className={`pressable flex h-8 cursor-pointer items-center justify-center whitespace-nowrap px-3 text-[13px] ${
+            className={`pressable flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 text-[12.5px] ${
               source === 'custom'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
                 : 'font-normal text-ink-muted'
@@ -133,7 +144,7 @@ export const DynamicPanel = memo(function DynamicPanel({
             aria-selected={source === 'hardware'}
             data-testid="dynamic-source-hardware"
             onClick={() => onChangeSource('hardware')}
-            className={`pressable flex h-8 cursor-pointer items-center justify-center whitespace-nowrap px-3 text-[13px] ${
+            className={`pressable flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 text-[12.5px] ${
               source === 'hardware'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
                 : 'font-normal text-ink-muted'
@@ -148,79 +159,99 @@ export const DynamicPanel = memo(function DynamicPanel({
             type="button"
             data-testid="open-dynamic-studio"
             onClick={onOpenStudio}
-            className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] bg-accent-soft px-3 text-[13px] font-semibold text-accent-bright"
+            className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-accent-soft px-3.5 text-[12.5px] font-semibold text-accent-bright"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Студия{colors.length > 5 ? ` · ${colors.length}` : ''}</span>
+            <span>Студия{!isSpectrum && colors.length > 5 ? ` · ${colors.length}` : ''}</span>
           </button>
         ) : null}
       </div>
 
       {source === 'custom' ? (
         <div data-testid="custom-dynamic-builder" className="space-y-2">
-          {/* Живое 120 Гц превью + цепочка цветов в одну лёгкую пару */}
+          {/* Живое 120 Гц превью (стартует через 55 мс после открытия вкладки — 0 Long Tasks на переключении) */}
           <DynamicPreviewStrip
             colors={colors}
             style={style}
             stepSeconds={stepSeconds}
             depth={depth}
             brightness={brightness}
-            active={active && !dimmed}
-            height={11}
+            active={active && chipsReady && !dimmed}
+            height={10}
             testId="dynamic-preview-canvas"
           />
 
-          <div
-            data-testid="dynamic-color-chain"
-            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
-            style={{ contain: 'layout style' }}
-          >
-            {colors.map((hex, idx) => {
-              const isSelected = idx === selectedIndex;
-              const isRunning = idx === runningIndex;
-              return (
-                <button
-                  key={`${idx}-${hex}`}
-                  type="button"
-                  data-testid={`dynamic-color-step-${idx}`}
-                  aria-label={`Шаг ${idx + 1}: ${hex}`}
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectColorStep(idx)}
-                  className={`pressable relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-                    isSelected ? 'ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
-                  }`}
-                  style={{ backgroundColor: hex }}
-                >
-                  {isRunning ? (
-                    <span
-                      aria-hidden="true"
-                      className="h-1.5 w-1.5 rounded-full bg-white ring-1 ring-black/45"
-                    />
-                  ) : null}
-                </button>
-              );
-            })}
-
-            <button
-              type="button"
-              data-testid="dynamic-add-step"
-              aria-label="Добавить цвет в цепочку"
-              onClick={onAddColorStep}
-              className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-strong text-ink-muted"
+          {/* Для пользовательских палитр — цепочка бусин; для «Весь RGB» — настройка насыщенности */}
+          {isSpectrum ? (
+            <div data-testid="full-rgb-controls">
+              <PrecisionSlider
+                label="Насыщенность спектра"
+                value={depth}
+                min={0}
+                max={100}
+                step={1}
+                formatValue={(v) => `${Math.round(v)}%`}
+                testId="full-rgb-saturation-slider"
+                dimmed={dimmed}
+                onDrag={onDragDepth}
+                onCommit={onCommitDepth}
+              />
+            </div>
+          ) : (
+            <div
+              data-testid="dynamic-color-chain"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
+              style={{ contain: 'layout style' }}
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
+              {colors.map((hex, idx) => {
+                const isSelected = idx === selectedIndex;
+                const isRunning = idx === runningIndex;
+                return (
+                  <button
+                    key={`${idx}-${hex}`}
+                    type="button"
+                    data-testid={`dynamic-color-step-${idx}`}
+                    aria-label={`Шаг ${idx + 1}: ${hex}`}
+                    aria-pressed={isSelected}
+                    onClick={() => onSelectColorStep(idx)}
+                    className={`pressable relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full ${
+                      isSelected ? 'ring-2 ring-ink ring-offset-2 ring-offset-canvas' : ''
+                    }`}
+                    style={{ backgroundColor: hex }}
+                  >
+                    {isRunning ? (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-white ring-1 ring-black/45"
+                      />
+                    ) : null}
+                  </button>
+                );
+              })}
 
-          {/* 6 шаблонов + пользовательские сохранённые эффекты (подключаются через 55 мс после первого открытия) */}
+              <button
+                type="button"
+                data-testid="dynamic-add-step"
+                aria-label="Добавить цвет в цепочку"
+                onClick={onAddColorStep}
+                className="pressable flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line-strong bg-surface text-ink-muted"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {/* Шаблоны (включая «Весь RGB») + 8 алгоритмов */}
           {chipsReady ? (
             <>
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {allPresets.map((preset) => {
                   const isCur =
-                    preset.style === style &&
-                    preset.colors.length === colors.length &&
-                    preset.colors.every((c, i) => c === colors[i]);
+                    preset.style === 'spectrum'
+                      ? style === 'spectrum'
+                      : preset.style === style &&
+                        preset.colors.length === colors.length &&
+                        preset.colors.every((c, i) => c === colors[i]);
                   return (
                     <button
                       key={preset.id}
@@ -249,16 +280,23 @@ export const DynamicPanel = memo(function DynamicPanel({
                         }
                         onApplyPreset(preset);
                       }}
-                      className={`pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] border px-2.5 text-[12.5px] ${
+                      className={`pressable inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] ${
                         isCur
                           ? 'border-accent/50 bg-accent-soft font-semibold text-accent-bright'
-                          : 'border-line bg-surface/60 font-normal text-ink-muted'
+                          : 'border-line bg-surface font-normal text-ink-muted'
                       }`}
                     >
                       <span
                         aria-hidden="true"
                         className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: preset.colors[0] ?? '#FF7A1F' }}
+                        style={
+                          preset.style === 'spectrum'
+                            ? {
+                                backgroundImage:
+                                  'linear-gradient(135deg, #FF4D4D 0%, #20D9B0 50%, #8A48FF 100%)',
+                              }
+                            : { backgroundColor: preset.colors[0] ?? '#FF7A1F' }
+                        }
                       />
                       <span>{preset.name}</span>
                     </button>
@@ -266,7 +304,6 @@ export const DynamicPanel = memo(function DynamicPanel({
                 })}
               </div>
 
-              {/* Быстрый выбор всех 7 алгоритмов в одну прокручиваемую полосу */}
               <div
                 role="tablist"
                 aria-label="Алгоритм динамики"
@@ -283,10 +320,10 @@ export const DynamicPanel = memo(function DynamicPanel({
                       aria-selected={selected}
                       data-testid={`dynamic-style-${item.id}`}
                       onClick={() => onChangeStyle(item.id)}
-                      className={`pressable flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] border px-2.5 text-[12.5px] ${
+                      className={`pressable flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-[12px] ${
                         selected
                           ? 'border-accent/45 bg-accent-soft font-semibold text-accent-bright'
-                          : 'border-line bg-surface/55 font-normal text-ink-muted'
+                          : 'border-line bg-surface font-normal text-ink-muted'
                       }`}
                     >
                       {item.label}
@@ -296,16 +333,26 @@ export const DynamicPanel = memo(function DynamicPanel({
               </div>
             </>
           ) : (
-            <div aria-hidden="true" className="h-[64px]" />
+            <div aria-hidden="true" className="h-[60px]" />
           )}
 
           <PrecisionSlider
-            label="Темп"
-            value={stepSeconds}
-            min={MIN_DYNAMIC_STEP_SECONDS}
-            max={MAX_DYNAMIC_STEP_SECONDS}
-            step={0.1}
-            formatValue={(v) => `${v.toFixed(1)} с`}
+            label={isSpectrum ? 'Полный круг 360°' : 'Темп'}
+            value={
+              isSpectrum
+                ? Math.max(
+                    MIN_SPECTRUM_CYCLE_SECONDS,
+                    Math.min(MAX_SPECTRUM_CYCLE_SECONDS, stepSeconds),
+                  )
+                : Math.max(
+                    MIN_DYNAMIC_STEP_SECONDS,
+                    Math.min(MAX_DYNAMIC_STEP_SECONDS, stepSeconds),
+                  )
+            }
+            min={isSpectrum ? MIN_SPECTRUM_CYCLE_SECONDS : MIN_DYNAMIC_STEP_SECONDS}
+            max={isSpectrum ? MAX_SPECTRUM_CYCLE_SECONDS : MAX_DYNAMIC_STEP_SECONDS}
+            step={isSpectrum ? 1 : 0.1}
+            formatValue={(v) => (isSpectrum ? `${Math.round(v)} с` : `${v.toFixed(1)} с`)}
             testId="dynamic-tempo-slider"
             dimmed={dimmed}
             onDrag={onDragStepSeconds}
@@ -317,7 +364,7 @@ export const DynamicPanel = memo(function DynamicPanel({
           <div
             role="tablist"
             aria-label="Встроенные эффекты контроллера"
-            className="grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-line bg-line"
+            className="grid grid-cols-2 gap-1.5"
           >
             {HARDWARE_MODES.map((item) => {
               const selected = mode === item.id;
@@ -329,10 +376,10 @@ export const DynamicPanel = memo(function DynamicPanel({
                   aria-selected={selected}
                   data-testid={`mode-${item.id}`}
                   onClick={() => onChangeHardwareMode(item.id)}
-                  className={`pressable flex h-10 cursor-pointer items-center justify-center px-3 text-[13.5px] ${
+                  className={`pressable flex h-10 cursor-pointer items-center justify-center rounded-[14px] border px-3 text-[13.5px] ${
                     selected
-                      ? 'bg-accent-soft font-semibold text-accent-bright'
-                      : 'bg-surface font-normal text-ink-muted'
+                      ? 'border-accent/50 bg-accent-soft font-semibold text-accent-bright'
+                      : 'border-line bg-surface font-normal text-ink-muted'
                   }`}
                 >
                   <span className="truncate">{item.label}</span>

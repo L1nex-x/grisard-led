@@ -1,5 +1,6 @@
 import type { RgbColor } from '../ble/types';
 import type { AppTheme } from '../storage/storage';
+import { findNearestColorNameOklab } from './colorDictionary';
 
 export interface HsvColor {
   h: number; // 0..360
@@ -91,29 +92,9 @@ export function rgbToHsv({ r, g, b }: RgbColor): HsvColor {
   return { h: Math.round(h) % 360, s: Math.round(s), v: Math.round(v) };
 }
 
-/** Человеческое русское название оттенка по RGB */
+/** Живое русское название оттенка по RGB (160 оттенков, перцептивный OKLab-поиск, 0 аллокаций) */
 export function describeRgbColor(rgb: RgbColor): string {
-  const { h, s, v } = rgbToHsv(rgb);
-  if (v <= 8) return 'Выключен';
-  if (s <= 11) return 'Нейтральный белый';
-  if (s <= 28) {
-    if (h >= 18 && h <= 68) return 'Тёплый белый';
-    if (h >= 190 && h <= 245) return 'Дневной белый';
-    return 'Мягкий свет';
-  }
-  if (h < 14 || h >= 346) return 'Красный';
-  if (h < 34) return 'Оранжевый';
-  if (h < 54) return 'Янтарный';
-  if (h < 76) return 'Тёплое золото';
-  if (h < 118) return 'Лаймовый';
-  if (h < 152) return 'Зелёный';
-  if (h < 176) return 'Мятный';
-  if (h < 204) return 'Бирюзовый';
-  if (h < 228) return 'Голубой';
-  if (h < 256) return 'Синий';
-  if (h < 292) return 'Фиолетовый';
-  if (h < 326) return 'Пурпурный';
-  return 'Розовый';
+  return findNearestColorNameOklab(rgb.r, rgb.g, rgb.b);
 }
 
 export const MIN_KELVIN = 2200;
@@ -401,14 +382,16 @@ export function applyRootThemeAndAccent(
   const accentRgb = hexToRgb(tokens.accent);
 
   if (oledNightMode) {
-    // Коллекция 3 (Ночной OLED): чистый #000000 и мягкий притушённый акцент
+    // Коллекция 3 (Ночной OLED): чистый #000000 и мягкий притушённый акцент без засветки
     root.style.setProperty('--bg-canvas', '#000000');
-    root.style.setProperty('--bg-surface', '#0a0a0c');
-    root.style.setProperty('--bg-surface-2', '#121216');
-    root.style.setProperty('--bg-surface-pressed', '#1b1b21');
+    root.style.setProperty('--bg-surface', '#0a0a0d');
+    root.style.setProperty('--bg-surface-2', '#131318');
+    root.style.setProperty('--bg-surface-pressed', '#1c1c23');
     root.style.setProperty('--bg-well', '#050507');
-    const mutedAccent = mixOklab(hexToRgb('#121216'), accentRgb, 0.56);
-    const mutedBright = mixOklab(hexToRgb('#222228'), hexToRgb(tokens.accentBright), 0.72);
+    root.style.setProperty('--dome-top', 'rgba(0, 0, 0, 0)');
+    root.style.setProperty('--dome-mid', 'rgba(0, 0, 0, 0)');
+    const mutedAccent = mixOklab(hexToRgb('#131318'), accentRgb, 0.56);
+    const mutedBright = mixOklab(hexToRgb('#24242c'), hexToRgb(tokens.accentBright), 0.72);
     const mutedSoft = mixOklab(hexToRgb('#070709'), accentRgb, 0.16);
     root.style.setProperty('--accent', rgbToHex(mutedAccent));
     root.style.setProperty('--accent-bright', rgbToHex(mutedBright));
@@ -416,16 +399,17 @@ export function applyRootThemeAndAccent(
     root.style.setProperty('--accent-on', '#08080a');
   } else {
     const isDark = effectiveTheme === 'dark';
-    const baseCanvas = hexToRgb(isDark ? '#0a0b0d' : '#efede7');
-    const baseSurface = hexToRgb(isDark ? '#121418' : '#e4e1d8');
-    const baseSurface2 = hexToRgb(isDark ? '#1b1e24' : '#f9f8f4');
-    const basePressed = hexToRgb(isDark ? '#242830' : '#d7d3c8');
-    const baseWell = hexToRgb(isDark ? '#07080a' : '#dbd8cf');
+    // Палитры v1.8.0 («Ореол» — бархатный обсидиан и тёплая матовая керамика)
+    const baseCanvas = hexToRgb(isDark ? '#0c0d11' : '#f4f2ec');
+    const baseSurface = hexToRgb(isDark ? '#161820' : '#fbfaf7');
+    const baseSurface2 = hexToRgb(isDark ? '#1f222c' : '#e9e5dc');
+    const basePressed = hexToRgb(isDark ? '#282c38' : '#ded9ce');
+    const baseWell = hexToRgb(isDark ? '#090a0e' : '#e5e1d7');
 
-    // Живая световая среда: тончайшее OKLab-дыхание материала от активного света
-    const canvasMix = powerOn ? (isDark ? 0.052 : 0.03) : 0;
-    const surfMix = powerOn ? (isDark ? 0.072 : 0.04) : 0;
-    const surf2Mix = powerOn ? (isDark ? 0.055 : 0.015) : 0;
+    // Живая световая среда: тончайшее OKLab-дыхание материала + верхний световой купол (0 blur)
+    const canvasMix = powerOn ? (isDark ? 0.045 : 0.025) : 0;
+    const surfMix = powerOn ? (isDark ? 0.055 : 0.02) : 0;
+    const surf2Mix = powerOn ? (isDark ? 0.05 : 0.03) : 0;
 
     root.style.setProperty('--bg-canvas', rgbToHex(mixOklab(baseCanvas, accentRgb, canvasMix)));
     root.style.setProperty('--bg-surface', rgbToHex(mixOklab(baseSurface, accentRgb, surfMix)));
@@ -435,6 +419,22 @@ export function applyRootThemeAndAccent(
       rgbToHex(mixOklab(basePressed, accentRgb, surf2Mix)),
     );
     root.style.setProperty('--bg-well', rgbToHex(mixOklab(baseWell, accentRgb, canvasMix)));
+
+    if (powerOn) {
+      const domeA1 = isDark ? 0.2 : 0.22;
+      const domeA2 = isDark ? 0.045 : 0.04;
+      root.style.setProperty(
+        '--dome-top',
+        `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, ${domeA1})`,
+      );
+      root.style.setProperty(
+        '--dome-mid',
+        `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, ${domeA2})`,
+      );
+    } else {
+      root.style.setProperty('--dome-top', 'rgba(0, 0, 0, 0)');
+      root.style.setProperty('--dome-mid', 'rgba(0, 0, 0, 0)');
+    }
 
     root.style.setProperty('--accent', tokens.accent);
     root.style.setProperty('--accent-bright', tokens.accentBright);
@@ -448,7 +448,7 @@ export function applyRootThemeAndAccent(
     themeColorMeta.setAttribute(
       'content',
       appliedCanvas ||
-        (oledNightMode ? '#000000' : effectiveTheme === 'light' ? '#efede7' : '#0a0b0d'),
+        (oledNightMode ? '#000000' : effectiveTheme === 'light' ? '#f4f2ec' : '#0c0d11'),
     );
   }
 }

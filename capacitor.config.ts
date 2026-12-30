@@ -2,17 +2,17 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'app.grisard.led',
-  appName: 'Grisard LED',
+  appName: 'Ореол',
   webDir: 'dist',
   android: {
-    backgroundColor: '#0e0f11',
+    backgroundColor: '#0c0d11',
     allowMixedContent: false,
   },
   plugins: {
     StatusBar: {
       overlaysWebView: false,
       style: 'DARK',
-      backgroundColor: '#0e0f11',
+      backgroundColor: '#0c0d11',
     },
     BluetoothLe: {
       displayStrings: {

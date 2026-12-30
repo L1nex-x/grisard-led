@@ -149,22 +149,40 @@ export const DeviceSheet = memo(function DeviceSheet({
   onRequestExactAlarms,
 }: DeviceSheetProps) {
   const [showAllBle, setShowAllBle] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
-  const [mountStage, setMountStage] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6>(0);
+  const [mountStage, setMountStage] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6 | 7>(0);
 
   // Поэтапное монтирование секций строго сверху вниз ПОСЛЕ showModal() (0 re-layout shift, 0 Long Tasks при 4× CPU)
   useEffect(() => {
     if (!open) {
-      const reset = window.setTimeout(() => setMountStage(0), 340);
-      return () => window.clearTimeout(reset);
+      // Поэтапное размонтирование после завершения 180 мс CSS-анимации закрытия (0 Long Tasks при 4× CPU)
+      const u1 = window.setTimeout(
+        () => setMountStage((prev) => Math.min(prev, 4) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7),
+        200,
+      );
+      const u2 = window.setTimeout(
+        () => setMountStage((prev) => Math.min(prev, 1) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7),
+        260,
+      );
+      const u3 = window.setTimeout(() => {
+        setMountStage(0);
+        setDiagOpen(false);
+      }, 320);
+      return () => {
+        window.clearTimeout(u1);
+        window.clearTimeout(u2);
+        window.clearTimeout(u3);
+      };
     }
-    const t1 = window.setTimeout(() => setMountStage(1), 65);
-    const t2 = window.setTimeout(() => setMountStage(2), 140);
-    const t3 = window.setTimeout(() => setMountStage(3), 215);
-    const t4 = window.setTimeout(() => setMountStage(4), 290);
-    const t5 = window.setTimeout(() => setMountStage(5), 365);
-    const t6 = window.setTimeout(() => setMountStage(6), 440);
+    const t1 = window.setTimeout(() => setMountStage(1), 95);
+    const t2 = window.setTimeout(() => setMountStage(2), 150);
+    const t3 = window.setTimeout(() => setMountStage(3), 205);
+    const t4 = window.setTimeout(() => setMountStage(4), 260);
+    const t5 = window.setTimeout(() => setMountStage(5), 315);
+    const t6 = window.setTimeout(() => setMountStage(6), 370);
+    const t7 = window.setTimeout(() => setMountStage(7), 425);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
@@ -172,6 +190,7 @@ export const DeviceSheet = memo(function DeviceSheet({
       window.clearTimeout(t4);
       window.clearTimeout(t5);
       window.clearTimeout(t6);
+      window.clearTimeout(t7);
     };
   }, [open]);
 
@@ -198,10 +217,10 @@ export const DeviceSheet = memo(function DeviceSheet({
     [showAllBle, ble.scanResults],
   );
   const previewPacketHex = useMemo(() => {
-    if (mountStage < 4) return '';
+    if (!diagOpen) return '';
     const calibratedPreview = calibrateRgbForLed(currentColor, calibration);
     return bytesToHex(buildColorPacket(ble.protocol, calibratedPreview, brightness, channelOrder));
-  }, [mountStage, currentColor, calibration, ble.protocol, brightness, channelOrder]);
+  }, [diagOpen, currentColor, calibration, ble.protocol, brightness, channelOrder]);
   const activeProfileMeta =
     CALIBRATION_PROFILES.find((p) => p.id === calibration.profile) ?? CALIBRATION_PROFILES[0];
   const balanceModified =
@@ -252,144 +271,148 @@ export const DeviceSheet = memo(function DeviceSheet({
             </p>
           </section>
 
-          {/* Подключение и сканер */}
-          <section className="space-y-2.5">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="scan-ble-button"
-                onClick={ble.isScanning ? onStopScan : onStartScan}
-                className="btn-primary inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold"
-              >
-                {ble.isScanning ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    Остановить поиск
-                  </>
-                ) : (
-                  <>
-                    <BluetoothSearching className="h-4 w-4" aria-hidden="true" />
-                    Искать ленты
-                  </>
-                )}
-              </button>
-
-              {ble.status === 'connected' || ble.status === 'demo' ? (
-                <button
-                  type="button"
-                  data-testid="disconnect-ble-button"
-                  onClick={onDisconnect}
-                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium"
-                >
-                  <Unplug className="h-4 w-4" aria-hidden="true" />
-                  Отключить
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="enable-demo-button"
-                  onClick={onEnableDemo}
-                  className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium"
-                >
-                  <Radio className="h-4 w-4" aria-hidden="true" />
-                  Демо
-                </button>
-              )}
-            </div>
-
-            {ble.webBluetoothAvailable ? (
-              <button
-                type="button"
-                onClick={onConnectWebBluetooth}
-                className="btn-tonal flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13.5px] font-medium"
-              >
-                <Bluetooth className="h-4 w-4" aria-hidden="true" />
-                Подключить через Web Bluetooth
-              </button>
-            ) : null}
-
-            {ble.lastError ? (
-              <div className="rounded-[10px] bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
-                {ble.lastError}
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5">
-              <div className="min-w-0">
-                <p className="text-[13.5px] font-medium text-ink">Показать все BLE-устройства</p>
-                <p className="text-[12.5px] text-ink-muted">Если лента названа нестандартно</p>
-              </div>
-              <ToggleSwitch
-                checked={showAllBle}
-                onChange={() => setShowAllBle((prev) => !prev)}
-                label="Показать все BLE-устройства"
-              />
-            </div>
-
-            {visibleDevices.length > 0 ? (
-              <ul className="space-y-1.5" data-testid="ble-device-list">
-                {visibleDevices.map((dev) => {
-                  const isCurrent = ble.device?.deviceId === dev.deviceId;
-                  return (
-                    <li key={dev.deviceId}>
-                      <button
-                        type="button"
-                        data-testid={`ble-device-${dev.deviceId}`}
-                        onClick={() => onConnectDevice(dev)}
-                        className={`pressable flex w-full items-center justify-between gap-3 rounded-[10px] border px-3.5 py-2.5 text-left ${
-                          isCurrent ? 'border-accent/45 bg-accent-soft' : 'border-line bg-surface-2'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-[14px] font-medium text-ink">
-                              {dev.name}
-                            </span>
-                            {dev.detectedProtocol ? (
-                              <span className="shrink-0 text-[12.5px] text-ink-muted">
-                                {dev.detectedProtocol}
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="tabular-nums mt-0.5 truncate text-[12px] text-ink-subtle">
-                            {dev.deviceId}
-                            {typeof dev.rssi === 'number' ? ` · ${dev.rssi} дБм` : ''}
-                          </p>
-                        </div>
-                        {isCurrent ? (
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-accent text-accent-on">
-                            <Check className="h-4 w-4 stroke-[2.6]" aria-hidden="true" />
-                          </span>
-                        ) : (
-                          <span className="shrink-0 text-[13px] font-semibold text-accent-bright">
-                            Выбрать
-                          </span>
-                        )}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : ble.scanCompleted && !ble.isScanning ? (
-              <div
-                data-testid="ble-not-found-hint"
-                className="space-y-1.5 rounded-[10px] border border-line bg-surface-2 p-3.5 text-[13px] leading-relaxed text-ink-muted"
-              >
-                <div className="flex items-center gap-2 font-medium text-ink">
-                  <Info className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
-                  <span>Лента не найдена</span>
-                </div>
-                <p>
-                  Проверьте питание ленты, включённый Bluetooth и наличие значка Bluetooth или QR на
-                  блоке контроллера. Если контроллер работает только от ИК-пульта, по Bluetooth он
-                  не появится.
-                </p>
-              </div>
-            ) : null}
-          </section>
-
-          {/* Волна 1: Калибровка профилей и плавности */}
+          {/* Волна 1: Подключение и сканер (монтируется на +65 мс, чтобы 1-й кадр showModal был сверхлёгким) */}
           {mountStage >= 1 ? (
+            <section className="space-y-2.5" style={{ contain: 'layout style' }}>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="scan-ble-button"
+                  onClick={ble.isScanning ? onStopScan : onStartScan}
+                  className="btn-primary inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold"
+                >
+                  {ble.isScanning ? (
+                    <>
+                      <RefreshCw className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      Остановить поиск
+                    </>
+                  ) : (
+                    <>
+                      <BluetoothSearching className="h-4 w-4" aria-hidden="true" />
+                      Искать ленты
+                    </>
+                  )}
+                </button>
+
+                {ble.status === 'connected' || ble.status === 'demo' ? (
+                  <button
+                    type="button"
+                    data-testid="disconnect-ble-button"
+                    onClick={onDisconnect}
+                    className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium"
+                  >
+                    <Unplug className="h-4 w-4" aria-hidden="true" />
+                    Отключить
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="enable-demo-button"
+                    onClick={onEnableDemo}
+                    className="btn-tonal inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[14px] font-medium"
+                  >
+                    <Radio className="h-4 w-4" aria-hidden="true" />
+                    Демо
+                  </button>
+                )}
+              </div>
+
+              {ble.webBluetoothAvailable ? (
+                <button
+                  type="button"
+                  onClick={onConnectWebBluetooth}
+                  className="btn-tonal flex h-10 w-full items-center justify-center gap-2 rounded-[10px] text-[13.5px] font-medium"
+                >
+                  <Bluetooth className="h-4 w-4" aria-hidden="true" />
+                  Подключить через Web Bluetooth
+                </button>
+              ) : null}
+
+              {ble.lastError ? (
+                <div className="rounded-[10px] bg-terracotta-soft px-3.5 py-2.5 text-[13px] text-terracotta-bright">
+                  {ble.lastError}
+                </div>
+              ) : null}
+
+              <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-medium text-ink">Показать все BLE-устройства</p>
+                  <p className="text-[12.5px] text-ink-muted">Если лента названа нестандартно</p>
+                </div>
+                <ToggleSwitch
+                  checked={showAllBle}
+                  onChange={() => setShowAllBle((prev) => !prev)}
+                  label="Показать все BLE-устройства"
+                />
+              </div>
+
+              {visibleDevices.length > 0 ? (
+                <ul className="space-y-1.5" data-testid="ble-device-list">
+                  {visibleDevices.map((dev) => {
+                    const isCurrent = ble.device?.deviceId === dev.deviceId;
+                    return (
+                      <li key={dev.deviceId}>
+                        <button
+                          type="button"
+                          data-testid={`ble-device-${dev.deviceId}`}
+                          onClick={() => onConnectDevice(dev)}
+                          className={`pressable flex w-full items-center justify-between gap-3 rounded-[10px] border px-3.5 py-2.5 text-left ${
+                            isCurrent
+                              ? 'border-accent/45 bg-accent-soft'
+                              : 'border-line bg-surface-2'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-[14px] font-medium text-ink">
+                                {dev.name}
+                              </span>
+                              {dev.detectedProtocol ? (
+                                <span className="shrink-0 text-[12.5px] text-ink-muted">
+                                  {dev.detectedProtocol}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="tabular-nums mt-0.5 truncate text-[12px] text-ink-subtle">
+                              {dev.deviceId}
+                              {typeof dev.rssi === 'number' ? ` · ${dev.rssi} дБм` : ''}
+                            </p>
+                          </div>
+                          {isCurrent ? (
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-accent text-accent-on">
+                              <Check className="h-4 w-4 stroke-[2.6]" aria-hidden="true" />
+                            </span>
+                          ) : (
+                            <span className="shrink-0 text-[13px] font-semibold text-accent-bright">
+                              Выбрать
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : ble.scanCompleted && !ble.isScanning ? (
+                <div
+                  data-testid="ble-not-found-hint"
+                  className="space-y-1.5 rounded-[10px] border border-line bg-surface-2 p-3.5 text-[13px] leading-relaxed text-ink-muted"
+                >
+                  <div className="flex items-center gap-2 font-medium text-ink">
+                    <Info className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
+                    <span>Лента не найдена</span>
+                  </div>
+                  <p>
+                    Проверьте питание ленты, включённый Bluetooth и наличие значка Bluetooth или QR
+                    на блоке контроллера. Если контроллер работает только от ИК-пульта, по Bluetooth
+                    он не появится.
+                  </p>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
+
+          {/* Волна 2: Калибровка профилей и плавности */}
+          {mountStage >= 2 ? (
             <section
               data-testid="grisard-calibration-section"
               className="space-y-3 border-t border-line pt-4"
@@ -398,7 +421,7 @@ export const DeviceSheet = memo(function DeviceSheet({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-                  <h3 className="text-[14.5px] font-semibold text-ink">Калибровка ленты Grisard</h3>
+                  <h3 className="text-[14.5px] font-semibold text-ink">Калибровка RGB-ленты</h3>
                 </div>
                 {balanceModified ? (
                   <button
@@ -446,8 +469,8 @@ export const DeviceSheet = memo(function DeviceSheet({
                 {activeProfileMeta.description}
               </p>
 
-              {/* Волна 2: 3 нативных range-слайдера R/G/B (выделено в отдельную волну для 0 Long Tasks) */}
-              {mountStage >= 2 ? (
+              {/* Волна 3: 3 нативных range-слайдера R/G/B (выделено в отдельную волну для 0 Long Tasks) */}
+              {mountStage >= 3 ? (
                 <div
                   className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5"
                   style={{ contain: 'layout style' }}
@@ -492,8 +515,8 @@ export const DeviceSheet = memo(function DeviceSheet({
                 </div>
               ) : null}
 
-              {/* Волна 3: Плавность потока и скорость смены цвета (монтируется строго ниже слайдеров — 0 shift) */}
-              {mountStage >= 3 ? (
+              {/* Волна 4: Плавность потока и скорость смены цвета (монтируется строго ниже слайдеров — 0 shift) */}
+              {mountStage >= 4 ? (
                 <div className="space-y-3" style={{ contain: 'layout style' }}>
                   <div className="space-y-1.5">
                     <div className="flex items-baseline justify-between gap-2">
@@ -572,8 +595,8 @@ export const DeviceSheet = memo(function DeviceSheet({
             </section>
           ) : null}
 
-          {/* Волна 4: Порядок каналов RGB */}
-          {mountStage >= 4 ? (
+          {/* Волна 5: Порядок каналов RGB */}
+          {mountStage >= 5 ? (
             <section
               className="space-y-2.5 border-t border-line pt-4"
               style={{
@@ -619,57 +642,63 @@ export const DeviceSheet = memo(function DeviceSheet({
                 })}
               </div>
 
-              <details className="disclosure rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
+              <details
+                open={diagOpen}
+                onToggle={(e) => setDiagOpen(e.currentTarget.open)}
+                className="disclosure rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted"
+              >
                 <summary className="flex items-center justify-between gap-2 font-medium text-ink-muted">
                   <span>Протокол и диагностика пакетов</span>
                   <Info className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
                 </summary>
-                <div className="mt-3 space-y-2.5">
-                  <div
-                    role="tablist"
-                    aria-label="Протокол контроллера"
-                    className="grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border border-line bg-line"
-                  >
-                    {(
-                      [
-                        { id: 'auto' as const, label: 'Авто' },
-                        ...PROTOCOL_LIST.map((p) => ({ id: p.id, label: p.shortLabel })),
-                      ] as const
-                    ).map((item) => {
-                      const active = protocolOverride === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          data-testid={`protocol-${item.id}`}
-                          onClick={() => onChangeProtocol(item.id)}
-                          className={`pressable flex h-9 cursor-pointer items-center justify-center px-2.5 text-[13px] ${
-                            active
-                              ? 'bg-accent-soft font-semibold text-accent-bright'
-                              : 'bg-canvas font-normal text-ink'
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      );
-                    })}
+                {diagOpen ? (
+                  <div className="mt-3 space-y-2.5">
+                    <div
+                      role="tablist"
+                      aria-label="Протокол контроллера"
+                      className="grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border border-line bg-line"
+                    >
+                      {(
+                        [
+                          { id: 'auto' as const, label: 'Авто' },
+                          ...PROTOCOL_LIST.map((p) => ({ id: p.id, label: p.shortLabel })),
+                        ] as const
+                      ).map((item) => {
+                        const active = protocolOverride === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            data-testid={`protocol-${item.id}`}
+                            onClick={() => onChangeProtocol(item.id)}
+                            className={`pressable flex h-9 cursor-pointer items-center justify-center px-2.5 text-[13px] ${
+                              active
+                                ? 'bg-accent-soft font-semibold text-accent-bright'
+                                : 'bg-canvas font-normal text-ink'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p
+                      data-testid="packet-preview-hex"
+                      className="tabular-nums rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12.5px] text-ink-muted"
+                    >
+                      Пакет ({ble.protocol}):{' '}
+                      <span className="font-medium text-ink">{previewPacketHex}</span>
+                    </p>
                   </div>
-                  <p
-                    data-testid="packet-preview-hex"
-                    className="tabular-nums rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12.5px] text-ink-muted"
-                  >
-                    Пакет ({ble.protocol}):{' '}
-                    <span className="font-medium text-ink">{previewPacketHex}</span>
-                  </p>
-                </div>
+                ) : null}
               </details>
             </section>
           ) : null}
 
-          {/* Волна 5: Фоновая работа и Doze-таймеры */}
-          {mountStage >= 5 ? (
+          {/* Волна 6: Фоновая работа и Doze-таймеры */}
+          {mountStage >= 6 ? (
             <section
               data-testid="background-mode-section"
               className="space-y-2.5 border-t border-line pt-4"
@@ -801,8 +830,8 @@ export const DeviceSheet = memo(function DeviceSheet({
             </section>
           ) : null}
 
-          {/* Волна 6: Виброотклик и OTA-обновления */}
-          {mountStage >= 6 ? (
+          {/* Волна 7: Виброотклик и OTA-обновления */}
+          {mountStage >= 7 ? (
             <div
               className="space-y-4"
               style={{
@@ -841,7 +870,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                       <p className="truncate text-[14px] font-medium text-ink tabular-nums">
                         {availableUpdate
                           ? `Доступна v${availableUpdate.version}`
-                          : `Grisard LED v${runningVersion}`}
+                          : `Ореол v${runningVersion}`}
                       </p>
                       <p className="text-[12.5px] text-ink-muted">Обновление прямо в приложении</p>
                     </div>

@@ -74,8 +74,8 @@ export const ScenesPanel = memo(function ScenesPanel({
       className="flex w-full flex-col gap-2.5"
       style={{ contain: 'layout style' }}
     >
-      {/* 1. Единый табличный блок 2×2 с 1px швами */}
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[12px] border border-line bg-line">
+      {/* 1. 4 атмосферных сцены в мягкой сетке 2×2 «Ореол» */}
+      <div className="grid grid-cols-2 gap-1.5">
         {SCENE_PRESETS.map((scene) => {
           const active = activeSceneId === scene.id && circadian === null;
           return (
@@ -85,8 +85,10 @@ export const ScenesPanel = memo(function ScenesPanel({
               data-testid={`scene-${scene.id}`}
               aria-pressed={active}
               onClick={() => onSelectScene(scene)}
-              className={`pressable flex h-[46px] cursor-pointer items-center justify-between gap-2 px-3.5 text-left ${
-                active ? 'bg-accent-soft text-accent-bright' : 'bg-surface/80 text-ink'
+              className={`pressable flex h-[44px] cursor-pointer items-center justify-between gap-2 rounded-[14px] border px-3.5 text-left ${
+                active
+                  ? 'border-accent/50 bg-accent-soft text-accent-bright'
+                  : 'border-line bg-surface text-ink'
               }`}
             >
               <div className="flex min-w-0 items-center gap-2.5">
@@ -147,31 +149,31 @@ export const ScenesPanel = memo(function ScenesPanel({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-2 divide-x divide-line overflow-hidden rounded-[12px] border border-line bg-surface/65">
+        <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
             data-testid="circadian-sleep-button"
             onClick={() => onStartCircadian('sleep', 20)}
-            className="pressable flex h-[42px] cursor-pointer items-center justify-between gap-2 px-3.5 text-left"
+            className="pressable flex h-[40px] cursor-pointer items-center justify-between gap-2 rounded-full border border-line bg-surface px-3.5 text-left"
           >
             <div className="flex min-w-0 items-center gap-2">
               <Sunset className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
-              <span className="truncate text-[13.5px] font-medium text-ink">Засыпание</span>
+              <span className="truncate text-[13px] font-medium text-ink">Засыпание</span>
             </div>
-            <span className="tabular-nums shrink-0 text-[12.5px] text-ink-muted">20 м</span>
+            <span className="tabular-nums shrink-0 text-[12px] text-ink-muted">20 м</span>
           </button>
 
           <button
             type="button"
             data-testid="circadian-sunrise-button"
             onClick={() => onStartCircadian('sunrise', 20)}
-            className="pressable flex h-[42px] cursor-pointer items-center justify-between gap-2 px-3.5 text-left"
+            className="pressable flex h-[40px] cursor-pointer items-center justify-between gap-2 rounded-full border border-line bg-surface px-3.5 text-left"
           >
             <div className="flex min-w-0 items-center gap-2">
               <Sunrise className="h-4 w-4 shrink-0 text-accent-bright" aria-hidden="true" />
-              <span className="truncate text-[13.5px] font-medium text-ink">Рассвет</span>
+              <span className="truncate text-[13px] font-medium text-ink">Рассвет</span>
             </div>
-            <span className="tabular-nums shrink-0 text-[12.5px] text-ink-muted">20 м</span>
+            <span className="tabular-nums shrink-0 text-[12px] text-ink-muted">20 м</span>
           </button>
         </div>
       )}
@@ -217,7 +219,7 @@ export const ScenesPanel = memo(function ScenesPanel({
               type="button"
               data-testid="moment-add-button"
               onClick={() => setCreatingMoment(true)}
-              className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-dashed border-line-strong bg-surface/50 px-2.5 text-[12.5px] font-medium text-ink"
+              className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-dashed border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink"
             >
               <BookmarkPlus className="h-3.5 w-3.5 text-accent-bright" aria-hidden="true" />
               <span>Сохранить момент</span>
@@ -254,7 +256,7 @@ export const ScenesPanel = memo(function ScenesPanel({
                     }
                     onApplyMoment(moment);
                   }}
-                  className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-line bg-surface/75 px-2.5 text-[12.5px] font-medium text-ink"
+                  className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[12.5px] font-medium text-ink"
                 >
                   <span
                     aria-hidden="true"

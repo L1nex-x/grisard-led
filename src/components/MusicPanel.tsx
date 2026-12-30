@@ -115,7 +115,7 @@ export const MusicPanel = memo(function MusicPanel({
         <div
           role="tablist"
           aria-label="Режим музыкальной реакции"
-          className="inline-grid min-w-0 flex-1 grid-cols-4 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/65"
+          className="inline-grid min-w-0 flex-1 grid-cols-4 overflow-hidden rounded-full border border-line bg-surface p-0.5"
         >
           {SUBMODE_OPTIONS.map((item) => {
             const isSelected = audio.subMode === item.id;
@@ -127,7 +127,7 @@ export const MusicPanel = memo(function MusicPanel({
                 aria-selected={isSelected}
                 data-testid={`music-submode-${item.id}`}
                 onClick={() => onChangeSubMode(item.id)}
-                className={`pressable flex h-8 cursor-pointer items-center justify-center px-1 text-[12.5px] ${
+                className={`pressable flex h-7 cursor-pointer items-center justify-center rounded-full px-1 text-[12.5px] ${
                   isSelected
                     ? 'bg-accent-soft font-semibold text-accent-bright'
                     : 'font-normal text-ink-muted'
@@ -143,7 +143,7 @@ export const MusicPanel = memo(function MusicPanel({
           role="tablist"
           aria-label="Источник звука"
           data-testid="music-source-switch"
-          className="inline-grid shrink-0 grid-cols-2 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/65"
+          className="inline-grid shrink-0 grid-cols-2 overflow-hidden rounded-full border border-line bg-surface p-0.5"
         >
           <button
             type="button"
@@ -153,7 +153,7 @@ export const MusicPanel = memo(function MusicPanel({
             aria-label="Звук устройства"
             title="Звук устройства"
             onClick={() => onChangeSource('device')}
-            className={`pressable flex h-8 w-8 cursor-pointer items-center justify-center ${
+            className={`pressable flex h-7 w-8 cursor-pointer items-center justify-center rounded-full ${
               selectedSource === 'device' ? 'bg-accent-soft text-accent-bright' : 'text-ink-muted'
             }`}
           >
@@ -167,7 +167,7 @@ export const MusicPanel = memo(function MusicPanel({
             aria-label="Микрофон"
             title="Микрофон"
             onClick={() => onChangeSource('microphone')}
-            className={`pressable flex h-8 w-8 cursor-pointer items-center justify-center ${
+            className={`pressable flex h-7 w-8 cursor-pointer items-center justify-center rounded-full ${
               selectedSource === 'microphone'
                 ? 'bg-accent-soft text-accent-bright'
                 : 'text-ink-muted'
@@ -181,7 +181,7 @@ export const MusicPanel = memo(function MusicPanel({
       {/* 1-строчная панель цветовой базы (унаследованный режим / возврат в 1 тап / Студия) */}
       <div
         data-testid="music-backdrop-bar"
-        className="flex items-center justify-between gap-2 rounded-[8px] border border-line bg-surface/55 px-2.5 py-1.5"
+        className="flex items-center justify-between gap-2 rounded-full border border-line bg-surface px-3 py-1.5"
       >
         <button
           type="button"
@@ -221,7 +221,7 @@ export const MusicPanel = memo(function MusicPanel({
           type="button"
           data-testid="music-open-studio-button"
           onClick={onOpenMusicStudio}
-          className="pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[12px] font-semibold text-accent-bright"
+          className="pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-accent-soft px-2.5 text-[12px] font-semibold text-accent-bright"
         >
           <Layers className="h-3 w-3" aria-hidden="true" />
           <span>Эффект</span>
@@ -330,7 +330,7 @@ export const MusicPanel = memo(function MusicPanel({
               onClick={onOpenTuningSheet}
               aria-label={`Тюнинг ритма: фокус ${focusLabel}`}
               title="Настройка базы, ритма, резкости и пауз"
-              className="pressable inline-flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-line bg-surface px-2.5 text-[13px] font-medium text-ink"
+              className="pressable inline-flex h-[40px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[13px] font-medium text-ink"
             >
               <SlidersHorizontal
                 className="h-3.5 w-3.5 shrink-0 text-accent-bright"

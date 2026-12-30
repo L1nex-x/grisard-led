@@ -4,6 +4,7 @@ import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
 import { bleManager } from './BleManager';
 import { clampByte, clampPercent } from './channelOrder';
 import { interpolateOklabFloat, sampleOklabCatmullRomFloat } from './colorTransition';
+import { hsvToFloatRgb, warpedAngleToHue } from './ledCalibration';
 import { isNativeLedAvailable, NativeLed } from './nativeLed';
 import type { CustomDynamicPreset, DynamicTransitionStyle, FloatRgb, RgbColor } from './types';
 
@@ -15,6 +16,7 @@ export interface DynamicStyleMeta {
 
 export const DYNAMIC_STYLES: readonly DynamicStyleMeta[] = [
   { id: 'crossfade', label: 'Перелив', hint: 'OKLab-сплайн без пауз' },
+  { id: 'spectrum', label: 'Весь RGB', hint: 'Бесшовный 360° проход спектра' },
   { id: 'breathe', label: 'Дыхание', hint: 'Волна яркости со сменой внизу' },
   { id: 'pulse', label: 'Пульс', hint: 'Вспышка и бархатный спад' },
   { id: 'fire', label: 'Огонь', hint: 'Живое мерцание камина и свечи' },
@@ -27,9 +29,22 @@ export const VALID_DYNAMIC_STYLES: readonly DynamicTransitionStyle[] = DYNAMIC_S
   (s) => s.id,
 );
 
-/** Максимальная длительность одного шага (30 с для ультра-медленных медитативных переливов) */
+/** Максимальная длительность одного шага (30 с) и полного круга «Весь RGB» (5..120 с) */
 export const MAX_DYNAMIC_STEP_SECONDS = 30;
 export const MIN_DYNAMIC_STEP_SECONDS = 0.3;
+export const MIN_SPECTRUM_CYCLE_SECONDS = 5;
+export const MAX_SPECTRUM_CYCLE_SECONDS = 120;
+
+export const FULL_SPECTRUM_PRESET: CustomDynamicPreset = {
+  id: 'full-rgb',
+  name: 'Весь RGB',
+  colors: ['#FF2E4D', '#FF9B26', '#E8F530', '#18E08A', '#18B8FF', '#8A48FF'],
+  style: 'spectrum',
+  stepSeconds: 24,
+  depth: 94,
+  brightness: 82,
+  builtIn: true,
+};
 
 /** 6 выверенных шаблонов для Студии Динамики */
 export const BUILTIN_DYNAMIC_PRESETS: readonly CustomDynamicPreset[] = [
@@ -156,6 +171,32 @@ export function sampleCustomDynamicFrame(
   depthPct = 70,
 ): CustomDynamicSample {
   const safeBr = Math.max(1, Math.min(100, baseBrightness));
+
+  // Режим «Весь RGB» v1.8.0: непрерывный 360° бесшовный проход всего спектра (1-к-1 с LedProtocolCodec.java)
+  // stepSeconds = время полного круга (5..120 с), depthPct = насыщенность/мягкость (0..100 -> 25..100% sat)
+  if (style === 'spectrum') {
+    const cycleSec = Math.max(
+      MIN_SPECTRUM_CYCLE_SECONDS,
+      Math.min(MAX_SPECTRUM_CYCLE_SECONDS, stepSeconds),
+    );
+    const cycleMs = cycleSec * 1000;
+    const rawPhase = (Math.max(0, elapsedMs) / cycleMs) % 1;
+    const phase01 = rawPhase < 0 ? rawPhase + 1 : rawPhase;
+    const hue = warpedAngleToHue(phase01 * 360);
+    const sat = 25 + (clampPercent(depthPct, 0, 100) / 100) * 75;
+    const colorFloat = hsvToFloatRgb(hue, sat, 100);
+    const stepIdx = Math.floor(phase01 * 12) % 12;
+    return {
+      color: toRoundedRgb(colorFloat),
+      colorFloat,
+      brightness: clampPercent(safeBr, 1, 100),
+      brightnessFloat: safeBr,
+      activeIndex: stepIdx,
+      nextIndex: (stepIdx + 1) % 12,
+      progress: (phase01 * 12) % 1,
+    };
+  }
+
   if (colors.length === 0) {
     const def = { r: 245, g: 146, b: 64 };
     return {
@@ -399,7 +440,7 @@ export class CustomDynamicEngine {
     if (params.stepSeconds !== undefined) {
       this.stepSeconds = Math.max(
         MIN_DYNAMIC_STEP_SECONDS,
-        Math.min(MAX_DYNAMIC_STEP_SECONDS, params.stepSeconds),
+        Math.min(MAX_SPECTRUM_CYCLE_SECONDS, params.stepSeconds),
       );
     }
     if (params.depth !== undefined) {

@@ -324,6 +324,23 @@ assert.equal(
   );
 }
 
+// 15. Статическая защита от вырождения в красный на низкой яркости (< 28%) для ELK-BLEDOM
+{
+  bleManager.enableDemoMode();
+  await new Promise((r) => setTimeout(r, 30));
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.sendColor({ r: 255, g: 51, b: 136 }, 10, true);
+  await new Promise((r) => setTimeout(r, 30));
+  const pkts = bleManager.getSnapshot().packetHistory;
+  const lastColor = pkts.filter((p) => p.command === 'color').pop();
+  assert.ok(lastColor, 'Low-brightness static sendColor must emit atomic RGB packet');
+  // ELK-BLEDOM: 7E 00 05 03 R G B 00 EF -> bytes[4]=R, bytes[5]=G, bytes[6]=B
+  assert.ok(
+    lastColor.bytes[6] >= 4,
+    `Pink at 10% brightness on ELK-BLEDOM must keep blue channel >= 4 (got ${lastColor.hex})`,
+  );
+}
+
 console.log(
-  '✓ BLE engine tests passed (protocols, atomic 1-packet stream, smooth toe, deadband=1, adaptive pacing & priority queue)',
+  '✓ BLE engine tests passed (protocols, atomic 1-packet stream, low-brightness static protection, smooth toe, deadband=1, adaptive pacing & priority queue)',
 );

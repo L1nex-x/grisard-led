@@ -14,6 +14,7 @@ import {
   calibrateRgbForLed,
   DEFAULT_CALIBRATION_CONFIG,
   getStreamPacingBounds,
+  LOW_BRIGHTNESS_CHROMATIC_THRESHOLD,
 } from './ledCalibration';
 import {
   isNativeLedAvailable,
@@ -1318,6 +1319,21 @@ export class BleManager {
       return;
     }
     const protocol = this.getEffectiveProtocol();
+
+    // На низкой яркости (< 28%) используем Chromaticity-Locked атомарный тракт, чтобы чип ELK-BLEDOM
+    // не обнулял G/B при целочисленном делении и розовый/оранжевый не превращались в красный.
+    if (brightnessPct > 0 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+      this.armElkFullScaleForAtomicStream();
+      const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, brightnessPct);
+      const bytes = buildAtomicRgbPacket(protocol, atomicRgb, this.channelOrder);
+      const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
+      if (final) this.queue.flush(payload);
+      else this.queue.enqueue(payload);
+      return;
+    }
+
+    const wasFullScale = this.elkHardwareFullScaleArmed;
+    this.disarmElkFullScale();
     const calibrated = calibrateRgbForLed(rgb, this.calibration);
     const bytes = buildColorPacket(protocol, calibrated, brightnessPct, this.channelOrder);
     const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
@@ -1325,6 +1341,10 @@ export class BleManager {
       this.queue.flush(payload);
     } else {
       this.queue.enqueue(payload);
+    }
+    if (wasFullScale && protocol === 'elk-bledom') {
+      const brBytes = buildBrightnessPacket(protocol, calibrated, brightnessPct, this.channelOrder);
+      this.queue.flush({ command: 'brightness', bytes: brBytes, protocol, isFinal: final });
     }
   }
 
@@ -1339,7 +1359,24 @@ export class BleManager {
       return;
     }
     const protocol = this.getEffectiveProtocol();
+
+    if (brightnessPct > 0 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+      this.armElkFullScaleForAtomicStream();
+      const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, brightnessPct);
+      const bytes = buildAtomicRgbPacket(protocol, atomicRgb, this.channelOrder);
+      const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
+      if (final) this.queue.flush(payload);
+      else this.queue.enqueue(payload);
+      return;
+    }
+
+    const wasFullScale = this.elkHardwareFullScaleArmed;
+    this.disarmElkFullScale();
     const calibrated = calibrateRgbForLed(rgb, this.calibration);
+    if (wasFullScale && protocol === 'elk-bledom') {
+      const colorBytes = buildColorPacket(protocol, calibrated, brightnessPct, this.channelOrder);
+      this.queue.flush({ command: 'color', bytes: colorBytes, protocol, isFinal: false });
+    }
     const bytes = buildBrightnessPacket(protocol, calibrated, brightnessPct, this.channelOrder);
     const payload: QueuedCommand = { command: 'brightness', bytes, protocol, isFinal: final };
     if (final) {

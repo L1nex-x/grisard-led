@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Grisard LED</string>
-    <string name="title_activity_main">Grisard LED</string>
+    <string name="app_name">Ореол</string>
+    <string name="title_activity_main">Ореол</string>
     <string name="package_name">app.grisard.led</string>
     <string name="custom_url_scheme">app.grisard.led</string>
 </resources>

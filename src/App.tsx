@@ -11,7 +11,12 @@ import type {
 } from './audio/types';
 import { bleManager } from './ble/BleManager';
 import { sampleCircadianFrame } from './ble/circadianEngine';
-import { BUILTIN_DYNAMIC_PRESETS, customDynamicEngine, DYNAMIC_STYLES } from './ble/dynamicEngine';
+import {
+  BUILTIN_DYNAMIC_PRESETS,
+  customDynamicEngine,
+  DYNAMIC_STYLES,
+  FULL_SPECTRUM_PRESET,
+} from './ble/dynamicEngine';
 import { isNativeLedAvailable, NativeLed } from './ble/nativeLed';
 import type {
   BleDeviceInfo,
@@ -36,7 +41,6 @@ import { type DockTab, ModeRail } from './components/ModeRail';
 import { MusicPanel } from './components/MusicPanel';
 import { MusicTuningSheet } from './components/MusicTuningSheet';
 import { PhotoPaletteSheet } from './components/PhotoPaletteSheet';
-import { PowerKey } from './components/PowerKey';
 import { type ActiveCircadianView, ScenesPanel } from './components/ScenesPanel';
 import { TimerSheet } from './components/TimerSheet';
 import { TopBar } from './components/TopBar';
@@ -223,28 +227,31 @@ export default function App() {
     return DYNAMIC_STYLES.find((s) => s.id === state.dynamicStyle)?.label ?? 'Эффект';
   }, [state.savedDynamicPresets, state.dynamicStyle, state.dynamicColors]);
 
-  // Синхронизация параметров аудио-движка (включая унаследованную базу и безлимитную цепочку Динамики)
+  // Синхронизация параметров аудио-движка (развязана через macrotask от кадра клика -> 0 Long Tasks на 4× CPU)
   useEffect(() => {
-    audioEngine.setSubMode(state.musicSubMode);
-    audioEngine.setBaseMode(state.musicBaseMode);
-    audioEngine.setPalette(state.musicPalette);
-    audioEngine.setSensitivity(state.musicSensitivity);
-    audioEngine.setTuning(state.musicTuning);
-    audioEngine.updateRuntimeParams({
-      baseColor: state.color,
-      baseBrightness: state.brightness,
-      customPaletteColors: state.customSwatches.map((s) => hexToRgb(s.hex)),
-      backdrop: state.musicBackdrop,
-      dynamicLayer: {
-        colorsHex: state.dynamicColors,
-        colorsRgb: state.dynamicColors.map(hexToRgb),
-        style: state.dynamicStyle,
-        stepSeconds: state.dynamicStepSeconds,
-        depth: state.dynamicDepth,
-        brightness: state.dynamicBrightness,
-        label: currentDynamicEffectLabel,
-      },
-    });
+    const id = window.setTimeout(() => {
+      audioEngine.setSubMode(state.musicSubMode);
+      audioEngine.setBaseMode(state.musicBaseMode);
+      audioEngine.setPalette(state.musicPalette);
+      audioEngine.setSensitivity(state.musicSensitivity);
+      audioEngine.setTuning(state.musicTuning);
+      audioEngine.updateRuntimeParams({
+        baseColor: state.color,
+        baseBrightness: state.brightness,
+        customPaletteColors: state.customSwatches.map((s) => hexToRgb(s.hex)),
+        backdrop: state.musicBackdrop,
+        dynamicLayer: {
+          colorsHex: state.dynamicColors,
+          colorsRgb: state.dynamicColors.map(hexToRgb),
+          style: state.dynamicStyle,
+          stepSeconds: state.dynamicStepSeconds,
+          depth: state.dynamicDepth,
+          brightness: state.dynamicBrightness,
+          label: currentDynamicEffectLabel,
+        },
+      });
+    }, 12);
+    return () => window.clearTimeout(id);
   }, [
     state.musicSubMode,
     state.musicBaseMode,
@@ -795,6 +802,20 @@ export default function App() {
   const buildCurrentBackdrop = useCallback((fromTab: DockTab): MusicBackdrop => {
     const s = stateRef.current;
     if (fromTab === 'dynamic' || s.mode === 'custom-dynamic') {
+      if (s.dynamicStyle === 'spectrum') {
+        return {
+          sourceTab: 'dynamic',
+          kind: 'dynamic',
+          label: 'Весь RGB · 360°',
+          color: { ...s.color },
+          brightness: s.dynamicBrightness,
+          dynamicColors: [...FULL_SPECTRUM_PRESET.colors],
+          dynamicStyle: 'spectrum',
+          dynamicStepSeconds: Math.max(5, Math.min(120, s.dynamicStepSeconds)),
+          dynamicDepth: s.dynamicDepth,
+          dynamicBrightness: s.dynamicBrightness,
+        };
+      }
       const all = [...BUILTIN_DYNAMIC_PRESETS, ...s.savedDynamicPresets];
       const match = all.find(
         (p) =>
@@ -895,19 +916,23 @@ export default function App() {
 
         if (nextTab === 'music') {
           setCircadianSession(null);
-          if (prevTab !== 'music') {
-            const backdrop = buildCurrentBackdrop(prevTab);
-            audioEngine.updateRuntimeParams({ backdrop });
-            audioEngine.setBaseMode('inherit');
-            setState((prev) => ({
-              ...prev,
-              mode: 'music',
-              musicBackdrop: backdrop,
-              musicBaseMode: 'inherit',
-            }));
-          } else {
-            setState((prev) => ({ ...prev, mode: 'music' }));
+          if (stateRef.current.mode === 'custom-dynamic') {
+            customDynamicEngine.stop();
           }
+          window.setTimeout(() => {
+            if (dockTabRef.current !== 'music') return;
+            if (prevTab !== 'music') {
+              const backdrop = buildCurrentBackdrop(prevTab);
+              setState((prev) => ({
+                ...prev,
+                mode: 'music',
+                musicBackdrop: backdrop,
+                musicBaseMode: 'inherit',
+              }));
+            } else {
+              setState((prev) => ({ ...prev, mode: 'music' }));
+            }
+          }, 42);
         }
       }, 32);
     },
@@ -1386,7 +1411,51 @@ export default function App() {
 
   const handleDynamicStyleChange = useCallback((nextStyle: DynamicTransitionStyle) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    setState((prev) => ({ ...prev, dynamicStyle: nextStyle }));
+    setState((prev) => {
+      let nextStep = prev.dynamicStepSeconds;
+      if (nextStyle === 'spectrum' && nextStep < 5) {
+        nextStep = FULL_SPECTRUM_PRESET.stepSeconds;
+      } else if (nextStyle !== 'spectrum' && nextStep > 30) {
+        nextStep = 4.0;
+      }
+      return { ...prev, dynamicStyle: nextStyle, dynamicStepSeconds: nextStep };
+    });
+  }, []);
+
+  const handleStartFullSpectrum = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setCircadianSession(null);
+    const isInMusic = dockTabRef.current === 'music';
+    setState((prev) => {
+      const cycleSec =
+        prev.dynamicStyle === 'spectrum' && prev.dynamicStepSeconds >= 5
+          ? prev.dynamicStepSeconds
+          : FULL_SPECTRUM_PRESET.stepSeconds;
+      return {
+        ...prev,
+        power: true,
+        dynamicSource: 'custom',
+        dynamicStyle: 'spectrum',
+        dynamicStepSeconds: cycleSec,
+        dynamicDepth: prev.dynamicStyle === 'spectrum' ? prev.dynamicDepth : 94,
+        mode: isInMusic ? 'music' : 'custom-dynamic',
+        musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
+      };
+    });
+    window.setTimeout(() => {
+      showToast(isInMusic ? 'Музыка поверх: Весь RGB' : 'Весь RGB · плавный 360° спектр');
+    }, 110);
+  }, [showToast]);
+
+  const handleExitFullSpectrum = useCallback(() => {
+    if (
+      stateRef.current.mode === 'custom-dynamic' &&
+      stateRef.current.dynamicStyle === 'spectrum'
+    ) {
+      const curColor = customDynamicEngine.getSnapshot().currentColor ?? stateRef.current.color;
+      setState((prev) => ({ ...prev, mode: 'static', color: curColor }));
+      bleManager.sendColorSmooth(curColor, stateRef.current.brightness, false);
+    }
   }, []);
 
   const handleDynamicTempoDrag = useCallback((sec: number) => {
@@ -1831,7 +1900,7 @@ export default function App() {
       sheetUnmountTimersRef.current[key] = window.setTimeout(() => {
         delete sheetUnmountTimersRef.current[key];
         unmount();
-      }, 320);
+      }, 450);
     },
     [cancelSheetUnmount],
   );
@@ -1839,7 +1908,7 @@ export default function App() {
   const handleOpenDeviceSheet = useCallback(() => {
     cancelSheetUnmount('device');
     setDeviceSheetMounted(true);
-    window.requestAnimationFrame(() => setDeviceSheetOpen(true));
+    window.setTimeout(() => setDeviceSheetOpen(true), 24);
     refreshNativeSystemPermissions();
   }, [cancelSheetUnmount, refreshNativeSystemPermissions]);
   const handleCloseDeviceSheet = useCallback(() => {
@@ -1926,160 +1995,179 @@ export default function App() {
     return state.color;
   }, [isEditingCustomDynamic, state.dynamicColors, selectedDynamicIndex, state.color]);
 
+  const isFullSpectrumRunning =
+    state.power && state.mode === 'custom-dynamic' && state.dynamicStyle === 'spectrum';
+
   const wheelOverrideTitle = useMemo(() => {
     if (circadianView) {
       return circadianView.kind === 'sleep' ? 'Засыпание' : 'Рассвет';
+    }
+    if (isFullSpectrumRunning) {
+      return describeRgbColor(dynamicSnap.currentColor);
     }
     if (isEditingCustomDynamic) {
       return describeRgbColor(wheelDisplayColor);
     }
     return null;
-  }, [circadianView, isEditingCustomDynamic, wheelDisplayColor]);
+  }, [
+    circadianView,
+    isFullSpectrumRunning,
+    dynamicSnap.currentColor,
+    isEditingCustomDynamic,
+    wheelDisplayColor,
+  ]);
 
-  const wheelOverrideHint = isEditingCustomDynamic
-    ? `${selectedDynamicIndex + 1}/${state.dynamicColors.length}`
-    : null;
+  const wheelOverrideHint =
+    isEditingCustomDynamic && state.dynamicStyle !== 'spectrum'
+      ? `${selectedDynamicIndex + 1}/${state.dynamicColors.length}`
+      : null;
+
+  const activeStageColor = isFullSpectrumRunning ? dynamicSnap.currentColor : wheelDisplayColor;
 
   return (
     <div className="flex min-h-dvh w-full justify-center bg-canvas text-ink sm:items-center sm:py-5">
-      <div className="relative flex min-h-dvh w-full max-w-[420px] flex-col bg-canvas sm:min-h-[820px] sm:max-h-[860px] sm:rounded-[24px] sm:border sm:border-line">
-        {/* 1. Верхняя утилитарная строка */}
-        <TopBar
-          ble={ble}
-          theme={state.theme}
-          oledNightMode={state.oledNightMode}
-          timerRemainingSec={timerRemainingSec}
-          timerMode={state.activeTimer?.mode ?? null}
-          timerClockLabel={state.activeTimer?.targetClockLabel ?? null}
-          nextScheduleBadge={nextScheduleBadge}
-          musicBackgroundBadge={audio.running && dockTab !== 'music'}
-          updateVersion={availableUpdate?.version ?? null}
-          onOpenDeviceSheet={handleOpenDeviceSheet}
-          onOpenUpdateSheet={handleOpenUpdateSheet}
-          onOpenTimerSheet={handleOpenTimerSheet}
-          onToggleOledNight={handleToggleOledNight}
-          onToggleTheme={handleToggleTheme}
-        />
+      <div className="relative flex min-h-dvh w-full max-w-[420px] flex-col bg-canvas sm:min-h-[820px] sm:max-h-[860px] sm:overflow-hidden sm:rounded-[28px] sm:border sm:border-line">
+        {/* Изолированный верхний GPU-слой живого светового купола (0 blur, 0 полноэкранного перерисовывания) */}
+        <div aria-hidden="true" className="oreol-dome-layer" />
 
-        {/* 2. Главная студийная сцена */}
-        <LightStage
-          color={wheelDisplayColor}
-          brightness={state.brightness}
-          power={state.power}
-          mode={state.mode}
-          overrideTitle={wheelOverrideTitle}
-          overrideHint={wheelOverrideHint}
-          onDragColor={handleWheelDrag}
-          onTapColor={handleWheelTap}
-          onCommitColor={handleWheelCommit}
-          onQuickWarmWhite={handleQuickWarmWhite}
-          onPoleCross={handleWheelPoleCross}
-          onDragBrightness={handleBrightnessDrag}
-          onCommitBrightness={handleBrightnessCommit}
-        />
+        {/* 1. Воздушная шапка «Ореол» поверх светового купола */}
+        <div className="relative z-10 flex min-h-dvh w-full flex-col sm:min-h-[820px]">
+          <TopBar
+            ble={ble}
+            theme={state.theme}
+            oledNightMode={state.oledNightMode}
+            timerRemainingSec={timerRemainingSec}
+            timerMode={state.activeTimer?.mode ?? null}
+            timerClockLabel={state.activeTimer?.targetClockLabel ?? null}
+            nextScheduleBadge={nextScheduleBadge}
+            musicBackgroundBadge={audio.running && dockTab !== 'music'}
+            updateVersion={availableUpdate?.version ?? null}
+            onOpenDeviceSheet={handleOpenDeviceSheet}
+            onOpenUpdateSheet={handleOpenUpdateSheet}
+            onOpenTimerSheet={handleOpenTimerSheet}
+            onToggleOledNight={handleToggleOledNight}
+            onToggleTheme={handleToggleTheme}
+          />
 
-        {/* 3. Архитектурная линейка режимов со скользящим GPU-индикатором */}
-        <ModeRail activeTab={dockTab} onChangeTab={handleDockChange} />
+          {/* 2. Скульптурная сцена: заголовок оттенка + 264° дуга яркости + симметричный диск + питание в проёме */}
+          <LightStage
+            color={activeStageColor}
+            brightness={state.brightness}
+            power={state.power}
+            mode={state.mode}
+            fullSpectrumActive={isFullSpectrumRunning}
+            overrideTitle={wheelOverrideTitle}
+            overrideHint={wheelOverrideHint}
+            onDragColor={handleWheelDrag}
+            onTapColor={handleWheelTap}
+            onCommitColor={handleWheelCommit}
+            onQuickWarmWhite={handleQuickWarmWhite}
+            onStartFullSpectrum={handleStartFullSpectrum}
+            onExitFullSpectrum={handleExitFullSpectrum}
+            onPoleCross={handleWheelPoleCross}
+            onDragBrightness={handleBrightnessDrag}
+            onCommitBrightness={handleBrightnessCommit}
+            onTogglePower={handleTogglePower}
+          />
 
-        {/* 4. Бескаркасная контекстная зона (hidden на неактивных вкладках = 0 пересчёта стилей при смене цвета) */}
-        <main
-          className="flex flex-1 flex-col justify-center px-5 py-2.5"
-          style={{ contain: 'layout style' }}
-        >
-          <div className={dockTab === 'light' ? 'panel-enter' : 'hidden'}>
-            <ColorSwatches
-              currentColor={state.color}
-              customSwatches={state.customSwatches}
-              dimmed={!state.power}
-              onSelectColor={handleSelectSwatch}
-              onAddCurrent={handleAddCurrentSwatch}
-              onRemoveCustom={handleRemoveCustomSwatch}
-              onOpenPhotoPalette={handleOpenPhotoSheet}
-            />
-          </div>
-
-          <div
-            className={dockTab === 'dynamic' ? 'panel-enter' : 'hidden'}
+          {/* 3. Контекстная зона текущей вкладки (hidden на неактивных вкладках = 0 style recalc) */}
+          <main
+            className="flex flex-1 flex-col justify-center px-5 py-1.5"
             style={{ contain: 'layout style' }}
           >
-            <DynamicPanel
-              source={state.dynamicSource}
-              mode={state.mode}
-              speed={state.speed}
-              dimmed={!state.power}
-              active={dockTab === 'dynamic' && !studioSheetOpen}
-              colors={state.dynamicColors}
-              selectedIndex={selectedDynamicIndex}
-              runningIndex={dynamicSnap.activeIndex}
-              style={state.dynamicStyle}
-              stepSeconds={state.dynamicStepSeconds}
-              depth={state.dynamicDepth}
-              brightness={state.dynamicBrightness}
-              savedPresets={state.savedDynamicPresets}
-              onChangeSource={handleDynamicSourceChange}
-              onSelectColorStep={handleSelectColorStep}
-              onAddColorStep={handleAddColorStep}
-              onChangeStyle={handleDynamicStyleChange}
-              onDragStepSeconds={handleDynamicTempoDrag}
-              onCommitStepSeconds={handleDynamicTempoCommit}
-              onApplyPreset={handleApplyDynamicPreset}
-              onDeleteSavedPreset={handleDeleteSavedDynamicPreset}
-              onOpenStudio={handleOpenStudioSheet}
-              onChangeHardwareMode={handleHardwareDynamicModeChange}
-              onDragSpeed={handleSpeedDrag}
-              onCommitSpeed={handleSpeedCommit}
-            />
-          </div>
+            <div className={dockTab === 'light' ? 'panel-enter' : 'hidden'}>
+              <ColorSwatches
+                currentColor={state.color}
+                customSwatches={state.customSwatches}
+                dimmed={!state.power}
+                onSelectColor={handleSelectSwatch}
+                onAddCurrent={handleAddCurrentSwatch}
+                onRemoveCustom={handleRemoveCustomSwatch}
+                onOpenPhotoPalette={handleOpenPhotoSheet}
+                onQuickWarmWhite={handleQuickWarmWhite}
+              />
+            </div>
 
-          <div className={dockTab === 'music' ? 'panel-enter' : 'hidden'}>
-            <MusicPanel
-              audio={audio}
-              selectedSource={state.musicSource}
-              baseMode={state.musicBaseMode}
-              backdrop={state.musicBackdrop}
-              dynamicColorsCount={state.dynamicColors.length}
-              theme={state.oledNightMode ? 'dark' : state.theme}
-              color={state.color}
-              power={state.power}
-              dimmed={!state.power}
-              active={dockTab === 'music'}
-              onChangeSource={handleMusicSourceChange}
-              onChangeSubMode={handleMusicSubMode}
-              onRestoreBackdrop={handleRestoreMusicBackdrop}
-              onOpenMusicStudio={handleOpenStudioFromMusic}
-              onDragSensitivity={handleSensitivityDrag}
-              onCommitSensitivity={handleSensitivityCommit}
-              onRetrySource={handleRetryAudioSource}
-              onStartPlaybackCapture={handleStartPlaybackCapture}
-              onStartDemoBeat={handleStartDemoBeat}
-              onOpenTuningSheet={handleOpenTuningSheet}
-            />
-          </div>
+            <div
+              className={dockTab === 'dynamic' ? 'panel-enter' : 'hidden'}
+              style={{ contain: 'layout style' }}
+            >
+              <DynamicPanel
+                source={state.dynamicSource}
+                mode={state.mode}
+                speed={state.speed}
+                dimmed={!state.power}
+                active={dockTab === 'dynamic' && !studioSheetOpen}
+                colors={state.dynamicColors}
+                selectedIndex={selectedDynamicIndex}
+                runningIndex={dynamicSnap.activeIndex}
+                style={state.dynamicStyle}
+                stepSeconds={state.dynamicStepSeconds}
+                depth={state.dynamicDepth}
+                brightness={state.dynamicBrightness}
+                savedPresets={state.savedDynamicPresets}
+                onChangeSource={handleDynamicSourceChange}
+                onSelectColorStep={handleSelectColorStep}
+                onAddColorStep={handleAddColorStep}
+                onChangeStyle={handleDynamicStyleChange}
+                onDragStepSeconds={handleDynamicTempoDrag}
+                onCommitStepSeconds={handleDynamicTempoCommit}
+                onDragDepth={handleDynamicDepthDrag}
+                onCommitDepth={handleDynamicDepthCommit}
+                onApplyPreset={handleApplyDynamicPreset}
+                onDeleteSavedPreset={handleDeleteSavedDynamicPreset}
+                onOpenStudio={handleOpenStudioSheet}
+                onChangeHardwareMode={handleHardwareDynamicModeChange}
+                onDragSpeed={handleSpeedDrag}
+                onCommitSpeed={handleSpeedCommit}
+              />
+            </div>
 
-          <div className={dockTab === 'scenes' ? 'panel-enter' : 'hidden'}>
-            <ScenesPanel
-              activeSceneId={activeSceneId}
-              nightlightFadeActive={Boolean(state.activeTimer?.softFade)}
-              circadian={circadianView}
-              moments={state.moments}
-              onSelectScene={handleSelectScene}
-              onToggleNightlightFade={handleToggleNightlightFade}
-              onStartCircadian={handleStartCircadian}
-              onStopCircadian={handleStopCircadian}
-              onSaveCurrentMoment={handleSaveCurrentMoment}
-              onApplyMoment={handleApplyMoment}
-              onDeleteMoment={handleDeleteMoment}
-            />
-          </div>
-        </main>
+            <div className={dockTab === 'music' ? 'panel-enter' : 'hidden'}>
+              <MusicPanel
+                audio={audio}
+                selectedSource={state.musicSource}
+                baseMode={state.musicBaseMode}
+                backdrop={state.musicBackdrop}
+                dynamicColorsCount={state.dynamicColors.length}
+                theme={state.oledNightMode ? 'dark' : state.theme}
+                color={state.color}
+                power={state.power}
+                dimmed={!state.power}
+                active={dockTab === 'music'}
+                onChangeSource={handleMusicSourceChange}
+                onChangeSubMode={handleMusicSubMode}
+                onRestoreBackdrop={handleRestoreMusicBackdrop}
+                onOpenMusicStudio={handleOpenStudioFromMusic}
+                onDragSensitivity={handleSensitivityDrag}
+                onCommitSensitivity={handleSensitivityCommit}
+                onRetrySource={handleRetryAudioSource}
+                onStartPlaybackCapture={handleStartPlaybackCapture}
+                onStartDemoBeat={handleStartDemoBeat}
+                onOpenTuningSheet={handleOpenTuningSheet}
+              />
+            </div>
 
-        {/* 5. Нижняя аппаратная клавиша питания */}
-        <PowerKey
-          power={state.power}
-          color={wheelDisplayColor}
-          mode={state.mode}
-          onTogglePower={handleTogglePower}
-        />
+            <div className={dockTab === 'scenes' ? 'panel-enter' : 'hidden'}>
+              <ScenesPanel
+                activeSceneId={activeSceneId}
+                nightlightFadeActive={Boolean(state.activeTimer?.softFade)}
+                circadian={circadianView}
+                moments={state.moments}
+                onSelectScene={handleSelectScene}
+                onToggleNightlightFade={handleToggleNightlightFade}
+                onStartCircadian={handleStartCircadian}
+                onStopCircadian={handleStopCircadian}
+                onSaveCurrentMoment={handleSaveCurrentMoment}
+                onApplyMoment={handleApplyMoment}
+                onDeleteMoment={handleDeleteMoment}
+              />
+            </div>
+          </main>
+
+          {/* 4. Плавающий пилюльный док внизу экрана */}
+          <ModeRail activeTab={dockTab} onChangeTab={handleDockChange} />
+        </div>
 
         {/* Тихий статус-тост с пружинным появлением */}
         {toastText ? (
@@ -2087,7 +2175,7 @@ export default function App() {
             role="status"
             aria-live="polite"
             data-testid="status-toast"
-            className="toast-spring pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+76px)] left-1/2 z-30 whitespace-nowrap rounded-[8px] bg-ink px-3.5 py-1.5 text-[13px] font-medium text-canvas"
+            className="toast-spring pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+80px)] left-1/2 z-30 whitespace-nowrap rounded-full bg-ink px-4 py-1.5 text-[13px] font-medium text-canvas"
           >
             {toastText}
           </div>

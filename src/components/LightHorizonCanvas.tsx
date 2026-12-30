@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
 import type { AudioLiveFrame } from '../audio/types';
 import type { RgbColor } from '../ble/types';
+import { isModalTransitionPaused } from '../design-system/ModalDialog';
 import type { AppTheme } from '../storage/storage';
 import { computeHarmonizedAccent } from '../utils/colorMath';
 
@@ -80,18 +81,10 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
     };
 
     let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver((entries) => {
-        const entry = entries[0];
-        if (entry && entry.contentRect.width > 0) {
-          pendingWidth = entry.contentRect.width;
-        }
-      });
-      ro.observe(canvas);
-    }
 
     const drawFrame = (frame: AudioLiveFrame) => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      if (isModalTransitionPaused()) return;
       const now = performance.now();
       if (now - lastDrawMs < 24 && !frame.isBeat) return;
       lastDrawMs = now;
@@ -160,9 +153,23 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
       ctx.fill();
     };
 
-    const unsub = audioEngine.subscribeFrame(drawFrame);
+    let unsub: (() => void) | null = null;
+    const deferId = window.setTimeout(() => {
+      if (typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (entry && entry.contentRect.width > 0) {
+            pendingWidth = entry.contentRect.width;
+          }
+        });
+        ro.observe(canvas);
+      }
+      unsub = audioEngine.subscribeFrame(drawFrame);
+    }, 45);
+
     return () => {
-      unsub();
+      window.clearTimeout(deferId);
+      unsub?.();
       ro?.disconnect();
     };
   }, [active]);

@@ -1,13 +1,13 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.7.0';
+export const APP_VERSION = '1.8.0';
 /**
- * Нативная схема Android v1.7.0 (атомарный 30–35 Гц адаптивный BLE-стрим, OKLab Catmull-Rom сплайн,
- * smooth toe curve, безлимитное число цветов в Динамике и нативная Музыка поверх активного эффекта).
- * Для обновления с 1.6.0 -> 1.7.0 требуется установка подписанного APK; веб-релизы 1.7.x снова придут по OTA.
+ * Нативная схема Android v1.8.0 («Ореол» — ребрендинг, Adaptive Icon, Chromaticity-Locked
+ * защита оттенка на низкой яркости <28%, гладкий C∞-спектр и нативный 360° режим «Весь RGB»).
+ * Для обновления с 1.7.0 -> 1.8.0 требуется установка подписанного APK; веб-релизы 1.8.x придут по OTA.
  */
-export const NATIVE_SCHEMA_VERSION = '1.7.0';
+export const NATIVE_SCHEMA_VERSION = '1.8.0';
 
 /** Прямой канал OTA на GitHub Pages (HTTP 200 без 302-редиректов и без rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';
@@ -192,13 +192,13 @@ export function parsePagesManifest(
   return {
     version,
     tagName: `v${version}`,
-    title: `Grisard LED v${version}`,
+    title: `Ореол v${version}`,
     notes: (data.notes || 'Обновление интерфейса, контроллера света и стабильности.').trim(),
     releaseUrl:
       data.releaseUrl || `https://github.com/L1nex-x/grisard-led/releases/tag/v${version}`,
     apkUrl:
       data.apkUrl ||
-      `https://github.com/L1nex-x/grisard-led/releases/download/v${version}/Grisard-LED-v${version}.apk`,
+      `https://github.com/L1nex-x/grisard-led/releases/download/v${version}/Oreol-v${version}.apk`,
     otaZipUrl: url,
     otaSha256: sha256,
     requiresApkUpdate,
@@ -240,7 +240,7 @@ async function fetchFromGitHubReleases(): Promise<{ info: AppUpdateInfo | null; 
     info: {
       version,
       tagName: tag,
-      title: json.name || `Grisard LED v${version}`,
+      title: json.name || `Ореол v${version}`,
       notes: (json.body || 'Обновление интерфейса, BLE-движка и стабильности.').trim(),
       releaseUrl: json.html_url || GITHUB_LATEST_RELEASE_URL,
       apkUrl: apkAsset?.browser_download_url ?? null,

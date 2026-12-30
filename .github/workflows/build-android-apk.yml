@@ -138,13 +138,13 @@ jobs:
             ls -la android/app/build/outputs/apk/release/
             exit 1
           fi
-          cp "$APK_SOURCE" "release-artifacts/Grisard-LED-v${{ steps.version.outputs.app_version }}.apk"
+          cp "$APK_SOURCE" "release-artifacts/Oreol-v${{ steps.version.outputs.app_version }}.apk"
           ls -lh release-artifacts/
 
       - name: Validate APK integrity, zipalign, v1/v2/v3 signature & manifest
         run: |
           set -euo pipefail
-          APK_PATH="release-artifacts/Grisard-LED-v${{ steps.version.outputs.app_version }}.apk"
+          APK_PATH="release-artifacts/Oreol-v${{ steps.version.outputs.app_version }}.apk"
           EXPECTED_VERSION="${{ steps.version.outputs.app_version }}"
           EXPECTED_VCODE="${{ steps.version.outputs.version_code }}"
           EXPECTED_CERT_SHA256="f723b4db0dd659c428b5539d773a9078563f839e626846c21a92771b62a32efd"
@@ -219,7 +219,7 @@ jobs:
       - name: Upload APK & OTA bundle workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Grisard-LED-v${{ steps.version.outputs.app_version }}-artifacts
+          name: Oreol-v${{ steps.version.outputs.app_version }}-artifacts
           path: release-artifacts/*
           retention-days: 90
 
@@ -228,13 +228,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v${{ steps.version.outputs.app_version }}"
-          APK_PATH="release-artifacts/Grisard-LED-v${{ steps.version.outputs.app_version }}.apk"
+          APK_PATH="release-artifacts/Oreol-v${{ steps.version.outputs.app_version }}.apk"
           ZIP_PATH="release-artifacts/grisard-web-v${{ steps.version.outputs.app_version }}.zip"
-          NOTES="Релиз **Grisard LED $TAG** (постоянная подпись v1+v2+v3 + OTA-обновления через GitHub Pages + SHA-256).\n\n• Скачай и установи \`Grisard-LED-$TAG.apk\` напрямую на Android.\n• Последующие обновления веб-интерфейса приходят прямо внутри приложения через OTA без переустановки APK."
+          NOTES="Релиз **Ореол $TAG** (постоянная подпись v1+v2+v3, \`applicationId: app.grisard.led\` — обновляется поверх прошлых версий без потери настроек).\n\n• Скачай и установи \`Oreol-$TAG.apk\` напрямую на Android.\n• Последующие обновления веб-интерфейса приходят прямо внутри приложения через OTA без переустановки APK."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" "$ZIP_PATH" --clobber
           else
             gh release create "$TAG" "$APK_PATH" "$ZIP_PATH" \
-              --title "Grisard LED $TAG" \
+              --title "Ореол $TAG" \
               --notes "$NOTES"
           fi

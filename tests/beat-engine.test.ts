@@ -28,7 +28,15 @@ import {
   normalizeSha256,
   parsePagesManifest,
 } from '../src/storage/updater';
-import { describeKelvin, hexToRgb, kelvinToRgb, rgbToKelvinApprox } from '../src/utils/colorMath';
+import { COLOR_DICTIONARY } from '../src/utils/colorDictionary';
+import {
+  describeKelvin,
+  describeRgbColor,
+  hexToRgb,
+  hsvToRgb,
+  kelvinToRgb,
+  rgbToKelvinApprox,
+} from '../src/utils/colorMath';
 import { extractDominantLightColors } from '../src/utils/photoPalette';
 import {
   computeNextScheduleOccurrence,
@@ -245,57 +253,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.7.0:
-//    — для установленного APK v1.6.0 (nativeSchema = '1.6.0') релиз v1.7.0 (minNativeVersion = '1.7.0')
+// 8. OTA-логика v1.8.0 («Ореол»):
+//    — для установленного APK v1.7.0 (nativeSchema = '1.7.0') релиз v1.8.0 (minNativeVersion = '1.8.0')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.7.0 (1.7.0 -> 1.7.1) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.8.0 (1.8.0 -> 1.8.1) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.7.0');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.7.0');
-  assert.equal(cleanVersion('v1.7.0-rc1'), '1.7.0');
-  assert.equal(isNewerVersion('1.7.0', '1.6.0'), true);
-  assert.equal(isNewerVersion('1.7.0', '1.7.0'), false);
+  assert.equal(APP_VERSION, '1.8.0');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.0');
+  assert.equal(cleanVersion('v1.8.0-rc1'), '1.8.0');
+  assert.equal(isNewerVersion('1.8.0', '1.7.0'), true);
+  assert.equal(isNewerVersion('1.8.0', '1.8.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade170 = parsePagesManifest(
+  const nativeUpgrade180 = parsePagesManifest(
     {
-      version: '1.7.0',
+      version: '1.8.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.7.0',
+      minNativeVersion: '1.8.0',
     },
-    '1.6.0',
+    '1.7.0',
   );
-  assert.ok(nativeUpgrade170 !== null);
-  assert.equal(nativeUpgrade170.version, '1.7.0');
+  assert.ok(nativeUpgrade180 !== null);
+  assert.equal(nativeUpgrade180.version, '1.8.0');
   assert.equal(
-    nativeUpgrade170.requiresApkUpdate,
+    nativeUpgrade180.requiresApkUpdate,
     true,
-    '1.6.0 -> 1.7.0 MUST require APK install due to atomic 30-35Hz Java BLE core & native Music+Dynamic layer',
+    '1.7.0 -> 1.8.0 MUST require APK install due to Oreol Adaptive Icon, low-brightness Java chromatic lock & native Full RGB',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade170, true),
+    canInstallOtaUpdate(nativeUpgrade180, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta171 = parsePagesManifest(
+  const futureOta181 = parsePagesManifest(
     {
-      version: '1.7.1',
+      version: '1.8.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.7.0',
+      minNativeVersion: '1.8.0',
     },
-    '1.7.0',
+    '1.8.0',
   );
-  assert.ok(futureOta171 !== null);
-  assert.equal(futureOta171.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta171, true), true);
+  assert.ok(futureOta181 !== null);
+  assert.equal(futureOta181.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta181, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta171, false),
+    canInstallOtaUpdate(futureOta181, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -603,9 +611,9 @@ import {
   );
 }
 
-// 13. Студия Динамики v1.6.0: все 7 алгоритмов, 6 шаблонов и генератор гармонии
+// 13. Студия Динамики v1.8.0: все 8 алгоритмов (вкл. «Весь RGB»), 6 шаблонов и генератор гармонии
 {
-  assert.equal(DYNAMIC_STYLES.length, 7);
+  assert.equal(DYNAMIC_STYLES.length, 8);
   assert.equal(BUILTIN_DYNAMIC_PRESETS.length, 6);
 
   const palette = [
@@ -885,6 +893,101 @@ import {
   engine.dispose();
 }
 
+// 18. Богатый словарь 150+ живых русских названий цветов (OKLab-поиск, 100% уникальность)
+{
+  assert.ok(
+    COLOR_DICTIONARY.length >= 150,
+    `Color dictionary must contain >= 150 names, got ${COLOR_DICTIONARY.length}`,
+  );
+  const uniqueNames = new Set(COLOR_DICTIONARY.map((c) => c.name));
+  assert.equal(
+    uniqueNames.size,
+    COLOR_DICTIONARY.length,
+    'All 150+ color dictionary names must be strictly unique',
+  );
+
+  // 14 контрольных точек по всему спектру и температурам белого
+  assert.equal(describeRgbColor({ r: 255, g: 0, b: 0 }), 'Чистый красный');
+  assert.equal(describeRgbColor({ r: 238, g: 24, b: 98 }), 'Малиновый');
+  assert.equal(describeRgbColor({ r: 255, g: 0, b: 168 }), 'Фуксия');
+  assert.equal(describeRgbColor({ r: 255, g: 108, b: 88 }), 'Коралловый');
+  assert.equal(describeRgbColor({ r: 255, g: 102, b: 0 }), 'Оранжевый');
+  assert.equal(describeRgbColor({ r: 255, g: 168, b: 28 }), 'Янтарный');
+  assert.equal(describeRgbColor({ r: 255, g: 204, b: 24 }), 'Золотой');
+  assert.equal(describeRgbColor({ r: 152, g: 255, b: 20 }), 'Лаймовый');
+  assert.equal(describeRgbColor({ r: 18, g: 224, b: 118 }), 'Изумрудный');
+  assert.equal(describeRgbColor({ r: 16, g: 226, b: 220 }), 'Бирюзовый');
+  assert.equal(describeRgbColor({ r: 24, g: 102, b: 255 }), 'Кобальт');
+  assert.equal(describeRgbColor({ r: 142, g: 44, b: 255 }), 'Фиолетовый');
+  assert.equal(describeRgbColor({ r: 255, g: 152, b: 46 }), 'Свечной 2200K');
+  assert.equal(describeRgbColor({ r: 236, g: 245, b: 255 }), 'Дневной 5500K');
+
+  // При обходе спектра через каждые 10° должно появляться >= 22 разных живых названий
+  const ringNames = new Set<string>();
+  for (let h = 0; h < 360; h += 10) {
+    ringNames.add(describeRgbColor(hsvToRgb({ h, s: 100, v: 100 })));
+  }
+  assert.ok(
+    ringNames.size >= 22,
+    `Expected >= 22 unique names around spectrum, got ${ringNames.size}`,
+  );
+}
+
+// 19. Режим «Весь RGB» (spectrum): бесшовный 360°-цикл (phase 0.999 -> 0.001) + наследование в Музыке
+{
+  const cycleSec = 24;
+  const atEnd = sampleCustomDynamicFrame([], 'spectrum', cycleSec, cycleSec * 999, 80, 95);
+  const atStart = sampleCustomDynamicFrame([], 'spectrum', cycleSec, cycleSec * 1, 80, 95);
+  const seamRgbDiff = Math.max(
+    Math.abs(atEnd.colorFloat.r - atStart.colorFloat.r),
+    Math.abs(atEnd.colorFloat.g - atStart.colorFloat.g),
+    Math.abs(atEnd.colorFloat.b - atStart.colorFloat.b),
+  );
+  assert.ok(
+    seamRgbDiff < 3.5,
+    `Full RGB seam (phase 0.999 -> 0.001) must be seamless (<3.5), got ${seamRgbDiff.toFixed(2)}`,
+  );
+
+  // Проверка охвата всех 3 первичных каналов R, G, B за полный 360°-круг
+  let sawRedDom = false;
+  let sawGreenDom = false;
+  let sawBlueDom = false;
+  for (let i = 0; i < 24; i += 1) {
+    const f = sampleCustomDynamicFrame([], 'spectrum', cycleSec, i * 1000, 80, 100);
+    if (f.color.r > 240 && f.color.g < 40 && f.color.b < 40) sawRedDom = true;
+    if (f.color.g > 240 && f.color.r < 40 && f.color.b < 40) sawGreenDom = true;
+    if (f.color.b > 240 && f.color.r < 40 && f.color.g < 40) sawBlueDom = true;
+  }
+  assert.ok(sawRedDom && sawGreenDom && sawBlueDom, 'Full RGB must traverse R, G and B primaries');
+
+  // Наследование «Весь RGB» в Музыке во всех 4 подрежимах
+  const musicSpec = new AudioEngine();
+  musicSpec.updateRuntimeParams({
+    baseColor: { r: 255, g: 0, b: 0 },
+    baseBrightness: 82,
+    backdrop: {
+      sourceTab: 'dynamic',
+      kind: 'dynamic',
+      label: 'Весь RGB · 360°',
+      color: { r: 255, g: 0, b: 0 },
+      brightness: 82,
+      dynamicStyle: 'spectrum',
+      dynamicStepSeconds: 20,
+      dynamicDepth: 94,
+      dynamicBrightness: 82,
+    },
+  });
+  musicSpec.setBaseMode('inherit');
+  await musicSpec.start('device', true);
+  assert.equal(musicSpec.getSnapshot().backdropLabel, 'Весь RGB · 360°');
+  for (const sm of ['pulse', 'rhythm', 'boost', 'flow'] as const) {
+    musicSpec.setSubMode(sm);
+    const out = musicSpec.computeLedTarget({ level: 0.75, envelope: 0.85 });
+    assert.ok(out.targetBrightness > 10, `Full RGB music submode ${sm} must produce lit output`);
+  }
+  musicSpec.dispose();
+}
+
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors (15/25/50), Music Inheritance (4 modes), Weekly Schedules & OTA v1.7.0 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 160-Color OKLab Dictionary, Full RGB 360°, Music Inheritance & OTA v1.8.0 tests passed',
 );

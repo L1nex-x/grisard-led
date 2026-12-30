@@ -4,6 +4,7 @@ import { bleManager } from '../ble/BleManager';
 import { clampByte, clampPercent } from '../ble/channelOrder';
 import { interpolateOklabFloat } from '../ble/colorTransition';
 import { sampleCustomDynamicFrame } from '../ble/dynamicEngine';
+import { hsvToFloatRgb, warpedAngleToHue } from '../ble/ledCalibration';
 import { isNativeLedAvailable, NativeLed } from '../ble/nativeLed';
 import type { DynamicTransitionStyle, FloatRgb, RgbColor } from '../ble/types';
 import { hexToRgb } from '../utils/colorMath';
@@ -232,6 +233,8 @@ export class AudioEngine {
     const dl = this.params.dynamicLayer;
 
     if (mode === 'dynamic') {
+      const label =
+        dl.style === 'spectrum' ? 'Весь RGB · 360°' : `${dl.label} · ${dl.colorsHex.length} цв.`;
       return {
         kind: 'dynamic',
         color: dl.colorsRgb[0] ?? this.params.baseColor,
@@ -241,18 +244,22 @@ export class AudioEngine {
         dynStyle: dl.style,
         dynStepSeconds: dl.stepSeconds,
         dynDepth: dl.depth,
-        label: `${dl.label} · ${dl.colorsHex.length} цв.`,
+        label,
       };
     }
 
     if (mode === 'inherit' && bd) {
-      if (bd.kind === 'dynamic' && bd.dynamicColors && bd.dynamicColors.length >= 2) {
-        const rgbList = bd.dynamicColors.map(hexToRgb);
+      if (
+        bd.kind === 'dynamic' &&
+        (bd.dynamicStyle === 'spectrum' || (bd.dynamicColors && bd.dynamicColors.length >= 2))
+      ) {
+        const dynHex = bd.dynamicColors ?? dl.colorsHex;
+        const rgbList = dynHex.map(hexToRgb);
         return {
           kind: 'dynamic',
           color: rgbList[0] ?? bd.color,
           brightness: bd.dynamicBrightness ?? bd.brightness ?? this.params.baseBrightness,
-          dynColorsHex: bd.dynamicColors,
+          dynColorsHex: dynHex,
           dynColorsRgb: rgbList,
           dynStyle: bd.dynamicStyle ?? 'crossfade',
           dynStepSeconds: bd.dynamicStepSeconds ?? 4.0,
@@ -313,15 +320,17 @@ export class AudioEngine {
 
   setBaseMode(baseMode: MusicBaseMode): void {
     const effPrev = this.snapshot.baseMode;
+    const prevLabel = this.snapshot.backdropLabel;
     this.snapshot = { ...this.snapshot, baseMode };
     const eff = this.resolveEffectiveBase();
+    if (effPrev === baseMode && prevLabel === eff.label) {
+      return;
+    }
     this.snapshot = { ...this.snapshot, baseMode, backdropLabel: eff.label };
     if (effPrev !== baseMode) {
       bleManager.resetMusicDeadband();
-      this.notifyState();
-    } else {
-      this.notifyState();
     }
+    this.notifyState();
     this.pushNativeBaseSync();
   }
 
@@ -981,13 +990,23 @@ export class AudioEngine {
     if (output.isBeat) {
       this.snapshot.beatsDetected += 1;
       if (this.snapshot.subMode === 'rhythm') {
-        const seq = eff.kind === 'dynamic' ? eff.dynColorsRgb : this.getActivePalette();
-        if (seq.length > 0) {
-          this.paletteIndex = (this.paletteIndex + 1) % seq.length;
+        if (eff.kind === 'dynamic' && eff.dynStyle === 'spectrum') {
+          // В режиме «Весь RGB» каждый бит мягко шагает на +30° по полному откалиброванному спектру
+          this.paletteIndex = (this.paletteIndex + 1) % 12;
           const curColor = this.lastFrame?.activeColor ?? this.rhythmTo;
+          const sat = 25 + (clampPercent(eff.dynDepth, 0, 100) / 100) * 75;
           this.rhythmFrom = { ...curColor };
-          this.rhythmTo = { ...(seq[this.paletteIndex] ?? eff.color) };
+          this.rhythmTo = hsvToFloatRgb(warpedAngleToHue(this.paletteIndex * 30), sat, 100);
           this.rhythmBlendStartMs = nowMs;
+        } else {
+          const seq = eff.kind === 'dynamic' ? eff.dynColorsRgb : this.getActivePalette();
+          if (seq.length > 0) {
+            this.paletteIndex = (this.paletteIndex + 1) % seq.length;
+            const curColor = this.lastFrame?.activeColor ?? this.rhythmTo;
+            this.rhythmFrom = { ...curColor };
+            this.rhythmTo = { ...(seq[this.paletteIndex] ?? eff.color) };
+            this.rhythmBlendStartMs = nowMs;
+          }
         }
       }
     }

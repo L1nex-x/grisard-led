@@ -9,6 +9,22 @@ interface ModalDialogProps {
   children: ReactNode | (() => ReactNode);
 }
 
+let modalTransitionPauseUntilMs = 0;
+
+/** Сигнал фоновым Canvas-анимациям пропустить 2D-отрисовку на время въезда/выезда шторки (BLE-стрим не прерывается) */
+export function isModalTransitionPaused(): boolean {
+  return typeof performance !== 'undefined' && performance.now() < modalTransitionPauseUntilMs;
+}
+
+function pauseCanvasDuringSheetTransition(durationMs = 280): void {
+  if (typeof performance !== 'undefined') {
+    modalTransitionPauseUntilMs = Math.max(
+      modalTransitionPauseUntilMs,
+      performance.now() + durationMs,
+    );
+  }
+}
+
 function supportsTopLayerExit(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -43,7 +59,7 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
     unmountTimerRef.current = window.setTimeout(() => {
       unmountTimerRef.current = null;
       setMounted(false);
-    }, 220);
+    }, 390);
   }, [clearUnmountTimer]);
 
   const requestClose = useCallback(() => {
@@ -82,16 +98,19 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
 
     if (open) {
       clearUnmountTimer();
+      pauseCanvasDuringSheetTransition(300);
       if (!dialog.open) {
         dialog.removeAttribute('data-closing');
         dialog.showModal();
-        if (bodyRef.current) bodyRef.current.scrollTop = 0;
       }
-      // Монтируем тяжёлое содержимое шторки на следующем кадре после showModal() — 0 Long Tasks
-      const raf = window.requestAnimationFrame(() => {
+      // Монтируем содержимое шторки в отдельном macrotask после showModal() — 0 forced reflow и 0 Long Tasks
+      const mountTimer = window.setTimeout(() => {
+        if (bodyRef.current && bodyRef.current.scrollTop !== 0) {
+          bodyRef.current.scrollTop = 0;
+        }
         setMounted(true);
-      });
-      return () => window.cancelAnimationFrame(raf);
+      }, 45);
+      return () => window.clearTimeout(mountTimer);
     }
     if (dialog.open) {
       requestClose();
@@ -107,11 +126,12 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
     if (!dialog) return;
 
     const handleClose = () => {
+      pauseCanvasDuringSheetTransition(280);
       dialog.removeAttribute('data-closing');
       dialog.returnValue = '';
       scheduleUnmount();
       // Развязываем React root re-render от нативного top-layer закрытия <dialog> (0 Long Tasks на Escape/backdrop)
-      window.setTimeout(onClose, 24);
+      window.setTimeout(onClose, 65);
     };
 
     const handleCancel = (event: Event) => {

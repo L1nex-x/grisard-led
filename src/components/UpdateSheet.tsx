@@ -173,7 +173,7 @@ export const UpdateSheet = memo(function UpdateSheet({
                 className="btn-primary flex h-12 w-full items-center justify-center gap-2 rounded-[10px] px-4 text-[14px] font-semibold"
               >
                 <Download className="h-4 w-4" aria-hidden="true" />
-                Скачать Grisard-LED-v{shown.version}.apk
+                Скачать Oreol-v{shown.version}.apk
               </a>
             ) : null}
 
@@ -190,7 +190,7 @@ export const UpdateSheet = memo(function UpdateSheet({
                   className="btn-tonal mt-2.5 flex h-10 w-full items-center justify-center gap-2 rounded-[8px] text-[13px] font-medium text-ink"
                 >
                   <Download className="h-4 w-4" aria-hidden="true" />
-                  Grisard-LED-v{shown.version}.apk
+                  Oreol-v{shown.version}.apk
                 </a>
               </details>
             ) : null}

@@ -11,7 +11,7 @@ import {
 import { CHANNEL_ORDERS, clampByte, clampPercent } from '../ble/channelOrder';
 import {
   BUILTIN_DYNAMIC_PRESETS,
-  MAX_DYNAMIC_STEP_SECONDS,
+  MAX_SPECTRUM_CYCLE_SECONDS,
   MIN_DYNAMIC_STEP_SECONDS,
   VALID_DYNAMIC_STYLES,
 } from '../ble/dynamicEngine';
@@ -198,7 +198,7 @@ function clampStepSec(raw: unknown, fallback = 4.0): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
   return Math.max(
     MIN_DYNAMIC_STEP_SECONDS,
-    Math.min(MAX_DYNAMIC_STEP_SECONDS, Math.round(raw * 10) / 10),
+    Math.min(MAX_SPECTRUM_CYCLE_SECONDS, Math.round(raw * 10) / 10),
   );
 }
 

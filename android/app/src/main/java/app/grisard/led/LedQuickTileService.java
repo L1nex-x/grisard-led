@@ -80,14 +80,14 @@ public class LedQuickTileService extends TileService {
         String savedId = LedNativePrefs.getLastDeviceId(this);
         if (savedId == null || savedId.isEmpty()) {
             tile.setState(Tile.STATE_UNAVAILABLE);
-            tile.setLabel("Grisard LED");
+            tile.setLabel("Ореол");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.setSubtitle("Подключите ленту");
             }
         } else {
             boolean isOn = LedNativePrefs.getPower(this);
             tile.setState(isOn ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-            tile.setLabel("Grisard LED");
+            tile.setLabel("Ореол");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.setSubtitle(isOn ? "Включена" : "Выключена");
             }

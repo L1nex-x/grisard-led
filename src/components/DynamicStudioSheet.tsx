@@ -15,9 +15,12 @@ import {
   appendHarmonicSteps,
   BUILTIN_DYNAMIC_PRESETS,
   DYNAMIC_STYLES,
+  FULL_SPECTRUM_PRESET,
   generateHarmonicPalette,
   MAX_DYNAMIC_STEP_SECONDS,
+  MAX_SPECTRUM_CYCLE_SECONDS,
   MIN_DYNAMIC_STEP_SECONDS,
+  MIN_SPECTRUM_CYCLE_SECONDS,
 } from '../ble/dynamicEngine';
 import type { CustomDynamicPreset, DynamicTransitionStyle } from '../ble/types';
 import { ModalDialog } from '../design-system/ModalDialog';
@@ -159,12 +162,18 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
     setPresetName('');
   };
 
+  const isSpectrum = style === 'spectrum';
+
   return (
     <ModalDialog
       open={open}
       onClose={onClose}
       title={title}
-      subtitle={`${activeStyleMeta.label} · ${colors.length} цв.`}
+      subtitle={
+        isSpectrum
+          ? 'Весь RGB · полный 360° спектр'
+          : `${activeStyleMeta.label} · ${colors.length} цв.`
+      }
     >
       {() => (
         <div data-testid="dynamic-studio-sheet" className="space-y-4">
@@ -217,8 +226,8 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
             </div>
           </section>
 
-          {/* 3. Безлимитная цепочка цветов (2..∞) + быстрые инструменты (волна 1) */}
-          {mountStage >= 1 ? (
+          {/* 3. Безлимитная цепочка цветов (2..∞) + быстрые инструменты (скрыто в режиме «Весь RGB») */}
+          {mountStage >= 1 && !isSpectrum ? (
             <section
               className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3"
               style={{ contain: 'layout style' }}
@@ -395,22 +404,32 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
             </section>
           ) : null}
 
-          {/* 4. Регуляторы Темп (до 30 с) / Глубина (волна 2) */}
+          {/* 4. Регуляторы Темп (до 30 с или 5..120 с для «Весь RGB») / Глубина (волна 2) */}
           {mountStage >= 2 ? (
             <section className="space-y-3" style={{ contain: 'layout style' }}>
               <PrecisionSlider
-                label="Темп эффекта"
-                value={stepSeconds}
-                min={MIN_DYNAMIC_STEP_SECONDS}
-                max={MAX_DYNAMIC_STEP_SECONDS}
-                step={0.1}
-                formatValue={(v) => `${v.toFixed(1)} с`}
+                label={isSpectrum ? 'Полный круг 360°' : 'Темп эффекта'}
+                value={
+                  isSpectrum
+                    ? Math.max(
+                        MIN_SPECTRUM_CYCLE_SECONDS,
+                        Math.min(MAX_SPECTRUM_CYCLE_SECONDS, stepSeconds),
+                      )
+                    : Math.max(
+                        MIN_DYNAMIC_STEP_SECONDS,
+                        Math.min(MAX_DYNAMIC_STEP_SECONDS, stepSeconds),
+                      )
+                }
+                min={isSpectrum ? MIN_SPECTRUM_CYCLE_SECONDS : MIN_DYNAMIC_STEP_SECONDS}
+                max={isSpectrum ? MAX_SPECTRUM_CYCLE_SECONDS : MAX_DYNAMIC_STEP_SECONDS}
+                step={isSpectrum ? 1 : 0.1}
+                formatValue={(v) => (isSpectrum ? `${Math.round(v)} с` : `${v.toFixed(1)} с`)}
                 testId="studio-tempo-slider"
                 onDrag={onDragStepSeconds}
                 onCommit={onCommitStepSeconds}
               />
               <PrecisionSlider
-                label="Глубина и контраст"
+                label={isSpectrum ? 'Насыщенность спектра' : 'Глубина и контраст'}
                 value={depth}
                 min={0}
                 max={100}
@@ -474,12 +493,17 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
             >
               <p className="text-[13px] font-semibold text-ink">Шаблоны и библиотека</p>
               <div className="grid grid-cols-2 gap-1.5">
-                {BUILTIN_DYNAMIC_PRESETS.map((preset) => {
-                  const orbBg = `linear-gradient(135deg, ${preset.colors.slice(0, 3).join(', ')})`;
+                {[FULL_SPECTRUM_PRESET, ...BUILTIN_DYNAMIC_PRESETS].map((preset) => {
+                  const orbBg =
+                    preset.style === 'spectrum'
+                      ? 'conic-gradient(#FF2E4D, #FF9B26, #E8F530, #18E08A, #18B8FF, #8A48FF, #FF2E4D)'
+                      : `linear-gradient(135deg, ${preset.colors.slice(0, 3).join(', ')})`;
                   const active =
-                    preset.style === style &&
-                    preset.colors.length === colors.length &&
-                    preset.colors.every((c, i) => c === colors[i]);
+                    preset.style === 'spectrum'
+                      ? style === 'spectrum'
+                      : preset.style === style &&
+                        preset.colors.length === colors.length &&
+                        preset.colors.every((c, i) => c === colors[i]);
                   return (
                     <button
                       key={preset.id}

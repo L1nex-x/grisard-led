@@ -189,9 +189,11 @@ public final class NativeBleController {
     private volatile CountDownLatch connectLatch = null;
     private volatile boolean connectLatchResult = false;
 
-    // Очередь записи с приоритетным слотом для цвета/питания и отдельным слотом для стрима яркости
+    // Очередь записи с раздельными слотами: arm ELK 100%, приоритетный пакет, парный follow-up и поток
     private final Object queueLock = new Object();
+    private byte[] pendingElkArm = null;
     private byte[] pendingPriority = null;
+    private byte[] pendingPriorityFollowUp = null;
     private byte[] pendingStream = null;
     private boolean writeInFlight = false;
     private int writeGen = 0;
@@ -348,7 +350,10 @@ public final class NativeBleController {
         if (!"elk-bledom".equals(proto)) return;
         elkFullScaleArmed = true;
         byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, 255, 255, 255, 100, channelOrder);
-        enqueuePacket(brPkt, true);
+        synchronized (queueLock) {
+            pendingElkArm = Arrays.copyOf(brPkt, brPkt.length);
+            scheduleDrainLocked();
+        }
     }
 
     public void resetStreamDeadband() {
@@ -904,15 +909,28 @@ public final class NativeBleController {
 
     /** Приоритетная отправка цвета (из RGB-круга / свотча) — НИКОГДА не перетирается стримом! */
     public void sendColorPriority(int r, int g, int b, int brightnessPct) {
+        int safeBr = Math.max(0, Math.min(100, brightnessPct));
+        // На низкой яркости (< 28%) используем Chromaticity-Locked атомарный тракт (защита от красного на ELK-BLEDOM)
+        if (safeBr > 0 && safeBr < (int) LedProtocolCodec.LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+            sendAtomicColorPriority(r, g, b, safeBr);
+            return;
+        }
+        boolean wasFullScale = elkFullScaleArmed;
         elkFullScaleArmed = false;
-        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, brightnessPct));
+        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, safeBr));
         int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
-        byte[] pkt = LedProtocolCodec.buildColorPacket(getEffectiveProtocol(), cal[0], cal[1], cal[2], brightnessPct, channelOrder);
+        String proto = getEffectiveProtocol();
+        byte[] pkt = LedProtocolCodec.buildColorPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
         resetStreamDeadband();
-        enqueuePacket(pkt, true);
+        if (wasFullScale && "elk-bledom".equals(proto)) {
+            byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
+            enqueuePacketPair(pkt, brPkt);
+        } else {
+            enqueuePacket(pkt, true);
+        }
     }
 
-    /** Приоритетный атомарный RGB-пакет для мгновенной смены цвета прямо во время Музыки */
+    /** Приоритетный атомарный RGB-пакет для мгновенной смены цвета прямо во время Музыки и на низкой яркости */
     public void sendAtomicColorPriority(double rFloat, double gFloat, double bFloat, double brightnessPct) {
         armElkFullScaleForAtomicStream();
         LedNativePrefs.saveColorAndBrightness(
@@ -946,12 +964,24 @@ public final class NativeBleController {
     }
 
     public void sendBrightnessPriority(int r, int g, int b, int brightnessPct) {
+        int safeBr = Math.max(0, Math.min(100, brightnessPct));
+        if (safeBr > 0 && safeBr < (int) LedProtocolCodec.LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+            sendAtomicColorPriority(r, g, b, safeBr);
+            return;
+        }
+        boolean wasFullScale = elkFullScaleArmed;
         elkFullScaleArmed = false;
-        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, brightnessPct));
+        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, safeBr));
         int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
-        byte[] pkt = LedProtocolCodec.buildBrightnessPacket(getEffectiveProtocol(), cal[0], cal[1], cal[2], brightnessPct, channelOrder);
+        String proto = getEffectiveProtocol();
+        byte[] pkt = LedProtocolCodec.buildBrightnessPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
         resetStreamDeadband();
-        enqueuePacket(pkt, true);
+        if (wasFullScale && "elk-bledom".equals(proto)) {
+            byte[] colorPkt = LedProtocolCodec.buildColorPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
+            enqueuePacketPair(colorPkt, pkt);
+        } else {
+            enqueuePacket(pkt, true);
+        }
     }
 
     public void sendHardwareMode(String mode, int speedPct, int r, int g, int b, int brightnessPct) {
@@ -1036,6 +1066,7 @@ public final class NativeBleController {
         synchronized (queueLock) {
             if (priority) {
                 pendingPriority = Arrays.copyOf(bytes, bytes.length);
+                pendingPriorityFollowUp = null;
             } else {
                 pendingStream = Arrays.copyOf(bytes, bytes.length);
             }
@@ -1043,9 +1074,22 @@ public final class NativeBleController {
         }
     }
 
+    private void enqueuePacketPair(byte[] first, byte[] second) {
+        if (first == null || first.length == 0) return;
+        synchronized (queueLock) {
+            pendingPriority = Arrays.copyOf(first, first.length);
+            pendingPriorityFollowUp = (second != null && second.length > 0)
+                ? Arrays.copyOf(second, second.length)
+                : null;
+            scheduleDrainLocked();
+        }
+    }
+
     private void clearWriteQueue() {
         synchronized (queueLock) {
+            pendingElkArm = null;
             pendingPriority = null;
+            pendingPriorityFollowUp = null;
             pendingStream = null;
             writeInFlight = false;
             writeGen += 1;
@@ -1062,7 +1106,7 @@ public final class NativeBleController {
 
     private void scheduleDrainLocked() {
         if (writeInFlight) return;
-        boolean hasPriority = pendingPriority != null;
+        boolean hasPriority = pendingElkArm != null || pendingPriority != null || pendingPriorityFollowUp != null;
         if (!hasPriority && pendingStream == null) return;
 
         long throttle = currentThrottleMs;
@@ -1117,9 +1161,15 @@ public final class NativeBleController {
         int myGen;
         synchronized (queueLock) {
             if (writeInFlight) return;
-            if (pendingPriority != null) {
+            if (pendingElkArm != null) {
+                payload = pendingElkArm;
+                pendingElkArm = null;
+            } else if (pendingPriority != null) {
                 payload = pendingPriority;
                 pendingPriority = null;
+            } else if (pendingPriorityFollowUp != null) {
+                payload = pendingPriorityFollowUp;
+                pendingPriorityFollowUp = null;
             } else if (pendingStream != null) {
                 payload = pendingStream;
                 pendingStream = null;

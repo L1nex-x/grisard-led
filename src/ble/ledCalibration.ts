@@ -11,9 +11,9 @@ export interface CalibrationProfileMeta {
 export const CALIBRATION_PROFILES: readonly CalibrationProfileMeta[] = [
   {
     id: 'grisard-rgb',
-    label: 'Grisard RGB (Авто)',
-    shortLabel: 'Grisard',
-    description: 'Гамма 2.15, коррекция зелёного и плавный выход из нижнего ШИМ 5050 RGB',
+    label: 'Стандарт 5050 RGB',
+    shortLabel: '5050 RGB',
+    description: 'Гамма 2.15, баланс зелёного и защита оттенка на низкой яркости',
   },
   {
     id: 'discrete-2835',
@@ -35,19 +35,24 @@ export const DEFAULT_CALIBRATION_CONFIG: LedCalibrationConfig = {
 };
 
 /**
- * Перцептивно расширенная карта угла цветового круга (0..360°) -> HSV Hue (0..360°):
- * тёплая зона (красный -> янтарь -> золото) занимает ~108° дуги.
+ * Порог яркости (%), ниже которого статика ELK-BLEDOM также переключается на атомарный
+ * Chromaticity-Locked тракт, чтобы чип контроллера не обнулял G/B при целочисленном делении.
  */
-const HUE_WARP_STOPS: ReadonlyArray<readonly [angleDeg: number, hueDeg: number]> = [
-  [0, 0],
-  [54, 24],
-  [108, 52],
-  [152, 120],
-  [196, 178],
-  [252, 234],
-  [308, 286],
-  [360, 360],
-];
+export const LOW_BRIGHTNESS_CHROMATIC_THRESHOLD = 28;
+
+/**
+ * Гладкая C∞-периодическая карта угла диска (0..360°) -> HSV Hue (0..360°) v1.8.0:
+ *   H(θ) = θ - 22·sin(θ) - 5·sin(2θ)  (mod 360°)
+ * — Нулевой разрыв производной на границе 359° -> 0° -> 1° (одинаковый нежный шаг ~0.44°/deg);
+ * — Малиново-розовая дуга (300°..360°) и тёплая янтарная дуга (0°..95°) плавно расширены;
+ * — Строго монотонна всюду: min H'(θ) = 1 - 22·π/180 - 10·π/180 ≈ 0.4415 > 0.
+ * 1-к-1 синхронизирована с LedProtocolCodec.java и 72-стопным градиентом LightStage.tsx.
+ */
+const WARP_A1_DEG = 22.0;
+const WARP_A2_DEG = 5.0;
+const DEG_TO_RAD = Math.PI / 180;
+const WARP_C1_RAD = WARP_A1_DEG * DEG_TO_RAD;
+const WARP_C2_RAD = 2.0 * WARP_A2_DEG * DEG_TO_RAD;
 
 function normalizeDeg(deg: number): number {
   const m = deg % 360;
@@ -56,36 +61,57 @@ function normalizeDeg(deg: number): number {
 
 export function warpedAngleToHue(angleDeg: number): number {
   const a = normalizeDeg(angleDeg);
-  for (let i = 0; i < HUE_WARP_STOPS.length - 1; i += 1) {
-    const [a0, h0] = HUE_WARP_STOPS[i];
-    const [a1, h1] = HUE_WARP_STOPS[i + 1];
-    if (a >= a0 && a <= a1) {
-      const t = (a - a0) / Math.max(1e-6, a1 - a0);
-      return normalizeDeg(h0 + t * (h1 - h0));
-    }
-  }
-  return a;
+  const rad = a * DEG_TO_RAD;
+  const h = a - WARP_A1_DEG * Math.sin(rad) - WARP_A2_DEG * Math.sin(2 * rad);
+  return normalizeDeg(h);
 }
 
+/** Точная обратная функция (метод Ньютона, 6 итераций, погрешность < 1e-9°, 0 аллокаций) */
 export function hueToWarpedAngle(hueDeg: number): number {
-  const h = normalizeDeg(hueDeg);
-  for (let i = 0; i < HUE_WARP_STOPS.length - 1; i += 1) {
-    const [a0, h0] = HUE_WARP_STOPS[i];
-    const [a1, h1] = HUE_WARP_STOPS[i + 1];
-    if (h >= h0 && h <= h1) {
-      const t = (h - h0) / Math.max(1e-6, h1 - h0);
-      return normalizeDeg(a0 + t * (a1 - a0));
-    }
+  const target = normalizeDeg(hueDeg);
+  let theta = target;
+  for (let i = 0; i < 6; i += 1) {
+    const rad = theta * DEG_TO_RAD;
+    const f = theta - WARP_A1_DEG * Math.sin(rad) - WARP_A2_DEG * Math.sin(2 * rad) - target;
+    const df = 1.0 - WARP_C1_RAD * Math.cos(rad) - WARP_C2_RAD * Math.cos(2 * rad);
+    theta -= f / Math.max(0.2, df);
   }
-  return h;
+  return normalizeDeg(theta);
 }
 
-export const SPECTRUM_POLE_ANGLES: readonly number[] = [0, 54, 108, 152, 196, 252, 308];
+/** 7 ключевых спектральных полюсов (красный, оранжевый, золото, зелёный, циан, синий, пурпурный) */
+export const SPECTRUM_POLE_ANGLES: readonly number[] = [0, 28, 56, 120, 180, 236, 300].map((h) =>
+  hueToWarpedAngle(h),
+);
+
+/** Дробный HSV (0..360, 0..100, 0..100) -> FloatRgb (0..255 double) без промежуточного округления */
+export function hsvToFloatRgb(h: number, s: number, v: number): FloatRgb {
+  const hh = normalizeDeg(h);
+  const ss = Math.max(0, Math.min(100, s)) / 100;
+  const vv = Math.max(0, Math.min(100, v)) / 100;
+  const c = vv * ss;
+  const x = c * (1 - Math.abs(((hh / 60) % 2) - 1));
+  const m = vv - c;
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hh < 60) [r1, g1, b1] = [c, x, 0];
+  else if (hh < 120) [r1, g1, b1] = [x, c, 0];
+  else if (hh < 180) [r1, g1, b1] = [0, c, x];
+  else if (hh < 240) [r1, g1, b1] = [0, x, c];
+  else if (hh < 300) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  return {
+    r: (r1 + m) * 255,
+    g: (g1 + m) * 255,
+    b: (b1 + m) * 255,
+  };
+}
 
 const PWM_DEADZONE_FLOOR = 14;
 
 /**
- * Статическая кривая для дискретных команд (100% обратная совместимость с калибровкой Grisard).
+ * Статическая кривая для дискретных команд на высокой яркости (>= 28%).
  */
 function applyGammaAndPwmFloor(linear01: number, gamma: number, minPwm: number): number {
   const clamped = Math.max(0, Math.min(1, linear01));
@@ -96,11 +122,8 @@ function applyGammaAndPwmFloor(linear01: number, gamma: number, minPwm: number):
 }
 
 /**
- * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve) для «жидких» потоковых переливов v1.7.0:
- * — Устраняет ступенчатый прыжок `0 -> 14` на медленных затуханиях и тёмных градиентах;
- * — При `curved <= 0.0015` уходит в чистый `0` (без паразитного свечения слабых каналов);
- * — На нижнем участке `0.0015..0.065` идёт непрерывный гладкий подъём (smoothstep) до точки сопряжения,
- *   затем плавная гамма-кривая до 255 без излома производной.
+ * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve):
+ * устраняет ступенчатый прыжок `0 -> 14` и работает в double до самого финального байта.
  */
 export function applySmoothToeChannelFloat(linear01: number, gamma: number, toeKnee = 14): number {
   const clamped = Math.max(0, Math.min(1, linear01));
@@ -112,7 +135,6 @@ export function applySmoothToeChannelFloat(linear01: number, gamma: number, toeK
   const kneeY = toeKnee + kneeX * (255 - toeKnee);
   if (curved < kneeX) {
     const u = (curved - 0.0015) / (kneeX - 0.0015);
-    // Гладкая S-кривая 3u² - 2u³ с мягким нижним стартом: монотонный выход 0 -> 1 -> 2 -> ... -> kneeY
     const smooth = u * u * (3 - 2 * u);
     return kneeY * (0.25 * u + 0.75 * smooth);
   }
@@ -170,7 +192,7 @@ function computeAdjustedNormalized(
 }
 
 /**
- * Статическая аппаратная калибровка экранного цвета под Grisard Electric 20 м RGB (0..255).
+ * Статическая аппаратная калибровка экранного цвета под 5050/2835 RGB (0..255).
  */
 export function calibrateRgbForLed(rgb: RgbColor, config: LedCalibrationConfig): RgbColor {
   const { rAdj, gAdj, bAdj, isDiscrete, isRaw } = computeAdjustedNormalized(rgb, config);
@@ -191,9 +213,11 @@ export function calibrateRgbForLed(rgb: RgbColor, config: LedCalibrationConfig):
 }
 
 /**
- * Дробный потоковый тракт v1.7.0 (float -> float до самого последнего байта):
- * Считает калибровку, smooth toe-кривую и масштабирование яркости (0..100%) с полной точностью double,
- * и выполняет единственное округление в самом конце перед записью в атомарный BLE-пакет.
+ * Дробный атомарный тракт v1.8.0 с Chromaticity-Locked Low-End Scaling (1-к-1 с LedProtocolCodec.java):
+ * — На низкой яркости (< 30%) плавно смягчает эффективную гамму (до γ ≈ 1.32), чтобы G и B не проваливались;
+ * — Удерживает активные каналы (>= 6% от доминантного) выше реального порога зажигания диодов 5050 RGB
+ *   с пропорциональным масштабированием всего вектора R:G:B — розовый, малиновый, оранжевый, жёлтый,
+ *   фиолетовый, бирюзовый и тёплый белый сохраняют свой оттенок даже на 1–18% яркости (0 вырождения в красный).
  */
 export function calibrateAtomicStreamBytes(
   rgbFloat: FloatRgb,
@@ -206,6 +230,10 @@ export function calibrateAtomicStreamBytes(
   }
 
   const { rAdj, gAdj, bAdj, isDiscrete, isRaw } = computeAdjustedNormalized(rgbFloat, config);
+  const maxAdj = Math.max(rAdj, gAdj, bAdj);
+  if (maxAdj <= 0.003) {
+    return { r: 0, g: 0, b: 0 };
+  }
 
   let rf: number;
   let gf: number;
@@ -216,20 +244,61 @@ export function calibrateAtomicStreamBytes(
     gf = gAdj * 255 * brFactor;
     bf = bAdj * 255 * brFactor;
   } else {
-    const gamma = isDiscrete ? 2.3 : 2.15;
+    const baseGamma = isDiscrete ? 2.3 : 2.15;
+    const lowGamma = isDiscrete ? 1.42 : 1.32;
     const knee = isDiscrete ? 16 : PWM_DEADZONE_FLOOR;
-    // Перцептивно плавное масштабирование яркости в линейном домене перед финальным округлением
-    const perceptualBr = brFactor ** 1.35;
-    rf = applySmoothToeChannelFloat(rAdj, gamma, knee) * perceptualBr;
-    gf = applySmoothToeChannelFloat(gAdj, gamma, knee) * perceptualBr;
-    bf = applySmoothToeChannelFloat(bAdj, gamma, knee) * perceptualBr;
+
+    // Плавное смягчение гаммы ниже 30% яркости — сохраняет точность вторичных каналов G и B
+    const lowT = Math.max(0, Math.min(1, (30 - brightnessPct) / 29));
+    const smoothLow = lowT * lowT * (3 - 2 * lowT);
+    const effGamma = baseGamma - (baseGamma - lowGamma) * smoothLow;
+
+    // Непрерывная перцептивная кривая яркости (без провала в ноль на 1..5%)
+    const perceptualBr = brFactor ** 1.32;
+    rf = applySmoothToeChannelFloat(rAdj, effGamma, knee) * perceptualBr;
+    gf = applySmoothToeChannelFloat(gAdj, effGamma, knee) * perceptualBr;
+    bf = applySmoothToeChannelFloat(bAdj, effGamma, knee) * perceptualBr;
+  }
+
+  // Chromaticity-Locked Low-End Protection: на низкой яркости (< 28%) активные каналы
+  // исходного цвета (доля >= 8% от ведущего экранного канала) не падают ниже порога зажигания диода!
+  if (brightnessPct >= 1 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+    const maxIn = Math.max(rgbFloat.r, rgbFloat.g, rgbFloat.b);
+    const activeCutoff = maxIn * 0.08;
+    const rActive = rgbFloat.r >= activeCutoff;
+    const gActive = rgbFloat.g >= activeCutoff;
+    const bActive = rgbFloat.b >= activeCutoff;
+
+    // У зелёного и синего диодов 5050 выше прямое напряжение Vf (~3.1В против ~2.0В у красного)
+    const minR = isRaw ? 1.0 : 2.0;
+    const minG = isRaw ? 1.0 : 3.5;
+    const minB = isRaw ? 1.0 : 3.5;
+
+    // Вычисляем пропорциональный коэффициент подъёма всего вектора R:G:B для сохранения оттенка
+    let neededScale = 1.0;
+    if (rActive && rf > 0.0001 && rf < minR) neededScale = Math.max(neededScale, minR / rf);
+    if (gActive && gf > 0.0001 && gf < minG) neededScale = Math.max(neededScale, minG / gf);
+    if (bActive && bf > 0.0001 && bf < minB) neededScale = Math.max(neededScale, minB / bf);
+
+    const curPeak = Math.max(rf, gf, bf);
+    const maxPeakBudget = Math.max(curPeak, 20.0 + brFactor * 145.0);
+    if (neededScale > 1.0 && curPeak > 0.0001) {
+      const safeScale = Math.min(neededScale, maxPeakBudget / curPeak);
+      rf *= safeScale;
+      gf *= safeScale;
+      bf *= safeScale;
+    }
+
+    // Финальный хроматический пол для активных каналов (ни один активный канал не схлопнется в 0..2)
+    if (rActive && rf < minR) rf = minR;
+    if (gActive && gf < minG) gf = minG;
+    if (bActive && bf < minB) bf = minB;
   }
 
   const outR = clampByte(rf);
   const outG = clampByte(gf);
   const outB = clampByte(bf);
 
-  // Если запрошена ненулевая яркость и исходный цвет не чёрный — не даём ленте полностью погаснуть
   if (
     outR === 0 &&
     outG === 0 &&
@@ -260,7 +329,6 @@ export function getStreamPacingBounds(mode: 'standard' | 'ultra' | 'adaptive'): 
   if (mode === 'adaptive') {
     return { minMs: 28, baseMs: 28, maxMs: 54, adaptive: true };
   }
-  // 'ultra' по умолчанию: 30 Гц (32 мс) с мягкой самозащитой до 52 мс при лаге GATT
   return { minMs: 32, baseMs: 32, maxMs: 52, adaptive: true };
 }
 

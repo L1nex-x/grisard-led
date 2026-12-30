@@ -138,9 +138,57 @@ public final class LedProtocolCodec {
         };
     }
 
+    public static final double LOW_BRIGHTNESS_CHROMATIC_THRESHOLD = 28.0;
+
+    private static final double WARP_A1_DEG = 22.0;
+    private static final double WARP_A2_DEG = 5.0;
+    private static final double DEG_TO_RAD = Math.PI / 180.0;
+
+    private static double normalizeDeg(double deg) {
+        double m = deg % 360.0;
+        return m < 0.0 ? m + 360.0 : m;
+    }
+
+    /** Гладкая C∞-периодическая карта угла (0..360°) -> HSV Hue (1-к-1 с ledCalibration.ts) */
+    public static double warpedAngleToHue(double angleDeg) {
+        double a = normalizeDeg(angleDeg);
+        double rad = a * DEG_TO_RAD;
+        double h = a - WARP_A1_DEG * Math.sin(rad) - WARP_A2_DEG * Math.sin(2.0 * rad);
+        return normalizeDeg(h);
+    }
+
+    /** Дробный HSV (0..360, 0..100, 0..100) -> RGB double (0..255) без промежуточного округления */
+    public static double[] hsvToRgbFloat(double h, double s, double v) {
+        double hh = normalizeDeg(h);
+        double ss = Math.max(0.0, Math.min(100.0, s)) / 100.0;
+        double vv = Math.max(0.0, Math.min(100.0, v)) / 100.0;
+        double c = vv * ss;
+        double x = c * (1.0 - Math.abs(((hh / 60.0) % 2.0) - 1.0));
+        double m = vv - c;
+        double r1 = 0.0;
+        double g1 = 0.0;
+        double b1 = 0.0;
+        if (hh < 60.0) {
+            r1 = c; g1 = x; b1 = 0.0;
+        } else if (hh < 120.0) {
+            r1 = x; g1 = c; b1 = 0.0;
+        } else if (hh < 180.0) {
+            r1 = 0.0; g1 = c; b1 = x;
+        } else if (hh < 240.0) {
+            r1 = 0.0; g1 = x; b1 = c;
+        } else if (hh < 300.0) {
+            r1 = x; g1 = 0.0; b1 = c;
+        } else {
+            r1 = c; g1 = 0.0; b1 = x;
+        }
+        return new double[] { (r1 + m) * 255.0, (g1 + m) * 255.0, (b1 + m) * 255.0 };
+    }
+
     /**
-     * Дробный атомарный тракт v1.7.0 (double -> double до последнего байта):
-     * рассчитывает калибровку, smooth toe-кривую и масштаб яркости (0..100%) без промежуточного округления.
+     * Дробный атомарный тракт v1.8.0 с Chromaticity-Locked Low-End Scaling (1-к-1 с ledCalibration.ts):
+     * — На низкой яркости (< 30%) смягчает гамму к ~1.32, чтобы G и B не проваливались;
+     * — Удерживает активные каналы (>= 6% от ведущего) выше порога зажигания диода 5050 RGB
+     *   с пропорциональным подъёмом вектора R:G:B (0 вырождения розового/оранжевого в красный).
      */
     public static int[] calibrateAtomicStreamBytes(
         double rFloat,
@@ -158,22 +206,65 @@ public final class LedProtocolCodec {
         }
 
         double[] adj = computeAdjustedNormalized(rFloat, gFloat, bFloat, profile, balR, balG, balB);
+        double maxAdj = Math.max(adj[0], Math.max(adj[1], adj[2]));
+        if (maxAdj <= 0.003) {
+            return new int[] { 0, 0, 0 };
+        }
+
+        boolean isRaw = "raw".equals(profile);
         double rf;
         double gf;
         double bf;
 
-        if ("raw".equals(profile)) {
+        if (isRaw) {
             rf = adj[0] * 255.0 * brFactor;
             gf = adj[1] * 255.0 * brFactor;
             bf = adj[2] * 255.0 * brFactor;
         } else {
             boolean isDiscrete = "discrete-2835".equals(profile);
-            double gamma = isDiscrete ? 2.30 : 2.15;
+            double baseGamma = isDiscrete ? 2.30 : 2.15;
+            double lowGamma = isDiscrete ? 1.42 : 1.32;
             double knee = isDiscrete ? 16.0 : 14.0;
-            double perceptualBr = Math.pow(brFactor, 1.35);
-            rf = applySmoothToeFloat(adj[0], gamma, knee) * perceptualBr;
-            gf = applySmoothToeFloat(adj[1], gamma, knee) * perceptualBr;
-            bf = applySmoothToeFloat(adj[2], gamma, knee) * perceptualBr;
+
+            double lowT = Math.max(0.0, Math.min(1.0, (30.0 - brightnessPct) / 29.0));
+            double smoothLow = lowT * lowT * (3.0 - 2.0 * lowT);
+            double effGamma = baseGamma - (baseGamma - lowGamma) * smoothLow;
+
+            double perceptualBr = Math.pow(brFactor, 1.32);
+            rf = applySmoothToeFloat(adj[0], effGamma, knee) * perceptualBr;
+            gf = applySmoothToeFloat(adj[1], effGamma, knee) * perceptualBr;
+            bf = applySmoothToeFloat(adj[2], effGamma, knee) * perceptualBr;
+        }
+
+        // Chromaticity-Locked Low-End Protection на яркости 1..27% (порог 8% от ведущего исходного канала)
+        if (brightnessPct >= 1.0 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+            double maxIn = Math.max(rFloat, Math.max(gFloat, bFloat));
+            double activeCutoff = maxIn * 0.08;
+            boolean rActive = rFloat >= activeCutoff;
+            boolean gActive = gFloat >= activeCutoff;
+            boolean bActive = bFloat >= activeCutoff;
+
+            double minR = isRaw ? 1.0 : 2.0;
+            double minG = isRaw ? 1.0 : 3.5;
+            double minB = isRaw ? 1.0 : 3.5;
+
+            double neededScale = 1.0;
+            if (rActive && rf > 0.0001 && rf < minR) neededScale = Math.max(neededScale, minR / rf);
+            if (gActive && gf > 0.0001 && gf < minG) neededScale = Math.max(neededScale, minG / gf);
+            if (bActive && bf > 0.0001 && bf < minB) neededScale = Math.max(neededScale, minB / bf);
+
+            double curPeak = Math.max(rf, Math.max(gf, bf));
+            double maxPeakBudget = Math.max(curPeak, 20.0 + brFactor * 145.0);
+            if (neededScale > 1.0 && curPeak > 0.0001) {
+                double safeScale = Math.min(neededScale, maxPeakBudget / curPeak);
+                rf *= safeScale;
+                gf *= safeScale;
+                bf *= safeScale;
+            }
+
+            if (rActive && rf < minR) rf = minR;
+            if (gActive && gf < minG) gf = minG;
+            if (bActive && bf < minB) bf = minB;
         }
 
         int outR = clampByte(rf);
@@ -477,6 +568,20 @@ public final class LedProtocolCodec {
         int baseBrightness
     ) {
         double safeBr = Math.max(1.0, Math.min(100.0, baseBrightness));
+
+        // Режим «Весь RGB» v1.8.0: непрерывный 360° бесшовный проход всего спектра (5..120 с)
+        if ("spectrum".equals(style)) {
+            double cycleSec = Math.max(5.0, Math.min(120.0, stepSeconds));
+            double cycleMs = cycleSec * 1000.0;
+            double rawPhase = (Math.max(0.0, elapsedMs) / cycleMs) % 1.0;
+            double phase01 = rawPhase < 0.0 ? rawPhase + 1.0 : rawPhase;
+            double hue = warpedAngleToHue(phase01 * 360.0);
+            double sat = 25.0 + (clampPercent(depthPct, 0, 100) / 100.0) * 75.0;
+            double[] c = hsvToRgbFloat(hue, sat, 100.0);
+            int stepIdx = ((int) Math.floor(phase01 * 12.0)) % 12;
+            return new DynamicSample(c[0], c[1], c[2], safeBr, stepIdx);
+        }
+
         if (colors == null || colors.length == 0) {
             return new DynamicSample(245.0, 146.0, 64.0, safeBr, 0);
         }

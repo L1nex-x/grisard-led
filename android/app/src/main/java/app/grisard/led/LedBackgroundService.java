@@ -284,7 +284,7 @@ public class LedBackgroundService extends Service {
             }
             if (dynamicStyle != null && !dynamicStyle.isEmpty()) musicDynStyle = dynamicStyle;
             if (dynamicStepSeconds != null) {
-                musicDynStepSeconds = Math.max(0.3, Math.min(30.0, dynamicStepSeconds));
+                musicDynStepSeconds = Math.max(0.3, Math.min(120.0, dynamicStepSeconds));
             }
             if (dynamicDepth != null) {
                 musicDynDepthPct = Math.max(0, Math.min(100, dynamicDepth));
@@ -339,7 +339,7 @@ public class LedBackgroundService extends Service {
             }
             if (dynamicStyle != null && !dynamicStyle.isEmpty()) musicDynStyle = dynamicStyle;
             if (dynamicStepSeconds != null) {
-                musicDynStepSeconds = Math.max(0.3, Math.min(30.0, dynamicStepSeconds));
+                musicDynStepSeconds = Math.max(0.3, Math.min(120.0, dynamicStepSeconds));
             }
             if (dynamicDepth != null) {
                 musicDynDepthPct = Math.max(0, Math.min(100, dynamicDepth));
@@ -395,7 +395,7 @@ public class LedBackgroundService extends Service {
                 dynColors = colors;
             }
             if (style != null && !style.isEmpty()) dynStyle = style;
-            dynStepSeconds = Math.max(0.3, Math.min(30.0, stepSeconds));
+            dynStepSeconds = Math.max(0.3, Math.min(120.0, stepSeconds));
             dynDepthPct = Math.max(0, Math.min(100, depthPct));
             dynBrightness = Math.max(1, Math.min(100, brightness));
             if (label != null && !label.isEmpty()) dynLabel = label;
@@ -755,7 +755,8 @@ public class LedBackgroundService extends Service {
 
         synchronized (ENGINE_LOCK) {
             activeMode = musicMode;
-            dynamicBase = "dynamic".equals(musicBaseKind) && musicDynColors != null && musicDynColors.length >= 2;
+            dynamicBase = "dynamic".equals(musicBaseKind)
+                && ("spectrum".equals(musicDynStyle) || (musicDynColors != null && musicDynColors.length >= 2));
             double maxBr = Math.max(8.0, (double) musicBaseBrightness);
             double minBr = Math.min(maxBr - 4.0, Math.max(0.0, (maxBr * musicFloorPct) / 100.0));
             double punchCurve = 0.72 + (sharedBeatDetector.getPunch() / 100.0) * 0.88;
@@ -767,13 +768,28 @@ public class LedBackgroundService extends Service {
             musicLastPhaseAtMs = now;
 
             if ("rhythm".equals(activeMode)) {
-                int[][] seq = dynamicBase ? musicDynColors : musicPalette;
-                if (out.isBeat && seq != null && seq.length > 0) {
-                    musicPaletteIndex = (musicPaletteIndex + 1) % seq.length;
-                    int[] nextC = seq[musicPaletteIndex];
-                    rhythmFromRgb = new double[] { musicCurrentR, musicCurrentG, musicCurrentB };
-                    rhythmToRgb = new double[] { nextC[0], nextC[1], nextC[2] };
-                    rhythmBlendStartMs = now;
+                if (out.isBeat) {
+                    if (dynamicBase && "spectrum".equals(musicDynStyle)) {
+                        musicPaletteIndex = (musicPaletteIndex + 1) % 12;
+                        double sat = 25.0 + (LedProtocolCodec.clampPercent(musicDynDepthPct, 0, 100) / 100.0) * 75.0;
+                        double[] nextC = LedProtocolCodec.hsvToRgbFloat(
+                            LedProtocolCodec.warpedAngleToHue(musicPaletteIndex * 30.0),
+                            sat,
+                            100.0
+                        );
+                        rhythmFromRgb = new double[] { musicCurrentR, musicCurrentG, musicCurrentB };
+                        rhythmToRgb = nextC;
+                        rhythmBlendStartMs = now;
+                    } else {
+                        int[][] seq = dynamicBase ? musicDynColors : musicPalette;
+                        if (seq != null && seq.length > 0) {
+                            musicPaletteIndex = (musicPaletteIndex + 1) % seq.length;
+                            int[] nextC = seq[musicPaletteIndex];
+                            rhythmFromRgb = new double[] { musicCurrentR, musicCurrentG, musicCurrentB };
+                            rhythmToRgb = new double[] { nextC[0], nextC[1], nextC[2] };
+                            rhythmBlendStartMs = now;
+                        }
+                    }
                 }
                 double blendT = Math.min(1.0, Math.max(0.0, (now - rhythmBlendStartMs) / 170.0));
                 double smoothBlend = 1.0 - Math.pow(1.0 - blendT, 3.0);
@@ -1998,7 +2014,7 @@ public class LedBackgroundService extends Service {
         if (nm == null) return;
         NotificationChannel channel = new NotificationChannel(
             CHANNEL_ID,
-            "Фоновая работа Grisard LED",
+            "Фоновая работа Ореол",
             NotificationManager.IMPORTANCE_LOW
         );
         channel.setDescription("Автономная работа музыки, динамики и таймера ленты в фоне");
@@ -2026,28 +2042,28 @@ public class LedBackgroundService extends Service {
             : "";
 
         if (AUDIO_MICROPHONE.equals(currentAudioMode)) {
-            title = "Grisard LED · Музыка (Микрофон)";
+            title = "Ореол · Музыка (Микрофон)";
             text = "Автономная реакция в фоне" + baseInfo;
         } else if (AUDIO_PLAYBACK_CAPTURE.equals(currentAudioMode)) {
-            title = "Grisard LED · Музыка (Захват)";
+            title = "Ореол · Музыка (Захват)";
             text = "Синхронизация со звуком телефона" + baseInfo;
         } else if (AUDIO_VISUALIZER.equals(currentAudioMode)) {
-            title = "Grisard LED · Музыка (Устройство)";
+            title = "Ореол · Музыка (Устройство)";
             text = "Синхронизация со звуком в фоне" + baseInfo;
         } else if (dynamicFuture != null || KEEP_DYNAMIC.equals(currentKeepAliveMode)) {
-            title = "Grisard LED · Динамика";
+            title = "Ореол · Динамика";
             text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Автономный световой эффект в фоне";
         } else if (KEEP_SLEEP.equals(currentKeepAliveMode)) {
-            title = "Grisard LED · Засыпание";
+            title = "Ореол · Засыпание";
             text = "Мягкий закат и выключение ленты в фоне";
         } else if (KEEP_SUNRISE.equals(currentKeepAliveMode)) {
-            title = "Grisard LED · Рассвет";
+            title = "Ореол · Рассвет";
             text = "Плавное разгорание ленты в фоне";
         } else if (KEEP_TIMER.equals(currentKeepAliveMode)) {
-            title = "Grisard LED · Ночной таймер";
+            title = "Ореол · Ночной таймер";
             text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Выполнение команды выключения";
         } else {
-            title = "Grisard LED";
+            title = "Ореол";
             text = "Фоновое управление лентой активно";
         }
 

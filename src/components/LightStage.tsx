@@ -1,4 +1,4 @@
-import { SunMedium } from 'lucide-react';
+import { Power } from 'lucide-react';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { hueToWarpedAngle, SPECTRUM_POLE_ANGLES, warpedAngleToHue } from '../ble/ledCalibration';
 import type { RgbColor, StripMode } from '../ble/types';
@@ -19,35 +19,66 @@ export type WheelSurfaceMode = 'spectrum' | 'white';
 const QUICK_BRIGHTNESS_STEPS = [15, 50, 100] as const;
 const WARM_WHITE_2700K = kelvinToRgb(2700, 0.86);
 
-interface LightStageProps {
-  color: RgbColor;
-  brightness: number;
-  power: boolean;
-  mode: StripMode;
-  overrideTitle?: string | null;
-  overrideHint?: string | null;
-  onDragColor: (rgb: RgbColor) => void;
-  onTapColor: (rgb: RgbColor) => void;
-  onCommitColor: (rgb: RgbColor) => void;
-  onQuickWarmWhite?: (rgb: RgbColor) => void;
-  onPoleCross?: () => void;
-  onDragBrightness: (value: number) => void;
-  onCommitBrightness: (value: number) => void;
+/**
+ * Геометрия скульптурного узла «Ореол» v1.8.0 (строгое разделение hit-test и 100% симметрия 0°–360°):
+ * — Контейнер: 328 × 326 px (overflow: visible — ноль обрезания маркера сверху и снизу);
+ * — Центр диска и дуги: (164, 144);
+ * — RGB-диск: диаметр 216 px (R_WHEEL = 108 px);
+ * — Внешняя 264° дуга яркости: R_ARC = 144 px (чистый зазор 31.5 px от диска; маркер 28 px выступает
+ *   симметрично на +14 px во все стороны 0°/90°/180°/270°, оставляя 17.5 px до дуги и 14 px до питания!);
+ * — Кольцевая зона захвата дуги: 127..170 px строго в рабочем секторе 138°..402° (исключая нижний проём).
+ */
+const STAGE_W = 328;
+const STAGE_H = 326;
+const CX = 164;
+const CY = 144;
+const DIAL_SIZE = 216;
+const R_WHEEL = DIAL_SIZE / 2; // 108
+const R_ARC = 144;
+const ARC_START_DEG = 138; // 0° = 3 часа, по часовой: 138° (низ-лево) -> 270° (верх) -> 402°/42° (низ-право)
+const ARC_SWEEP_DEG = 264;
+const ARC_CIRCUMFERENCE = (ARC_SWEEP_DEG / 360) * 2 * Math.PI * R_ARC;
+const ARC_HIT_MIN_R = 127;
+const ARC_HIT_MAX_R = 170;
+
+function polarPoint(cx: number, cy: number, radius: number, deg: number): [number, number] {
+  const rad = (deg * Math.PI) / 180;
+  return [cx + radius * Math.cos(rad), cy + radius * Math.sin(rad)];
 }
 
-const DIAL_SIZE = 248;
-const FADER_HEIGHT = 260;
+function buildArcPath(
+  cx: number,
+  cy: number,
+  radius: number,
+  startDeg: number,
+  sweepDeg: number,
+): string {
+  const [x0, y0] = polarPoint(cx, cy, radius, startDeg);
+  const [x1, y1] = polarPoint(cx, cy, radius, startDeg + sweepDeg);
+  const largeArc = sweepDeg > 180 ? 1 : 0;
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
 
+const FULL_ARC_PATH = buildArcPath(CX, CY, R_ARC, ARC_START_DEG, ARC_SWEEP_DEG);
+
+/**
+ * Адаптивный бесшовный градиент диска (шаг 10° по кругу + уплотнение каждые 5° на дуге малина <-> красный 300°..360°..30°):
+ * 100% математически синхронен с гладкой C∞-функцией warpedAngleToHue и сверхлёгок для GPU.
+ */
 const SPECTRUM_BG_IMAGE = (() => {
-  const stops: string[] = [];
-  for (let i = 0; i <= 18; i += 1) {
-    const deg = i * 20;
+  const angles: number[] = [];
+  for (let deg = 0; deg <= 360; deg += 5) {
+    if (deg <= 30 || deg >= 300 || deg % 10 === 0) {
+      angles.push(deg);
+    }
+  }
+  const stops = angles.map((deg) => {
     const hue = warpedAngleToHue(deg === 360 ? 0 : deg);
     const hex = rgbToHex(hsvToRgb({ h: hue, s: 100, v: 100 }));
-    stops.push(`${hex} ${deg}deg`);
-  }
+    return `${hex} ${deg}deg`;
+  });
   return [
-    'radial-gradient(circle, rgba(255,252,247,1) 0%, rgba(255,252,247,0.82) 18%, rgba(255,252,247,0.28) 52%, rgba(255,252,247,0) 92%)',
+    'radial-gradient(circle, rgba(255,253,249,1) 0%, rgba(255,253,249,0.78) 17%, rgba(255,253,249,0.22) 52%, rgba(255,253,249,0) 90%)',
     `conic-gradient(from 0deg, ${stops.join(', ')})`,
   ].join(', ');
 })();
@@ -56,6 +87,36 @@ const WHITE_BG_IMAGE = [
   'radial-gradient(circle, rgba(255,252,246,0.56) 0%, rgba(255,252,246,0.14) 52%, rgba(255,252,246,0) 85%)',
   `linear-gradient(180deg, ${rgbToHex(kelvinToRgb(6500, 0.95))} 0%, ${rgbToHex(kelvinToRgb(5200, 0.85))} 24%, ${rgbToHex(kelvinToRgb(4100, 0.65))} 50%, ${rgbToHex(kelvinToRgb(3000, 0.88))} 76%, ${rgbToHex(kelvinToRgb(2200, 1))} 100%)`,
 ].join(', ');
+
+const MODE_STATUS_LABELS: Partial<Record<StripMode, string>> = {
+  'custom-dynamic': 'Динамика',
+  smooth: 'Плавный',
+  pulse: 'Пульсация',
+  strobe: 'Строб',
+  cozy: 'Уют',
+  music: 'Музыка',
+  circadian: 'Циркадный',
+};
+
+interface LightStageProps {
+  color: RgbColor;
+  brightness: number;
+  power: boolean;
+  mode: StripMode;
+  fullSpectrumActive?: boolean;
+  overrideTitle?: string | null;
+  overrideHint?: string | null;
+  onDragColor: (rgb: RgbColor) => void;
+  onTapColor: (rgb: RgbColor) => void;
+  onCommitColor: (rgb: RgbColor) => void;
+  onQuickWarmWhite?: (rgb: RgbColor) => void;
+  onStartFullSpectrum?: () => void;
+  onExitFullSpectrum?: () => void;
+  onPoleCross?: () => void;
+  onDragBrightness: (value: number) => void;
+  onCommitBrightness: (value: number) => void;
+  onTogglePower: () => void;
+}
 
 function pointToColor(
   nx: number,
@@ -92,14 +153,15 @@ function colorToNormalizedPoint(
   if (surfaceMode === 'white') {
     const k = rgbToKelvinApprox(rgb);
     const normT = (k - MIN_KELVIN) / (MAX_KELVIN - MIN_KELVIN);
-    const ny = Math.max(-0.92, Math.min(0.92, (0.5 - normT) / 0.52));
+    const ny = Math.max(-0.96, Math.min(0.96, (0.5 - normT) / 0.52));
     return { nx: 0, ny };
   }
 
   const { h, s } = rgbToHsv(rgb);
   const angleDeg = hueToWarpedAngle(h);
   const rad = (angleDeg * Math.PI) / 180;
-  const r = Math.min(0.96, (Math.max(0, Math.min(100, s)) / 100) ** (1 / 0.85));
+  // Единый предел радиуса r <= 1.0 в покое и при драге (полная симметрия на 0°..360°)
+  const r = Math.min(1, (Math.max(0, Math.min(100, s)) / 100) ** (1 / 0.85));
   return {
     nx: Math.sin(rad) * r,
     ny: -Math.cos(rad) * r,
@@ -117,34 +179,43 @@ function getNearestPoleIndex(angleDeg: number, radiusNorm: number): number | nul
 }
 
 /**
- * Главная студийная сцена v1.6.0 («Monolith Dial» — 120 Гц Spring Motion + Эргономика):
- * — Плавное пружинное скольжение прицела при тапе/свотче и 1:1 zero-lag при драге пальцем;
- * — Защита от внешних перезаписей во время драга и сразу после коммита в режиме Музыки;
- * — Быстрые прыжки яркости 15% · 50% · 100% по тапу на цифру яркости или двойному тапу по фейдеру;
- * — Двойной тап по центру диска или долгое нажатие на «Белый» -> мгновенный тёплый белый 2700K.
+ * Скульптурная сцена «Ореол» v1.8.0 (120 Гц zero-render драг, 0 blur):
+ * — Крупный живой заголовок оттенка (из 160-цветного OKLab-словаря) + вкладки Спектр / Белый свет / Весь RGB;
+ * — 264° кольцевая дуга яркости со строгим hit-test вокруг бесшовного 216px RGB-диска;
+ * — 100% симметричный маркер на 0°/90°/180°/270° (без одностороннего сдвига вверх и без обрезания);
+ * — Круглая тактильная кнопка питания + % яркости прямо в нижнем проёме дуги.
  */
 export const LightStage = memo(function LightStage({
   color,
   brightness,
   power,
   mode,
+  fullSpectrumActive = false,
   overrideTitle = null,
   overrideHint = null,
   onDragColor,
   onTapColor,
   onCommitColor,
   onQuickWarmWhite,
+  onStartFullSpectrum,
+  onExitFullSpectrum,
   onPoleCross,
   onDragBrightness,
   onCommitBrightness,
+  onTogglePower,
 }: LightStageProps) {
   const [surfaceMode, setSurfaceMode] = useState<WheelSurfaceMode>('spectrum');
   const [quickBrOpen, setQuickBrOpen] = useState(false);
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const wheelElRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
-  const titleRef = useRef<HTMLSpanElement | null>(null);
-  const dotRef = useRef<HTMLSpanElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+
+  const arcActiveRef = useRef<SVGPathElement | null>(null);
+  const arcKnobRef = useRef<HTMLDivElement | null>(null);
+  const bigNumberRef = useRef<HTMLSpanElement | null>(null);
+  const arcHitRef = useRef<HTMLDivElement | null>(null);
 
   const surfaceModeRef = useRef<WheelSurfaceMode>(surfaceMode);
   surfaceModeRef.current = surfaceMode;
@@ -165,31 +236,30 @@ export const LightStage = memo(function LightStage({
   const wheelRafRef = useRef<number>(0);
   const wheelDirtyRef = useRef<boolean>(false);
 
-  const faderTrackRef = useRef<HTMLDivElement | null>(null);
-  const faderFillRef = useRef<HTMLDivElement | null>(null);
-  const faderKnobRef = useRef<HTMLDivElement | null>(null);
-  const bigNumberRef = useRef<HTMLSpanElement | null>(null);
-  const quickBrTimerRef = useRef<number | null>(null);
-  const lastFaderTapAtRef = useRef<number>(0);
-
   const brightnessRef = useRef<number>(brightness);
-  const faderRectRef = useRef<DOMRect | null>(null);
-  const faderPointerIdRef = useRef<number | null>(null);
-  const faderStartYRef = useRef<number>(0);
-  const faderMovedRef = useRef<boolean>(false);
-  const faderRafRef = useRef<number>(0);
-  const faderDirtyRef = useRef<boolean>(false);
+  const arcRectRef = useRef<DOMRect | null>(null);
+  const arcPointerIdRef = useRef<number | null>(null);
+  const arcStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const arcMovedRef = useRef<boolean>(false);
+  const arcRafRef = useRef<number>(0);
+  const arcDirtyRef = useRef<boolean>(false);
+  const quickBrTimerRef = useRef<number | null>(null);
 
   const powerRef = useRef(power);
   powerRef.current = power;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const fullSpectrumRef = useRef(fullSpectrumActive);
+  fullSpectrumRef.current = fullSpectrumActive;
   const overrideTitleRef = useRef(overrideTitle);
   overrideTitleRef.current = overrideTitle;
 
   const getStatusTitle = useCallback(
     (rgb: RgbColor, kelvin: number, sMode: WheelSurfaceMode): string => {
       if (!powerRef.current) return 'Выключена';
+      if (fullSpectrumRef.current && modeRef.current === 'custom-dynamic') {
+        return describeRgbColor(rgb);
+      }
       if (overrideTitleRef.current) return overrideTitleRef.current;
       if (modeRef.current === 'music') return describeRgbColor(rgb);
       if (sMode === 'white') return describeKelvin(kelvin);
@@ -202,24 +272,19 @@ export const LightStage = memo(function LightStage({
     (animateGlide = false) => {
       const size = wheelSizeRef.current;
       const half = size / 2;
-      const usableRadius = half - 6;
+      // Единый симметричный радиус = half: центр маркера на краю r=1.0 лежит ровно на кромке
+      // на всех 360° (0° сверху, 90° справа, 180° снизу, 270° слева — 100% симметрия!)
       const { nx, ny } = wheelPosRef.current;
-      const px = half + nx * usableRadius;
-      const py = half + ny * usableRadius;
+      const px = half + nx * half;
+      const py = half + ny * half;
       const hex = rgbToHex(liveColorRef.current);
 
       if (thumbRef.current) {
         const pressed = wheelPressedRef.current;
-        const liftY = pressed ? -26 : 0;
-        const scale = pressed ? 1.24 : 1;
-        // Во время драга 0мс задержка (1:1 с пальцем), при тапе / смене свотча — 190мс пружина
+        const scale = pressed ? 1.16 : 1;
         thumbRef.current.style.transitionDuration = animateGlide && !pressed ? '190ms' : '0ms';
-        thumbRef.current.style.transform = `translate3d(${px.toFixed(1)}px, ${(py + liftY).toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale})`;
+        thumbRef.current.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale})`;
         thumbRef.current.style.backgroundColor = hex;
-      }
-
-      if (dotRef.current) {
-        dotRef.current.style.backgroundColor = powerRef.current ? hex : 'var(--text-subtle)';
       }
 
       if (titleRef.current) {
@@ -244,46 +309,46 @@ export const LightStage = memo(function LightStage({
     });
   }, [syncWheelDom]);
 
-  const syncFaderDom = useCallback((animateGlide = false) => {
+  const syncArcDom = useCallback((animateGlide = false) => {
     const val = brightnessRef.current;
-    const ratio = (val - 1) / 99;
-    const clampedRatio = Math.max(0, Math.min(1, ratio));
-    const dur = animateGlide && faderPointerIdRef.current === null ? '200ms' : '0ms';
+    const ratio = Math.max(0, Math.min(1, (val - 1) / 99));
+    const dashOffset = ARC_CIRCUMFERENCE * (1 - ratio);
+    const activeDeg = ARC_START_DEG + ARC_SWEEP_DEG * ratio;
+    const [kx, ky] = polarPoint(CX, CY, R_ARC, activeDeg);
+    const dur = animateGlide && arcPointerIdRef.current === null ? '180ms' : '0ms';
 
-    if (faderFillRef.current) {
-      faderFillRef.current.style.transitionDuration = dur;
-      faderFillRef.current.style.transform = `scaleY(${Math.max(0.025, clampedRatio).toFixed(4)})`;
+    if (arcActiveRef.current) {
+      arcActiveRef.current.style.strokeDashoffset = dashOffset.toFixed(2);
     }
-    if (faderKnobRef.current) {
-      const travel = FADER_HEIGHT - 32;
-      const y = 16 + (1 - clampedRatio) * travel;
-      faderKnobRef.current.style.transitionDuration = dur;
-      faderKnobRef.current.style.transform = `translate3d(-50%, ${y.toFixed(1)}px, 0)`;
+    if (arcKnobRef.current) {
+      arcKnobRef.current.style.transitionDuration = dur;
+      arcKnobRef.current.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0) translate(-50%, -50%)`;
     }
     if (bigNumberRef.current) {
-      bigNumberRef.current.textContent = String(val);
+      bigNumberRef.current.textContent = `${val}%`;
     }
-    if (faderTrackRef.current) {
-      faderTrackRef.current.setAttribute('aria-valuenow', String(val));
+    if (arcHitRef.current) {
+      arcHitRef.current.setAttribute('aria-valuenow', String(val));
     }
   }, []);
 
-  const scheduleFaderSync = useCallback(() => {
-    faderDirtyRef.current = true;
-    if (faderRafRef.current !== 0) return;
-    faderRafRef.current = window.requestAnimationFrame(() => {
-      faderRafRef.current = 0;
-      if (!faderDirtyRef.current) return;
-      faderDirtyRef.current = false;
-      syncFaderDom(false);
+  const scheduleArcSync = useCallback(() => {
+    arcDirtyRef.current = true;
+    if (arcRafRef.current !== 0) return;
+    arcRafRef.current = window.requestAnimationFrame(() => {
+      arcRafRef.current = 0;
+      if (!arcDirtyRef.current) return;
+      arcDirtyRef.current = false;
+      syncArcDom(false);
     });
-  }, [syncFaderDom]);
+  }, [syncArcDom]);
 
   useEffect(() => {
     const el = wheelElRef.current;
     if (!el) return;
     wheelSizeRef.current = DIAL_SIZE;
     syncWheelDom(false);
+    syncArcDom(false);
 
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver((entries) => {
@@ -296,7 +361,7 @@ export const LightStage = memo(function LightStage({
       ro.observe(el);
       return () => ro.disconnect();
     }
-  }, [syncWheelDom]);
+  }, [syncWheelDom, syncArcDom]);
 
   useEffect(() => {
     if (wheelPointerIdRef.current !== null) return;
@@ -304,40 +369,41 @@ export const LightStage = memo(function LightStage({
     liveKelvinRef.current = rgbToKelvinApprox(color);
     wheelPosRef.current = colorToNormalizedPoint(color, surfaceMode);
     syncWheelDom(true);
-  }, [color, surfaceMode, power, mode, overrideTitle, syncWheelDom]);
+  }, [color, surfaceMode, power, mode, fullSpectrumActive, overrideTitle, syncWheelDom]);
 
   useEffect(() => {
-    if (faderPointerIdRef.current !== null) return;
+    if (arcPointerIdRef.current !== null) return;
     brightnessRef.current = Math.max(1, Math.min(100, Math.round(brightness)));
-    syncFaderDom(true);
-  }, [brightness, syncFaderDom]);
+    syncArcDom(true);
+  }, [brightness, syncArcDom]);
 
   useEffect(() => {
     return () => {
       if (wheelRafRef.current) window.cancelAnimationFrame(wheelRafRef.current);
-      if (faderRafRef.current) window.cancelAnimationFrame(faderRafRef.current);
+      if (arcRafRef.current) window.cancelAnimationFrame(arcRafRef.current);
       if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
       if (whiteLongPressTimerRef.current) window.clearTimeout(whiteLongPressTimerRef.current);
     };
   }, []);
 
-  // ==================== ОБРАБОТЧИКИ ЦВЕТОВОГО ДИСКА ====================
+  // ==================== ОБРАБОТЧИКИ ЦВЕТОВОГО ДИСКА (СТРОГО ИЗОЛИРОВАНЫ ОТ ДУГИ) ====================
 
   const readWheelPoint = (clientX: number, clientY: number) => {
     const rect = wheelRectRef.current;
     if (!rect || rect.width <= 0) return wheelPosRef.current;
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
-    const usableRadius = Math.max(10, rect.width / 2 - 6);
-    const rawX = (clientX - cx) / usableRadius;
-    const rawY = (clientY - cy) / usableRadius;
+    const radius = Math.max(10, rect.width / 2);
+    const rawX = (clientX - cx) / radius;
+    const rawY = (clientY - cy) / radius;
     const dist = Math.hypot(rawX, rawY);
     if (dist <= 1) return { nx: rawX, ny: rawY };
     return { nx: rawX / dist, ny: rawY / dist };
   };
 
   const handleWheelDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (wheelPointerIdRef.current !== null) return;
+    if (wheelPointerIdRef.current !== null || arcPointerIdRef.current !== null) return;
+    e.stopPropagation();
     e.preventDefault();
     setQuickBrOpen(false);
     wheelPointerIdRef.current = e.pointerId;
@@ -433,8 +499,114 @@ export const LightStage = memo(function LightStage({
     else onCommitColor(sample.rgb);
   };
 
+  // ==================== ОБРАБОТЧИКИ 264° ДУГИ ЯРКОСТИ (СТРОГИЙ КОЛЬЦЕВОЙ HIT-TEST) ====================
+
+  const brightnessFromArcPoint = (clientX: number, clientY: number): number => {
+    const rect = arcRectRef.current;
+    if (!rect || rect.width <= 0) return brightnessRef.current;
+    const scaleX = STAGE_W / rect.width;
+    const scaleY = STAGE_H / rect.height;
+    const lx = (clientX - rect.left) * scaleX - CX;
+    const ly = (clientY - rect.top) * scaleY - CY;
+
+    // 0° = 3 часа, растёт по часовой стрелке: 138° (0%) -> 270° (50%) -> 402° (100%)
+    const rawDeg = ((Math.atan2(ly, lx) * 180) / Math.PI + 360) % 360;
+    let delta = (rawDeg - ARC_START_DEG + 360) % 360;
+
+    // В нижнем 96° проёме (delta > 264°) мягко прижимаем к ближайшему концу дуги (1% или 100%)
+    if (delta > ARC_SWEEP_DEG) {
+      const deadSpan = 360 - ARC_SWEEP_DEG;
+      delta = delta > ARC_SWEEP_DEG + deadSpan / 2 ? 0 : ARC_SWEEP_DEG;
+    }
+
+    const ratio = Math.max(0, Math.min(1, delta / ARC_SWEEP_DEG));
+    return Math.max(1, Math.min(100, Math.round(1 + ratio * 99)));
+  };
+
+  const handleArcDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (arcPointerIdRef.current !== null || wheelPointerIdRef.current !== null) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const scaleX = STAGE_W / rect.width;
+    const scaleY = STAGE_H / rect.height;
+    const lx = (e.clientX - rect.left) * scaleX - CX;
+    const ly = (e.clientY - rect.top) * scaleY - CY;
+    const dist = Math.hypot(lx, ly);
+
+    // Строгая изоляция: принимаем ТОЛЬКО кольцевую полосу дуги (127..170px), никогда не цепляя круг!
+    if (dist < ARC_HIT_MIN_R || dist > ARC_HIT_MAX_R) return;
+
+    const rawDeg = ((Math.atan2(ly, lx) * 180) / Math.PI + 360) % 360;
+    const delta = (rawDeg - ARC_START_DEG + 360) % 360;
+    // Исключаем нижний проём, где живёт кнопка питания (допуск ±10° у концов дуги)
+    if (delta > ARC_SWEEP_DEG + 10 && delta < 350) return;
+
+    e.preventDefault();
+    setQuickBrOpen(false);
+    arcPointerIdRef.current = e.pointerId;
+    arcStartRef.current = { x: e.clientX, y: e.clientY };
+    arcMovedRef.current = false;
+    arcRectRef.current = rect;
+    e.currentTarget.setPointerCapture(e.pointerId);
+
+    const next = brightnessFromArcPoint(e.clientX, e.clientY);
+    brightnessRef.current = next;
+    scheduleArcSync();
+    onDragBrightness(next);
+  };
+
+  const handleArcMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (arcPointerIdRef.current !== e.pointerId) return;
+    if (Math.hypot(e.clientX - arcStartRef.current.x, e.clientY - arcStartRef.current.y) > 5) {
+      arcMovedRef.current = true;
+    }
+    const next = brightnessFromArcPoint(e.clientX, e.clientY);
+    if (next === brightnessRef.current) return;
+    brightnessRef.current = next;
+    scheduleArcSync();
+    onDragBrightness(next);
+  };
+
+  const finishArc = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (arcPointerIdRef.current !== e.pointerId) return;
+    const next = brightnessFromArcPoint(e.clientX, e.clientY);
+    const wasTap = !arcMovedRef.current;
+    arcPointerIdRef.current = null;
+    arcRectRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    if (arcRafRef.current) {
+      window.cancelAnimationFrame(arcRafRef.current);
+      arcRafRef.current = 0;
+    }
+    arcDirtyRef.current = false;
+
+    brightnessRef.current = next;
+    syncArcDom(wasTap);
+    onCommitBrightness(next);
+  };
+
+  const handleArcKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    let delta = 0;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') delta = 5;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') delta = -5;
+    else if (e.key === 'Home') delta = 1 - brightnessRef.current;
+    else if (e.key === 'End') delta = 100 - brightnessRef.current;
+    else return;
+    e.preventDefault();
+    const next = Math.max(1, Math.min(100, brightnessRef.current + delta));
+    brightnessRef.current = next;
+    syncArcDom(true);
+    onCommitBrightness(next);
+  };
+
+  // ==================== ВКЛАДКИ СПЕКТР / БЕЛЫЙ СВЕТ / ВЕСЬ RGB И БЫСТРАЯ ЯРКОСТЬ ====================
+
   const handleSurfaceSwitch = (next: WheelSurfaceMode) => {
     setSurfaceMode(next);
+    if (fullSpectrumActive) {
+      onExitFullSpectrum?.();
+    }
     if (next === 'white') {
       const warmDefault = kelvinToRgb(3100, 0.72);
       liveColorRef.current = warmDefault;
@@ -451,8 +623,6 @@ export const LightStage = memo(function LightStage({
       whiteLongPressTimerRef.current = null;
     }
   };
-
-  // ==================== ОБРАБОТЧИКИ ВЕРТИКАЛЬНОГО ФЕЙДЕРА И БЫСТРЫХ УРОВНЕЙ ЯРКОСТИ ====================
 
   const handleToggleQuickBr = () => {
     setQuickBrOpen((prev) => {
@@ -472,396 +642,331 @@ export const LightStage = memo(function LightStage({
     if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
     setQuickBrOpen(false);
     brightnessRef.current = val;
-    syncFaderDom(true);
+    syncArcDom(true);
     onCommitBrightness(val);
   };
 
-  const brightnessFromClientY = (clientY: number): number => {
-    const rect = faderRectRef.current;
-    if (!rect || rect.height <= 0) return brightnessRef.current;
-    const ratioFromBottom = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
-    return Math.max(1, Math.min(100, Math.round(1 + ratioFromBottom * 99)));
-  };
+  const initialRatio = Math.max(0, Math.min(1, (brightness - 1) / 99));
+  const initialDashOffset = ARC_CIRCUMFERENCE * (1 - initialRatio);
+  const [initKx, initKy] = polarPoint(CX, CY, R_ARC, ARC_START_DEG + ARC_SWEEP_DEG * initialRatio);
 
-  const handleFaderDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (faderPointerIdRef.current !== null) return;
-    e.preventDefault();
-    setQuickBrOpen(false);
-    faderPointerIdRef.current = e.pointerId;
-    faderStartYRef.current = e.clientY;
-    faderMovedRef.current = false;
-    faderRectRef.current = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.setPointerCapture(e.pointerId);
-
-    const next = brightnessFromClientY(e.clientY);
-    brightnessRef.current = next;
-    scheduleFaderSync();
-    onDragBrightness(next);
-  };
-
-  const handleFaderMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (faderPointerIdRef.current !== e.pointerId) return;
-    if (Math.abs(e.clientY - faderStartYRef.current) > 6) {
-      faderMovedRef.current = true;
-    }
-    const next = brightnessFromClientY(e.clientY);
-    if (next === brightnessRef.current) return;
-    brightnessRef.current = next;
-    scheduleFaderSync();
-    onDragBrightness(next);
-  };
-
-  const finishFader = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (faderPointerIdRef.current !== e.pointerId) return;
-    let next = brightnessFromClientY(e.clientY);
-    const wasTap = !faderMovedRef.current;
-    faderPointerIdRef.current = null;
-    faderRectRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    if (faderRafRef.current) {
-      window.cancelAnimationFrame(faderRafRef.current);
-      faderRafRef.current = 0;
-    }
-    faderDirtyRef.current = false;
-
-    // Двойной тап по вертикальному фейдеру: быстрый цикл 15% -> 50% -> 100%
-    if (wasTap) {
-      const now = Date.now();
-      if (now - lastFaderTapAtRef.current <= 320) {
-        lastFaderTapAtRef.current = 0;
-        const cur = brightness;
-        next = cur < 35 ? 50 : cur < 80 ? 100 : 15;
-      } else {
-        lastFaderTapAtRef.current = now;
-      }
-    }
-
-    brightnessRef.current = next;
-    syncFaderDom(wasTap);
-    onCommitBrightness(next);
-  };
-
-  const handleFaderKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    let delta = 0;
-    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') delta = 5;
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') delta = -5;
-    else if (e.key === 'Home') delta = 1 - brightnessRef.current;
-    else if (e.key === 'End') delta = 100 - brightnessRef.current;
-    else return;
-    e.preventDefault();
-    const next = Math.max(1, Math.min(100, brightnessRef.current + delta));
-    brightnessRef.current = next;
-    syncFaderDom(true);
-    onCommitBrightness(next);
-  };
-
-  const initialRatio = Math.max(0.025, (brightness - 1) / 99);
-  const initialKnobY =
-    16 + (1 - Math.max(0, Math.min(1, (brightness - 1) / 99))) * (FADER_HEIGHT - 32);
+  const isSpectrumTab = !fullSpectrumActive && surfaceMode === 'spectrum';
+  const isWhiteTab = !fullSpectrumActive && surfaceMode === 'white';
+  const modeSuffix =
+    power && fullSpectrumActive && mode === 'custom-dynamic'
+      ? 'Весь RGB'
+      : power && mode !== 'static'
+        ? (MODE_STATUS_LABELS[mode] ?? 'Включена')
+        : power
+          ? 'Включена'
+          : 'Выключена';
 
   return (
     <section
-      aria-label="Световой инструмент: оттенок и яркость"
-      className="flex w-full shrink-0 flex-col gap-3 px-5 pt-3 pb-3.5"
+      aria-label="Световой инструмент: оттенок, яркость и питание"
+      className="flex w-full shrink-0 flex-col items-center px-4 pt-1 pb-1"
       style={{ contain: 'layout style' }}
     >
-      {/* 1. Асимметричная редакционная телеметрия + быстрые уровни яркости 15 · 50 · 100 */}
-      <div className="flex items-end justify-between gap-2">
-        <div className="relative flex items-end gap-2">
-          <button
-            type="button"
-            data-testid="quick-brightness-trigger"
-            aria-label={`Яркость ${brightness}%. Нажмите для быстрого выбора 15, 50 или 100 процентов`}
-            aria-expanded={quickBrOpen}
-            onClick={handleToggleQuickBr}
-            className="pressable -ml-1 flex cursor-pointer items-baseline gap-1 rounded-[8px] px-1 text-left transition-opacity duration-200 ease-[var(--ease-spring)]"
-            style={{ opacity: power ? 1 : 0.34 }}
-          >
-            <span
-              ref={bigNumberRef}
-              data-testid="brightness-slider-value"
-              className="font-display tabular-nums text-[46px] leading-[0.9] font-light text-ink"
-            >
-              {brightness}
+      {/* 1. Центрированный живой заголовок оттенка (160 оттенков OKLab) + 3 вкладки с акцентной точкой */}
+      <div className="flex w-full flex-col items-center gap-1.5 text-center">
+        <div className="flex max-w-full items-baseline justify-center gap-2 px-3">
+          {overrideHint ? (
+            <span className="tabular-nums shrink-0 text-[13.5px] font-medium text-accent-bright">
+              {overrideHint}
             </span>
-            <span className="font-display text-[17px] font-light text-ink-muted">%</span>
-          </button>
-
-          {quickBrOpen ? (
-            <fieldset
-              data-testid="quick-brightness-popover"
-              aria-label="Быстрый выбор яркости"
-              className="pop-enter absolute bottom-0.5 left-[calc(100%+8px)] z-20 inline-flex origin-left divide-x divide-line overflow-hidden rounded-[8px] border border-line-strong bg-surface p-0"
-              style={{ contain: 'layout style' }}
-            >
-              {QUICK_BRIGHTNESS_STEPS.map((step) => {
-                const isNear = Math.abs(brightness - step) <= 3;
-                return (
-                  <button
-                    key={step}
-                    type="button"
-                    data-testid={`quick-brightness-${step}`}
-                    onClick={() => handleSelectQuickBrightness(step)}
-                    className={`pressable tabular-nums flex h-7 cursor-pointer items-center justify-center px-2 text-[12.5px] ${
-                      isNear
-                        ? 'bg-accent-soft font-semibold text-accent-bright'
-                        : 'font-medium text-ink-muted'
-                    }`}
-                  >
-                    {step}%
-                  </button>
-                );
-              })}
-            </fieldset>
           ) : null}
+          <h1
+            ref={titleRef}
+            data-testid="active-color-name"
+            className="font-display truncate text-[25px] leading-[1.12] font-semibold tracking-[-0.03em] text-ink"
+          >
+            {getStatusTitle(color, rgbToKelvinApprox(color), surfaceMode)}
+          </h1>
         </div>
 
-        <div className="flex min-w-0 flex-col items-end gap-1.5">
-          <div className="flex max-w-full items-center gap-2">
-            {overrideHint ? (
-              <span className="tabular-nums shrink-0 text-[13px] font-medium text-accent-bright">
-                {overrideHint}
-              </span>
-            ) : null}
-            <span
-              ref={titleRef}
-              data-testid="active-color-name"
-              className="truncate text-[16px] leading-tight font-semibold text-ink"
-            >
-              {getStatusTitle(color, rgbToKelvinApprox(color), surfaceMode)}
-            </span>
-            <span
-              ref={dotRef}
-              aria-hidden="true"
-              className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-line-strong"
-              style={{ backgroundColor: power ? rgbToHex(color) : 'var(--text-subtle)' }}
-            />
-          </div>
-
-          {/* Типографический переключатель Спектр / Белый (удержание «Белый» -> 2700K) */}
-          <div
-            role="tablist"
-            aria-label="Режим круговой палитры"
-            data-testid="wheel-mode-switch"
-            className="flex items-center gap-3.5"
+        <div
+          role="tablist"
+          aria-label="Режим палитры"
+          data-testid="wheel-mode-switch"
+          className="inline-flex items-center gap-5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isSpectrumTab}
+            data-testid="wheel-tab-spectrum"
+            onClick={() => handleSurfaceSwitch('spectrum')}
+            className={`pressable relative cursor-pointer pb-2 text-[13.5px] ${
+              isSpectrumTab ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
+            }`}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={surfaceMode === 'spectrum'}
-              data-testid="wheel-tab-spectrum"
-              onClick={() => handleSurfaceSwitch('spectrum')}
-              className={`pressable relative cursor-pointer pb-1 text-[13.5px] ${
-                surfaceMode === 'spectrum' ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
-              }`}
-            >
-              Спектр
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] bg-accent transition-opacity duration-180"
-                style={{ opacity: surfaceMode === 'spectrum' ? 1 : 0 }}
-              />
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={surfaceMode === 'white'}
-              data-testid="wheel-tab-white"
-              onContextMenu={(e) => e.preventDefault()}
-              onPointerDown={() => {
+            Спектр
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[4px] -translate-x-1/2 rounded-full bg-accent transition-opacity duration-180"
+              style={{ opacity: isSpectrumTab ? 1 : 0 }}
+            />
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isWhiteTab}
+            data-testid="wheel-tab-white"
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={() => {
+              whiteLongPressedRef.current = false;
+              clearWhiteLongPress();
+              whiteLongPressTimerRef.current = window.setTimeout(() => {
+                whiteLongPressedRef.current = true;
+                whiteLongPressTimerRef.current = null;
+                setSurfaceMode('white');
+                if (fullSpectrumActive) onExitFullSpectrum?.();
+                liveColorRef.current = WARM_WHITE_2700K;
+                liveKelvinRef.current = 2700;
+                wheelPosRef.current = colorToNormalizedPoint(WARM_WHITE_2700K, 'white');
+                syncWheelDom(true);
+                if (onQuickWarmWhite) onQuickWarmWhite(WARM_WHITE_2700K);
+                else onTapColor(WARM_WHITE_2700K);
+              }, 420);
+            }}
+            onPointerUp={clearWhiteLongPress}
+            onPointerCancel={clearWhiteLongPress}
+            onPointerLeave={clearWhiteLongPress}
+            onClick={() => {
+              if (whiteLongPressedRef.current) {
                 whiteLongPressedRef.current = false;
-                clearWhiteLongPress();
-                whiteLongPressTimerRef.current = window.setTimeout(() => {
-                  whiteLongPressedRef.current = true;
-                  whiteLongPressTimerRef.current = null;
-                  setSurfaceMode('white');
-                  liveColorRef.current = WARM_WHITE_2700K;
-                  liveKelvinRef.current = 2700;
-                  wheelPosRef.current = colorToNormalizedPoint(WARM_WHITE_2700K, 'white');
-                  syncWheelDom(true);
-                  if (onQuickWarmWhite) onQuickWarmWhite(WARM_WHITE_2700K);
-                  else onTapColor(WARM_WHITE_2700K);
-                }, 420);
-              }}
-              onPointerUp={clearWhiteLongPress}
-              onPointerCancel={clearWhiteLongPress}
-              onPointerLeave={clearWhiteLongPress}
-              onClick={() => {
-                if (whiteLongPressedRef.current) {
-                  whiteLongPressedRef.current = false;
-                  return;
-                }
-                handleSurfaceSwitch('white');
-              }}
-              className={`pressable relative cursor-pointer pb-1 text-[13.5px] ${
-                surfaceMode === 'white' ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
-              }`}
-            >
-              Белый
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] bg-accent transition-opacity duration-180"
-                style={{ opacity: surfaceMode === 'white' ? 1 : 0 }}
-              />
-            </button>
-          </div>
+                return;
+              }
+              handleSurfaceSwitch('white');
+            }}
+            className={`pressable relative cursor-pointer pb-2 text-[13.5px] ${
+              isWhiteTab ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
+            }`}
+          >
+            Белый свет
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[4px] -translate-x-1/2 rounded-full bg-accent transition-opacity duration-180"
+              style={{ opacity: isWhiteTab ? 1 : 0 }}
+            />
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={fullSpectrumActive}
+            data-testid="wheel-tab-full-rgb"
+            onClick={() => {
+              setSurfaceMode('spectrum');
+              onStartFullSpectrum?.();
+            }}
+            className={`pressable relative cursor-pointer pb-2 text-[13.5px] ${
+              fullSpectrumActive ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
+            }`}
+          >
+            Весь RGB
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 left-1/2 h-[4px] w-[4px] -translate-x-1/2 rounded-full bg-accent transition-opacity duration-180"
+              style={{ opacity: fullSpectrumActive ? 1 : 0 }}
+            />
+          </button>
         </div>
       </div>
 
-      {/* 2. Двухколоночная студийная сцена: прецизионный диск Leica (слева) + вертикальный фейдер яркости (справа) */}
-      <div className="grid grid-cols-[1fr_54px] items-center gap-3 pt-0.5">
-        <div className="flex items-center justify-center">
-          <div className="relative flex h-[266px] w-[266px] items-center justify-center rounded-full border border-line">
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -top-[1px] left-1/2 h-[6px] w-[1px] -translate-x-1/2 bg-line-strong"
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-[1px] left-1/2 h-[6px] w-[1px] -translate-x-1/2 bg-line-strong"
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -left-[1px] h-[1px] w-[6px] -translate-y-1/2 bg-line-strong"
-            />
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -right-[1px] h-[1px] w-[6px] -translate-y-1/2 bg-line-strong"
-            />
-
-            <div
-              ref={wheelElRef}
-              data-testid="color-wheel"
-              role="application"
-              aria-label={
-                surfaceMode === 'spectrum'
-                  ? 'Калиброванный цветовой диск Grisard RGB'
-                  : 'Круговой регулятор температуры белого света 2200–6500K'
-              }
-              onPointerDown={handleWheelDown}
-              onPointerMove={handleWheelMove}
-              onPointerUp={finishWheel}
-              onPointerCancel={finishWheel}
-              className="oled-dim-media relative h-[248px] w-[248px] cursor-crosshair select-none rounded-full transition-opacity duration-220 ease-[var(--ease-spring)]"
-              style={{
-                opacity: power ? undefined : 0.3,
-                touchAction: 'none',
-                contain: 'layout style',
-              }}
-            >
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
-                style={{
-                  backgroundImage: SPECTRUM_BG_IMAGE,
-                  opacity: surfaceMode === 'spectrum' ? 1 : 0,
-                  transform: 'translateZ(0)',
-                  transitionProperty: 'opacity',
-                  transitionDuration: '200ms',
-                  transitionTimingFunction: 'var(--ease-spring)',
-                }}
-              />
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
-                style={{
-                  backgroundImage: WHITE_BG_IMAGE,
-                  opacity: surfaceMode === 'white' ? 1 : 0,
-                  transform: 'translateZ(0)',
-                  transitionProperty: 'opacity',
-                  transitionDuration: '200ms',
-                  transitionTimingFunction: 'var(--ease-spring)',
-                }}
-              />
-
-              {/* Парящая тактильная линза-прицел (GPU translate3d + пружинное скольжение на тапах) */}
-              <div
-                ref={thumbRef}
-                data-testid="wheel-thumb"
-                aria-hidden="true"
-                className="pointer-events-none absolute top-0 left-0 h-[28px] w-[28px] rounded-full border-[2.5px] border-white ring-1 ring-black/40 will-change-transform"
-                style={{
-                  backgroundColor: rgbToHex(color),
-                  transitionProperty: 'transform, opacity',
-                  transitionDuration: '0ms',
-                  transitionTimingFunction: 'var(--ease-spring)',
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Вертикальный студийный фейдер яркости */}
+      {/* 2. Скульптурный узел: 264° дуга яркости + 216px симметричный RGB-диск + кнопка питания в проёме */}
+      <div
+        ref={stageRef}
+        className="relative mt-0.5 select-none"
+        style={{ width: `${STAGE_W}px`, height: `${STAGE_H}px`, overflow: 'visible' }}
+      >
+        {/* Слой 1 (z-10): 264° кольцевой диммер яркости со строгим hit-test */}
         <div
-          ref={faderTrackRef}
+          ref={arcHitRef}
           data-testid="brightness-slider"
           role="slider"
           tabIndex={0}
-          aria-label="Яркость"
-          aria-orientation="vertical"
+          aria-label="Яркость ленты"
           aria-valuemin={1}
           aria-valuemax={100}
           aria-valuenow={brightness}
-          onPointerDown={handleFaderDown}
-          onPointerMove={handleFaderMove}
-          onPointerUp={finishFader}
-          onPointerCancel={finishFader}
-          onKeyDown={handleFaderKeyDown}
-          className="relative flex w-[54px] cursor-ns-resize select-none flex-col items-center justify-between overflow-hidden rounded-[14px] border border-line bg-well transition-opacity duration-220 ease-[var(--ease-spring)]"
+          onPointerDown={handleArcDown}
+          onPointerMove={handleArcMove}
+          onPointerUp={finishArc}
+          onPointerCancel={finishArc}
+          onKeyDown={handleArcKeyDown}
+          className="absolute inset-0 z-10 cursor-pointer"
+          style={{ touchAction: 'none', opacity: power ? 1 : 0.42 }}
+        >
+          <svg
+            viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
+            width={STAGE_W}
+            height={STAGE_H}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+          >
+            <path
+              d={FULL_ARC_PATH}
+              fill="none"
+              stroke="var(--border-strong)"
+              strokeWidth="9"
+              strokeLinecap="round"
+            />
+            <path
+              ref={arcActiveRef}
+              d={FULL_ARC_PATH}
+              fill="none"
+              stroke="var(--accent)"
+              strokeWidth="9"
+              strokeLinecap="round"
+              strokeDasharray={ARC_CIRCUMFERENCE.toFixed(2)}
+              strokeDashoffset={initialDashOffset.toFixed(2)}
+            />
+          </svg>
+
+          {/* Тактильная ручка на конце дуги (GPU translate3d) */}
+          <div
+            ref={arcKnobRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 h-[22px] w-[22px] rounded-full border-[3.5px] border-accent bg-surface will-change-transform"
+            style={{
+              transform: `translate3d(${initKx.toFixed(1)}px, ${initKy.toFixed(1)}px, 0) translate(-50%, -50%)`,
+              transitionProperty: 'transform',
+              transitionDuration: '0ms',
+              transitionTimingFunction: 'var(--ease-spring)',
+            }}
+          />
+        </div>
+
+        {/* Слой 2 (z-20): Симметричный бесшовный RGB-диск (центр CX, CY; диаметр 216px; overflow visible) */}
+        <div
+          ref={wheelElRef}
+          data-testid="color-wheel"
+          role="application"
+          aria-label={
+            surfaceMode === 'spectrum'
+              ? 'Калиброванный цветовой диск Ореол RGB'
+              : 'Круговой регулятор температуры белого света 2200–6500K'
+          }
+          onPointerDown={handleWheelDown}
+          onPointerMove={handleWheelMove}
+          onPointerUp={finishWheel}
+          onPointerCancel={finishWheel}
+          className="oled-dim-media absolute z-20 cursor-crosshair select-none rounded-full transition-opacity duration-220 ease-[var(--ease-spring)]"
           style={{
-            height: FADER_HEIGHT,
-            opacity: power ? 1 : 0.36,
+            width: `${DIAL_SIZE}px`,
+            height: `${DIAL_SIZE}px`,
+            left: `${CX - R_WHEEL}px`,
+            top: `${CY - R_WHEEL}px`,
+            opacity: power ? undefined : 0.3,
             touchAction: 'none',
-            contain: 'layout style',
+            overflow: 'visible',
           }}
         >
           <div
-            ref={faderFillRef}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 origin-bottom bg-accent/32 will-change-transform"
+            className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
             style={{
-              transform: `scaleY(${initialRatio.toFixed(4)})`,
-              transitionProperty: 'transform',
-              transitionDuration: '0ms',
+              backgroundImage: SPECTRUM_BG_IMAGE,
+              opacity: surfaceMode === 'spectrum' ? 1 : 0,
+              transform: 'translateZ(0)',
+              transitionProperty: 'opacity',
+              transitionDuration: '200ms',
               transitionTimingFunction: 'var(--ease-spring)',
             }}
           />
-
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-[25%] left-1/2 h-[1px] w-3 -translate-x-1/2 bg-ink/16"
-          />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-[50%] left-1/2 h-[1px] w-4 -translate-x-1/2 bg-ink/22"
-          />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-[75%] left-1/2 h-[1px] w-3 -translate-x-1/2 bg-ink/16"
-          />
-
           <div
-            ref={faderKnobRef}
             aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-1/2 z-10 h-[3px] w-7 rounded-full bg-ink will-change-transform"
+            className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
             style={{
-              transform: `translate3d(-50%, ${initialKnobY.toFixed(1)}px, 0)`,
-              transitionProperty: 'transform',
-              transitionDuration: '0ms',
+              backgroundImage: WHITE_BG_IMAGE,
+              opacity: surfaceMode === 'white' ? 1 : 0,
+              transform: 'translateZ(0)',
+              transitionProperty: 'opacity',
+              transitionDuration: '200ms',
               transitionTimingFunction: 'var(--ease-spring)',
             }}
           />
 
-          <SunMedium
-            className="pointer-events-none relative z-10 mt-2.5 h-3.5 w-3.5 text-ink-muted"
+          {/* 100% симметричный маркер-прицел (без сдвига liftY — одинаково выходит на 0°, 90°, 180°, 270°) */}
+          <div
+            ref={thumbRef}
+            data-testid="wheel-thumb"
             aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 h-[28px] w-[28px] rounded-full border-[3px] border-white ring-1 ring-black/40 will-change-transform"
+            style={{
+              backgroundColor: rgbToHex(color),
+              transitionProperty: 'transform, opacity',
+              transitionDuration: '0ms',
+              transitionTimingFunction: 'var(--ease-spring)',
+            }}
           />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none relative z-10 mb-2.5 h-1 w-1 rounded-full bg-ink-subtle"
-          />
+        </div>
+
+        {/* Слой 3 (z-30): Кнопка питания и процент яркости в нижнем 96° проёме дуги (14px ниже маркера на 180°) */}
+        <div className="absolute left-1/2 z-30 -translate-x-1/2" style={{ top: '280px' }}>
+          <div className="relative flex items-center gap-2.5 rounded-full border border-line-strong bg-surface py-1 pr-4 pl-1.5">
+            <button
+              type="button"
+              data-testid="power-button"
+              data-on={power ? 'true' : 'false'}
+              aria-pressed={power}
+              aria-label={power ? 'Выключить ленту' : 'Включить ленту'}
+              onClick={onTogglePower}
+              className="power-orb flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full"
+            >
+              <Power className="h-[18px] w-[18px] stroke-[2.3]" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              data-testid="quick-brightness-trigger"
+              aria-label={`Яркость ${brightness}%. Нажмите для быстрого выбора 15, 50 или 100 процентов`}
+              aria-expanded={quickBrOpen}
+              onClick={handleToggleQuickBr}
+              className="pressable flex min-w-[66px] cursor-pointer flex-col items-start text-left"
+            >
+              <span
+                ref={bigNumberRef}
+                data-testid="brightness-slider-value"
+                className="tabular-nums text-[17px] leading-[1.05] font-semibold tracking-[-0.02em] text-ink"
+              >
+                {brightness}%
+              </span>
+              <span className="truncate text-[11.5px] leading-tight text-ink-muted">
+                {modeSuffix}
+              </span>
+            </button>
+
+            {quickBrOpen ? (
+              <fieldset
+                data-testid="quick-brightness-popover"
+                aria-label="Быстрый выбор яркости"
+                className="pop-enter absolute bottom-[calc(100%+8px)] left-1/2 z-40 inline-flex -translate-x-1/2 divide-x divide-line overflow-hidden rounded-full border border-line-strong bg-surface p-0"
+                style={{ contain: 'layout style' }}
+              >
+                {QUICK_BRIGHTNESS_STEPS.map((step) => {
+                  const isNear = Math.abs(brightness - step) <= 3;
+                  return (
+                    <button
+                      key={step}
+                      type="button"
+                      data-testid={`quick-brightness-${step}`}
+                      onClick={() => handleSelectQuickBrightness(step)}
+                      className={`pressable tabular-nums flex h-8 cursor-pointer items-center justify-center px-3 text-[12.5px] ${
+                        isNear
+                          ? 'bg-accent-soft font-semibold text-accent-bright'
+                          : 'font-medium text-ink-muted'
+                      }`}
+                    >
+                      {step}%
+                    </button>
+                  );
+                })}
+              </fieldset>
+            ) : null}
+          </div>
         </div>
       </div>
     </section>

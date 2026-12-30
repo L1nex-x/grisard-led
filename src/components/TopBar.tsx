@@ -22,9 +22,9 @@ interface TopBarProps {
 }
 
 /**
- * Верхняя утилитарная шина v1.6.0 («Monolith Dial»):
- * — Слева: статус-диод + имя контроллера (и при активном фоновом ритме — компактная точка статуса);
- * — Справа: OTA, Ночной OLED, Таймер/Расписание (единый чёткий бейдж активного процесса), Тема.
+ * Воздушная шапка «Ореол» v1.8.0 (bleed поверх живого светового купола):
+ * — Слева: точка связи + «Ореол» (или имя подключённого BLE-контроллера);
+ * — Справа: круглые тактильные кнопки OTA, OLED, Таймер/Расписание и Тема.
  */
 export const TopBar = memo(function TopBar({
   ble,
@@ -53,14 +53,14 @@ export const TopBar = memo(function TopBar({
 
   const titleText =
     ble.status === 'connected'
-      ? (ble.device?.name ?? 'Лента')
+      ? (ble.device?.name ?? 'Ореол')
       : ble.status === 'reconnecting'
         ? 'Возврат…'
         : ble.status === 'scanning'
           ? 'Поиск…'
           : ble.status === 'connecting'
             ? 'Связь…'
-            : 'Лента';
+            : 'Ореол';
 
   const hasTimer = timerRemainingSec !== null && timerRemainingSec > 0;
   const timerLabel = hasTimer
@@ -68,17 +68,17 @@ export const TopBar = memo(function TopBar({
     : nextScheduleBadge;
 
   return (
-    <header className="safe-top-header flex w-full shrink-0 items-center justify-between gap-2 border-b border-line px-5 pb-2">
+    <header className="safe-top-header flex w-full shrink-0 items-center justify-between gap-2 px-5 pb-1">
       <button
         type="button"
         data-testid="connection-capsule"
         onClick={onOpenDeviceSheet}
         aria-label={
           musicBackgroundBadge
-            ? 'Подключение ленты и настройки (музыкальный режим активен)'
-            : 'Подключение ленты и настройки'
+            ? 'Ореол: подключение ленты и настройки (музыкальный режим активен)'
+            : 'Ореол: подключение ленты и настройки'
         }
-        className="pressable -ml-1 flex h-8 min-w-0 max-w-[180px] items-center gap-2 rounded-[8px] px-1 text-left"
+        className="pressable -ml-1 flex h-9 min-w-0 max-w-[190px] cursor-pointer items-center gap-2 rounded-full px-1.5 text-left"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
         <span className="truncate text-[14.5px] font-medium tracking-[-0.01em] text-ink">
@@ -94,7 +94,7 @@ export const TopBar = memo(function TopBar({
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
       </button>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1.5">
         {updateVersion ? (
           <button
             type="button"
@@ -102,7 +102,7 @@ export const TopBar = memo(function TopBar({
             onClick={onOpenUpdateSheet}
             aria-label={`Доступно обновление v${updateVersion}`}
             title={`Доступно обновление v${updateVersion}`}
-            className="pressable flex h-8 w-8 items-center justify-center rounded-[8px] bg-accent-soft text-accent-bright"
+            className="pressable flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-accent/40 bg-accent-soft text-accent-bright"
           >
             <ArrowUpCircle className="h-[17px] w-[17px]" aria-hidden="true" />
           </button>
@@ -115,11 +115,13 @@ export const TopBar = memo(function TopBar({
           onClick={onToggleOledNight}
           aria-label={oledNightMode ? 'Выйти из ночного OLED-пульта' : 'Включить ночной OLED-пульт'}
           title="Ночной OLED-пульт"
-          className={`pressable flex h-8 w-8 items-center justify-center rounded-[8px] ${
-            oledNightMode ? 'bg-accent-soft text-accent-bright' : 'text-ink-muted'
+          className={`pressable flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border ${
+            oledNightMode
+              ? 'border-accent/45 bg-accent-soft text-accent-bright'
+              : 'border-line bg-surface text-ink-muted'
           }`}
         >
-          <Eclipse className="h-[17px] w-[17px]" aria-hidden="true" />
+          <Eclipse className="h-[16px] w-[16px]" aria-hidden="true" />
         </button>
 
         <button
@@ -129,11 +131,13 @@ export const TopBar = memo(function TopBar({
           aria-label={
             timerLabel ? `Таймер и расписание: ${timerLabel}` : 'Таймер выключения и расписание'
           }
-          className={`pressable flex h-8 items-center justify-center gap-1.5 rounded-[8px] ${
-            timerLabel ? 'bg-accent-soft px-2.5 text-accent-bright' : 'w-8 text-ink-muted'
+          className={`pressable flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border ${
+            timerLabel
+              ? 'border-accent/45 bg-accent-soft px-3 text-accent-bright'
+              : 'w-9 border-line bg-surface text-ink-muted'
           }`}
         >
-          <Timer className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
+          <Timer className="h-[16px] w-[16px] shrink-0" aria-hidden="true" />
           {timerLabel ? (
             <span
               data-testid="timer-badge"
@@ -149,12 +153,12 @@ export const TopBar = memo(function TopBar({
           data-testid="theme-toggle"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
-          className="pressable flex h-8 w-8 items-center justify-center rounded-[8px] text-ink-muted"
+          className="pressable flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-muted"
         >
           {theme === 'dark' || oledNightMode ? (
-            <Sun className="h-[17px] w-[17px]" aria-hidden="true" />
+            <Sun className="h-[16px] w-[16px]" aria-hidden="true" />
           ) : (
-            <Moon className="h-[17px] w-[17px]" aria-hidden="true" />
+            <Moon className="h-[16px] w-[16px]" aria-hidden="true" />
           )}
         </button>
       </div>
