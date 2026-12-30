@@ -16,7 +16,7 @@ import {
   Unplug,
   Vibrate,
 } from 'lucide-react';
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import type { AudioEngineSnapshot, AudioStreamHealth } from '../audio/types';
 import { CHANNEL_ORDERS } from '../ble/channelOrder';
 import {
@@ -35,6 +35,7 @@ import type {
   LedRgbBalance,
   ProtocolSelection,
   RgbColor,
+  StreamSmoothnessMode,
   TransitionSpeedMode,
 } from '../ble/types';
 import { ModalDialog } from '../design-system/ModalDialog';
@@ -52,6 +53,7 @@ interface DeviceSheetProps {
   protocolOverride: ProtocolSelection;
   calibration: LedCalibrationConfig;
   transitionSpeed: TransitionSpeedMode;
+  streamSmoothness: StreamSmoothnessMode;
   hapticsEnabled: boolean;
   backgroundModeEnabled: boolean;
   ignoringBatteryOpt: boolean | null;
@@ -70,6 +72,7 @@ interface DeviceSheetProps {
   onChangeCalibrationProfile: (profile: LedCalibrationProfile) => void;
   onChangeCalibrationBalance: (balance: LedRgbBalance) => void;
   onChangeTransitionSpeed: (speed: TransitionSpeedMode) => void;
+  onChangeStreamSmoothness: (mode: StreamSmoothnessMode) => void;
   onToggleHaptics: () => void;
   onToggleBackgroundMode: () => void;
   onRequestIgnoreBatteryOpt: () => void;
@@ -80,6 +83,16 @@ const TRANSITION_OPTIONS: readonly { id: TransitionSpeedMode; label: string }[] 
   { id: 'smooth', label: 'Мягко' },
   { id: 'fast', label: 'Быстро' },
   { id: 'instant', label: 'Мгновенно' },
+] as const;
+
+const SMOOTHNESS_OPTIONS: readonly { id: StreamSmoothnessMode; label: string; hint: string }[] = [
+  { id: 'standard', label: '20 Гц', hint: 'Стандарт (50 мс) · максимальный запас для любых чипов' },
+  { id: 'ultra', label: '30 Гц', hint: 'Ультра (32 мс) · атомарный жидкий перелив' },
+  {
+    id: 'adaptive',
+    label: 'Макс',
+    hint: 'Адаптивно (до 35 Гц) · автоподстройка под скорость GATT',
+  },
 ] as const;
 
 const BALANCE_CHANNELS: readonly { key: keyof LedRgbBalance; label: string; dot: string }[] = [
@@ -110,6 +123,7 @@ export const DeviceSheet = memo(function DeviceSheet({
   protocolOverride,
   calibration,
   transitionSpeed,
+  streamSmoothness,
   hapticsEnabled,
   backgroundModeEnabled,
   ignoringBatteryOpt,
@@ -128,6 +142,7 @@ export const DeviceSheet = memo(function DeviceSheet({
   onChangeCalibrationProfile,
   onChangeCalibrationBalance,
   onChangeTransitionSpeed,
+  onChangeStreamSmoothness,
   onToggleHaptics,
   onToggleBackgroundMode,
   onRequestIgnoreBatteryOpt,
@@ -136,25 +151,27 @@ export const DeviceSheet = memo(function DeviceSheet({
   const [showAllBle, setShowAllBle] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
-  const [mountStage, setMountStage] = useState<0 | 1 | 2 | 3 | 4 | 5>(0);
+  const [mountStage, setMountStage] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6>(0);
 
-  // Поэтапное монтирование нижних секций ПОСЛЕ showModal() во время выезда шторки (0 Long Tasks при 4× CPU)
+  // Поэтапное монтирование секций строго сверху вниз ПОСЛЕ showModal() (0 re-layout shift, 0 Long Tasks при 4× CPU)
   useEffect(() => {
     if (!open) {
-      const reset = window.setTimeout(() => setMountStage(0), 260);
+      const reset = window.setTimeout(() => setMountStage(0), 340);
       return () => window.clearTimeout(reset);
     }
-    const t1 = window.setTimeout(() => setMountStage(1), 55);
-    const t2 = window.setTimeout(() => setMountStage(2), 115);
-    const t3 = window.setTimeout(() => setMountStage(3), 175);
-    const t4 = window.setTimeout(() => setMountStage(4), 235);
-    const t5 = window.setTimeout(() => setMountStage(5), 295);
+    const t1 = window.setTimeout(() => setMountStage(1), 65);
+    const t2 = window.setTimeout(() => setMountStage(2), 140);
+    const t3 = window.setTimeout(() => setMountStage(3), 215);
+    const t4 = window.setTimeout(() => setMountStage(4), 290);
+    const t5 = window.setTimeout(() => setMountStage(5), 365);
+    const t6 = window.setTimeout(() => setMountStage(6), 440);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
       window.clearTimeout(t3);
       window.clearTimeout(t4);
       window.clearTimeout(t5);
+      window.clearTimeout(t6);
     };
   }, [open]);
 
@@ -176,11 +193,15 @@ export const DeviceSheet = memo(function DeviceSheet({
     }
   };
 
-  const visibleDevices = showAllBle ? ble.scanResults : ble.scanResults.filter((d) => d.isKnownLed);
-  const calibratedPreview = calibrateRgbForLed(currentColor, calibration);
-  const previewPacketHex = bytesToHex(
-    buildColorPacket(ble.protocol, calibratedPreview, brightness, channelOrder),
+  const visibleDevices = useMemo(
+    () => (showAllBle ? ble.scanResults : ble.scanResults.filter((d) => d.isKnownLed)),
+    [showAllBle, ble.scanResults],
   );
+  const previewPacketHex = useMemo(() => {
+    if (mountStage < 4) return '';
+    const calibratedPreview = calibrateRgbForLed(currentColor, calibration);
+    return bytesToHex(buildColorPacket(ble.protocol, calibratedPreview, brightness, channelOrder));
+  }, [mountStage, currentColor, calibration, ble.protocol, brightness, channelOrder]);
   const activeProfileMeta =
     CALIBRATION_PROFILES.find((p) => p.id === calibration.profile) ?? CALIBRATION_PROFILES[0];
   const balanceModified =
@@ -471,43 +492,95 @@ export const DeviceSheet = memo(function DeviceSheet({
                 </div>
               ) : null}
 
-              <div className="space-y-1.5">
-                <p className="text-[13.5px] font-medium text-ink">Плавная смена цвета</p>
-                <div
-                  role="tablist"
-                  aria-label="Скорость плавной смены цвета"
-                  className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
-                >
-                  {TRANSITION_OPTIONS.map((opt) => {
-                    const active = transitionSpeed === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`transition-speed-${opt.id}`}
-                        onClick={() => onChangeTransitionSpeed(opt.id)}
-                        className={`pressable flex h-9 cursor-pointer items-center justify-center text-[13px] ${
-                          active
-                            ? 'bg-accent-soft font-semibold text-accent-bright'
-                            : 'font-normal text-ink'
-                        }`}
+              {/* Волна 3: Плавность потока и скорость смены цвета (монтируется строго ниже слайдеров — 0 shift) */}
+              {mountStage >= 3 ? (
+                <div className="space-y-3" style={{ contain: 'layout style' }}>
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="text-[13.5px] font-medium text-ink">Плавность потока</p>
+                      <span
+                        data-testid="stream-smoothness-readout"
+                        className="tabular-nums text-[12px] text-accent-bright"
                       >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
+                        {ble.adaptiveIntervalMs} мс · ~
+                        {Math.round(1000 / Math.max(16, ble.adaptiveIntervalMs))} Гц
+                      </span>
+                    </div>
+                    <div
+                      role="tablist"
+                      aria-label="Плавность потока BLE"
+                      data-testid="stream-smoothness-switch"
+                      className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
+                    >
+                      {SMOOTHNESS_OPTIONS.map((opt) => {
+                        const active = streamSmoothness === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            data-testid={`stream-smoothness-${opt.id}`}
+                            onClick={() => onChangeStreamSmoothness(opt.id)}
+                            className={`pressable flex h-9 cursor-pointer items-center justify-center text-[13px] ${
+                              active
+                                ? 'bg-accent-soft font-semibold text-accent-bright'
+                                : 'font-normal text-ink'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[12px] leading-snug text-ink-muted">
+                      {SMOOTHNESS_OPTIONS.find((o) => o.id === streamSmoothness)?.hint}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <p className="text-[13.5px] font-medium text-ink">Плавная смена цвета</p>
+                    <div
+                      role="tablist"
+                      aria-label="Скорость плавной смены цвета"
+                      className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
+                    >
+                      {TRANSITION_OPTIONS.map((opt) => {
+                        const active = transitionSpeed === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            data-testid={`transition-speed-${opt.id}`}
+                            onClick={() => onChangeTransitionSpeed(opt.id)}
+                            className={`pressable flex h-9 cursor-pointer items-center justify-center text-[13px] ${
+                              active
+                                ? 'bg-accent-soft font-semibold text-accent-bright'
+                                : 'font-normal text-ink'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              ) : null}
             </section>
           ) : null}
 
-          {/* Волна 3: Порядок каналов RGB */}
-          {mountStage >= 3 ? (
+          {/* Волна 4: Порядок каналов RGB */}
+          {mountStage >= 4 ? (
             <section
               className="space-y-2.5 border-t border-line pt-4"
-              style={{ contain: 'layout style' }}
+              style={{
+                contain: 'layout style',
+                contentVisibility: 'auto',
+                containIntrinsicSize: 'auto 160px',
+              }}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -595,12 +668,16 @@ export const DeviceSheet = memo(function DeviceSheet({
             </section>
           ) : null}
 
-          {/* Волна 4: Фоновая работа и Doze-таймеры */}
-          {mountStage >= 4 ? (
+          {/* Волна 5: Фоновая работа и Doze-таймеры */}
+          {mountStage >= 5 ? (
             <section
               data-testid="background-mode-section"
               className="space-y-2.5 border-t border-line pt-4"
-              style={{ contain: 'layout style' }}
+              style={{
+                contain: 'layout style',
+                contentVisibility: 'auto',
+                containIntrinsicSize: 'auto 280px',
+              }}
             >
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-accent-bright" aria-hidden="true" />
@@ -716,16 +793,24 @@ export const DeviceSheet = memo(function DeviceSheet({
                   {audio.audioRestarts > 0 ? ` (${audio.audioRestarts})` : ''}
                 </span>
                 <span className="shrink-0">
-                  BLE: <span className="font-medium text-ink">{ble.recoveriesCount}</span>
+                  BLE: <span className="font-medium text-ink">{ble.adaptiveIntervalMs} мс</span>
+                  {ble.recoveriesCount > 0 ? ` · восст. ${ble.recoveriesCount}` : ''}
                   {ble.writeTimeouts > 0 ? ` · t/o ${ble.writeTimeouts}` : ''}
                 </span>
               </div>
             </section>
           ) : null}
 
-          {/* Волна 5: Виброотклик и OTA-обновления */}
-          {mountStage >= 5 ? (
-            <>
+          {/* Волна 6: Виброотклик и OTA-обновления */}
+          {mountStage >= 6 ? (
+            <div
+              className="space-y-4"
+              style={{
+                contain: 'layout style',
+                contentVisibility: 'auto',
+                containIntrinsicSize: 'auto 160px',
+              }}
+            >
               {/* Виброотклик */}
               <section
                 className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3"
@@ -787,7 +872,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                   </p>
                 ) : null}
               </section>
-            </>
+            </div>
           ) : null}
         </div>
       )}

@@ -7,6 +7,7 @@ import type {
   ProtocolId,
   ProtocolSelection,
   RgbColor,
+  StreamSmoothnessMode,
 } from './types';
 
 export interface NativeBleStateEvent {
@@ -19,6 +20,7 @@ export interface NativeBleStateEvent {
   reconnectAttempt: number;
   recoveriesCount: number;
   writeTimeouts: number;
+  adaptiveIntervalMs?: number;
   lastError?: string;
 }
 
@@ -40,7 +42,7 @@ export interface NativeAudioTelemetryEvent {
   g: number;
   b: number;
   brightness: number;
-  musicMode: 'pulse' | 'rhythm' | 'flow';
+  musicMode: 'pulse' | 'rhythm' | 'boost' | 'flow';
   tier: string;
   silent: boolean;
 }
@@ -95,6 +97,7 @@ export interface NativeLedPluginInterface {
     balR: number;
     balG: number;
     balB: number;
+    streamSmoothness?: StreamSmoothnessMode;
   }): Promise<void>;
   startScan(opts?: { durationMs?: number }): Promise<void>;
   stopScan(): Promise<void>;
@@ -108,6 +111,13 @@ export interface NativeLedPluginInterface {
 
   sendPower(opts: { on: boolean }): Promise<void>;
   sendColor(opts: { r: number; g: number; b: number; brightness: number }): Promise<void>;
+  sendAtomicRgb(opts: {
+    r: number;
+    g: number;
+    b: number;
+    brightness: number;
+    isFinal?: boolean;
+  }): Promise<void>;
   sendBrightness(opts: { r: number; g: number; b: number; brightness: number }): Promise<void>;
   sendHardwareMode(opts: {
     mode: string;
@@ -121,7 +131,7 @@ export interface NativeLedPluginInterface {
 
   startNativeMusic(opts: {
     source: 'visualizer' | 'microphone' | 'playbackCapture';
-    musicMode: 'pulse' | 'rhythm' | 'flow';
+    musicMode: 'pulse' | 'rhythm' | 'boost' | 'flow';
     sensitivity: number;
     focus: 'beat' | 'balance' | 'voice' | 'spectrum';
     punch: number;
@@ -130,9 +140,15 @@ export interface NativeLedPluginInterface {
     baseColor: RgbColor;
     baseBrightness: number;
     palette: RgbColor[];
+    baseKind?: 'color' | 'dynamic';
+    dynamicColors?: string[];
+    dynamicStyle?: DynamicTransitionStyle;
+    dynamicStepSeconds?: number;
+    dynamicDepth?: number;
+    backdropLabel?: string;
   }): Promise<{ started: boolean; tier: string }>;
   updateNativeMusicParams(opts: {
-    musicMode?: 'pulse' | 'rhythm' | 'flow';
+    musicMode?: 'pulse' | 'rhythm' | 'boost' | 'flow';
     sensitivity?: number;
     focus?: 'beat' | 'balance' | 'voice' | 'spectrum';
     punch?: number;
@@ -140,6 +156,12 @@ export interface NativeLedPluginInterface {
     cooldownMs?: number;
     baseBrightness?: number;
     palette?: RgbColor[];
+    baseKind?: 'color' | 'dynamic';
+    dynamicColors?: string[];
+    dynamicStyle?: DynamicTransitionStyle;
+    dynamicStepSeconds?: number;
+    dynamicDepth?: number;
+    backdropLabel?: string;
   }): Promise<void>;
   setNativeMusicColorImmediate(opts: {
     r: number;

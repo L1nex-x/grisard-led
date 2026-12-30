@@ -1,13 +1,13 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.7.0';
 /**
- * Нативная схема Android v1.6.0 (автономный BLE + Audio DSP + 7-алгоритмовая Динамика в Java,
- * ночной AlarmManager.setAlarmClock сквозь Doze Mode, еженедельные расписания и плитка шторки Android).
- * Для обновления с 1.5.0 -> 1.6.0 требуется установка подписанного APK; следующие веб-релизы 1.6.x снова придут по OTA.
+ * Нативная схема Android v1.7.0 (атомарный 30–35 Гц адаптивный BLE-стрим, OKLab Catmull-Rom сплайн,
+ * smooth toe curve, безлимитное число цветов в Динамике и нативная Музыка поверх активного эффекта).
+ * Для обновления с 1.6.0 -> 1.7.0 требуется установка подписанного APK; веб-релизы 1.7.x снова придут по OTA.
  */
-export const NATIVE_SCHEMA_VERSION = '1.6.0';
+export const NATIVE_SCHEMA_VERSION = '1.7.0';
 
 /** Прямой канал OTA на GitHub Pages (HTTP 200 без 302-редиректов и без rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { shouldRunKeepAlivePing } from '../src/ble/BleManager';
+import { bleManager, shouldRunKeepAlivePing } from '../src/ble/BleManager';
 import { reorderChannels, scaleRgbByBrightness } from '../src/ble/channelOrder';
+import { AtomicRgbDeadband } from '../src/ble/deadband';
+import { calibrateAtomicStreamBytes, DEFAULT_CALIBRATION_CONFIG } from '../src/ble/ledCalibration';
 import {
+  buildAtomicRgbPacket,
   buildBrightnessPacket,
   buildColorPacket,
   buildModePacket,
@@ -216,6 +219,111 @@ assert.equal(
   assert.equal(order[2], 'BRIGHTNESS_STREAM_2', 'Latest stream brightness follows after color');
 }
 
+// 12. Жидкая плавность v1.7.0: атомарный 1-пакетный кадр (без двойных пакетов цвет+яркость)
+{
+  bleManager.enableDemoMode();
+  bleManager.setStreamActive(true);
+  await new Promise((r) => setTimeout(r, 40));
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.resetStreamDeadband();
+
+  const res = bleManager.sendStreamFrame({ r: 240, g: 120, b: 40 }, 65, true);
+  assert.equal(res, 'sent');
+  await new Promise((r) => setTimeout(r, 20));
+  const pkts = bleManager.getSnapshot().packetHistory;
+  assert.equal(
+    pkts.length,
+    1,
+    `Atomic stream frame must emit EXACTLY 1 RGB packet (got ${pkts.length}: ${JSON.stringify(pkts)})`,
+  );
+  assert.equal(pkts[0].command, 'color');
+
+  // Проверка buildAtomicRgbPacket на всех 3 протоколах без повторного масштабирования
+  assert.equal(
+    bytesToHex(buildAtomicRgbPacket('elk-bledom', { r: 120, g: 60, b: 30 }, 'RGB')),
+    '7E 00 05 03 78 3C 1E 00 EF',
+  );
+  assert.equal(
+    bytesToHex(buildAtomicRgbPacket('triones', { r: 120, g: 60, b: 30 }, 'GRB')),
+    '56 3C 78 1E 00 F0 AA',
+  );
+  const zAtomic = buildAtomicRgbPacket('zengge', { r: 120, g: 60, b: 30 }, 'RGB');
+  assert.equal(zAtomic.length, 8);
+  assert.equal(zAtomic[1], 120);
+  bleManager.setStreamActive(false);
+}
+
+// 13. Smooth toe + дробное накопление + AtomicRgbDeadband(1): плавная монотонная лесенка 0 -> 255 без скачка 0 -> 14
+{
+  const db = new AtomicRgbDeadband();
+  let prevR = -1;
+  let maxStep = 0;
+  let sentCount = 0;
+  let sawLowSmoothSteps = false;
+
+  for (let br = 0; br <= 100; br += 0.5) {
+    const out = calibrateAtomicStreamBytes({ r: 255, g: 0, b: 0 }, DEFAULT_CALIBRATION_CONFIG, br);
+    assert.ok(out.r >= prevR, `Monotonic brightness ramp failed at br=${br}: ${prevR} -> ${out.r}`);
+    if (prevR >= 0) {
+      const step = out.r - prevR;
+      if (step > maxStep) maxStep = step;
+    }
+    if (out.r >= 1 && out.r <= 12) sawLowSmoothSteps = true;
+    prevR = out.r;
+    if (db.shouldSend(out, 1)) sentCount += 1;
+  }
+
+  assert.equal(prevR, 255, 'Ramp must reach full 255 at 100% brightness');
+  assert.equal(
+    sawLowSmoothSteps,
+    true,
+    'Smooth toe curve must produce smooth low steps 1..12 without 0->14 jump',
+  );
+  assert.ok(maxStep <= 5, `Max step on 0.5% ramp must stay fine (<= 5), got ${maxStep}`);
+  assert.ok(
+    sentCount >= 120,
+    `Deadband=1 must preserve fine gradient resolution, got ${sentCount} frames`,
+  );
+
+  // Идентичный кадр пропускается, изменение на 1 байт проходит!
+  db.reset();
+  assert.equal(db.shouldSend({ r: 100, g: 50, b: 20 }, 1), true);
+  assert.equal(db.shouldSend({ r: 100, g: 50, b: 20 }, 1), false);
+  assert.equal(db.shouldSend({ r: 101, g: 50, b: 20 }, 1), true);
+}
+
+// 14. Adaptive Frame Pacing: снижает темп при медленных записях GATT и восстанавливает при ускорении
+{
+  let delayMs = 45;
+  const adaptiveQ = new BleThrottleQueue<number>(
+    async () => {
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+    },
+    { intervalMs: 28, minIntervalMs: 28, maxIntervalMs: 54, adaptive: true, timeoutMs: 300 },
+  );
+
+  assert.equal(adaptiveQ.getCurrentIntervalMs(), 28);
+  // 4 медленных записи (45 мс > 28 мс) должны поднять интервал
+  for (let i = 0; i < 4; i += 1) {
+    adaptiveQ.flush(i);
+    await new Promise((r) => setTimeout(r, 55));
+  }
+  const slowed = adaptiveQ.getCurrentIntervalMs();
+  assert.ok(slowed > 28, `Adaptive pacing must back off on slow GATT writes (got ${slowed}ms)`);
+
+  // Серия быстрых записей (0 мс) должна плавно вернуть шаг ниже slowed
+  delayMs = 0;
+  for (let i = 0; i < 32; i += 1) {
+    adaptiveQ.flush(100 + i);
+    await new Promise((r) => setTimeout(r, 4));
+  }
+  const recovered = adaptiveQ.getCurrentIntervalMs();
+  assert.ok(
+    recovered < slowed,
+    `Adaptive pacing must recover toward minIntervalMs after fast writes (slowed=${slowed} -> ${recovered})`,
+  );
+}
+
 console.log(
-  '✓ BLE engine tests passed (protocols, channel order, priority-vs-stream queue, anti-deadlock timeout, GATT keep-alive guard & 0% floor)',
+  '✓ BLE engine tests passed (protocols, atomic 1-packet stream, smooth toe, deadband=1, adaptive pacing & priority queue)',
 );

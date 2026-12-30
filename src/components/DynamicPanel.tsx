@@ -1,6 +1,11 @@
 import { Plus, SlidersHorizontal } from 'lucide-react';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { BUILTIN_DYNAMIC_PRESETS, DYNAMIC_STYLES } from '../ble/dynamicEngine';
+import {
+  BUILTIN_DYNAMIC_PRESETS,
+  DYNAMIC_STYLES,
+  MAX_DYNAMIC_STEP_SECONDS,
+  MIN_DYNAMIC_STEP_SECONDS,
+} from '../ble/dynamicEngine';
 import type { CustomDynamicPreset, DynamicTransitionStyle, StripMode } from '../ble/types';
 import { DynamicPreviewStrip } from './DynamicPreviewStrip';
 import { PrecisionSlider } from './PrecisionSlider';
@@ -91,7 +96,6 @@ export const DynamicPanel = memo(function DynamicPanel({
     }
   };
 
-  const canAdd = colors.length < 10;
   const allPresets = useMemo(() => [...BUILTIN_DYNAMIC_PRESETS, ...savedPresets], [savedPresets]);
 
   return (
@@ -147,7 +151,7 @@ export const DynamicPanel = memo(function DynamicPanel({
             className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] bg-accent-soft px-3 text-[13px] font-semibold text-accent-bright"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Студия</span>
+            <span>Студия{colors.length > 5 ? ` · ${colors.length}` : ''}</span>
           </button>
         ) : null}
       </div>
@@ -197,17 +201,15 @@ export const DynamicPanel = memo(function DynamicPanel({
               );
             })}
 
-            {canAdd ? (
-              <button
-                type="button"
-                data-testid="dynamic-add-step"
-                aria-label="Добавить цвет в цепочку"
-                onClick={onAddColorStep}
-                className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-strong text-ink-muted"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
+            <button
+              type="button"
+              data-testid="dynamic-add-step"
+              aria-label="Добавить цвет в цепочку"
+              onClick={onAddColorStep}
+              className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-strong text-ink-muted"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
 
           {/* 6 шаблонов + пользовательские сохранённые эффекты (подключаются через 55 мс после первого открытия) */}
@@ -300,8 +302,8 @@ export const DynamicPanel = memo(function DynamicPanel({
           <PrecisionSlider
             label="Темп"
             value={stepSeconds}
-            min={0.3}
-            max={15}
+            min={MIN_DYNAMIC_STEP_SECONDS}
+            max={MAX_DYNAMIC_STEP_SECONDS}
             step={0.1}
             formatValue={(v) => `${v.toFixed(1)} с`}
             testId="dynamic-tempo-slider"

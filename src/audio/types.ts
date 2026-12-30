@@ -1,8 +1,32 @@
-import type { RgbColor } from '../ble/types';
+import type { DynamicTransitionStyle, RgbColor } from '../ble/types';
 
-export type MusicSubMode = 'pulse' | 'rhythm' | 'flow';
+/**
+ * 4 режима аудио-реакции поверх текущей базы (v1.7.0):
+ * — `pulse`  (Пульс): базовый цвет или эффект идёт, бит добавляет вспышку яркости;
+ * — `rhythm` (Шаг на бите): каждый чёткий бит плавно переводит цвет к следующему в цепочке;
+ * — `boost`  (Разгон): активный эффект Динамики плавно ускоряется на битах/дропах;
+ * — `flow`   (Поток): бархатное дыхание яркости базы синхронно с громкостью трека.
+ */
+export type MusicSubMode = 'pulse' | 'rhythm' | 'boost' | 'flow';
+
+/** Цветовая база музыкального режима: наследование активного режима, свой цвет или эффект Динамики */
+export type MusicBaseMode = 'inherit' | 'color' | 'dynamic';
 
 export type MusicPaletteId = 'swatches' | 'vinyl' | 'club' | 'contrast';
+
+/** Снимок режима, из которого пользователь перешёл во вкладку «Музыка» */
+export interface MusicBackdrop {
+  sourceTab: 'light' | 'dynamic' | 'scenes';
+  kind: 'static' | 'scene' | 'dynamic';
+  label: string;
+  color: RgbColor;
+  brightness: number;
+  dynamicColors?: string[];
+  dynamicStyle?: DynamicTransitionStyle;
+  dynamicStepSeconds?: number;
+  dynamicDepth?: number;
+  dynamicBrightness?: number;
+}
 
 /** Частотный акцент музыкального детектора */
 export type MusicFrequencyFocus = 'beat' | 'balance' | 'voice' | 'spectrum';
@@ -159,6 +183,8 @@ export interface AudioEngineSnapshot {
   error: string | null;
   silenceHint: boolean;
   subMode: MusicSubMode;
+  baseMode: MusicBaseMode;
+  backdropLabel: string;
   palette: MusicPaletteId;
   sensitivity: number;
   tuning: MusicTuningConfig;

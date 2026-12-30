@@ -2,10 +2,10 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
 import { bleManager } from './BleManager';
-import { clampPercent } from './channelOrder';
-import { interpolateOklabRgb } from './colorTransition';
+import { clampByte, clampPercent } from './channelOrder';
+import { interpolateOklabFloat, sampleOklabCatmullRomFloat } from './colorTransition';
 import { isNativeLedAvailable, NativeLed } from './nativeLed';
-import type { CustomDynamicPreset, DynamicTransitionStyle, RgbColor } from './types';
+import type { CustomDynamicPreset, DynamicTransitionStyle, FloatRgb, RgbColor } from './types';
 
 export interface DynamicStyleMeta {
   id: DynamicTransitionStyle;
@@ -14,20 +14,24 @@ export interface DynamicStyleMeta {
 }
 
 export const DYNAMIC_STYLES: readonly DynamicStyleMeta[] = [
-  { id: 'crossfade', label: 'Перелив', hint: 'Бесшовное перетекание оттенков в OKLab' },
-  { id: 'breathe', label: 'Дыхание', hint: 'Мягкая волна яркости со сменой внизу' },
-  { id: 'pulse', label: 'Пульс', hint: 'Энергичная вспышка и плавный спад' },
+  { id: 'crossfade', label: 'Перелив', hint: 'OKLab-сплайн без пауз' },
+  { id: 'breathe', label: 'Дыхание', hint: 'Волна яркости со сменой внизу' },
+  { id: 'pulse', label: 'Пульс', hint: 'Вспышка и бархатный спад' },
   { id: 'fire', label: 'Огонь', hint: 'Живое мерцание камина и свечи' },
-  { id: 'sparkle', label: 'Искра', hint: 'Спокойный фон с короткими акцентами' },
-  { id: 'step', label: 'Смена', hint: 'Чёткий ритмичный переход по шагам' },
-  { id: 'strobe', label: 'Строб', hint: 'Контрастные вспышки с заданным темпом' },
+  { id: 'sparkle', label: 'Искра', hint: 'Спокойный фон с акцентами' },
+  { id: 'step', label: 'Смена', hint: 'Чёткий переход по шагам' },
+  { id: 'strobe', label: 'Строб', hint: 'Контрастные вспышки в темпе' },
 ] as const;
 
 export const VALID_DYNAMIC_STYLES: readonly DynamicTransitionStyle[] = DYNAMIC_STYLES.map(
   (s) => s.id,
 );
 
-/** 6 выверенных шаблонов для Студии Динамики v1.6.0 */
+/** Максимальная длительность одного шага (30 с для ультра-медленных медитативных переливов) */
+export const MAX_DYNAMIC_STEP_SECONDS = 30;
+export const MIN_DYNAMIC_STEP_SECONDS = 0.3;
+
+/** 6 выверенных шаблонов для Студии Динамики */
 export const BUILTIN_DYNAMIC_PRESETS: readonly CustomDynamicPreset[] = [
   {
     id: 'fireplace',
@@ -45,7 +49,7 @@ export const BUILTIN_DYNAMIC_PRESETS: readonly CustomDynamicPreset[] = [
     colors: ['#12E09E', '#14A6E8', '#6E48FF', '#29D9C2'],
     style: 'crossfade',
     stepSeconds: 5.2,
-    depth: 72,
+    depth: 78,
     brightness: 82,
     builtIn: true,
   },
@@ -65,7 +69,7 @@ export const BUILTIN_DYNAMIC_PRESETS: readonly CustomDynamicPreset[] = [
     colors: ['#FF6B2B', '#FF3E6C', '#6B3DE8', '#FFAD52'],
     style: 'crossfade',
     stepSeconds: 4.8,
-    depth: 68,
+    depth: 74,
     brightness: 78,
     builtIn: true,
   },
@@ -99,6 +103,7 @@ export function generateHarmonicPalette(baseRgb: RgbColor, variant = 0): string[
     [0, 32, -28, 175], // тёпло-аналоговая с контрастным акцентом
     [0, 120, 240, 40], // триада
     [0, 155, 205, 25], // расщеплённый комплемент
+    [0, 55, 110, 165, 220], // плавный 5-ступенчатый спектр
   ];
   const offsets = offsetsList[Math.abs(variant) % offsetsList.length];
   return offsets.map((deg) => {
@@ -107,18 +112,40 @@ export function generateHarmonicPalette(baseRgb: RgbColor, variant = 0): string[
   });
 }
 
+/** Расширяет текущую цепочку ещё на 4 гармоничных оттенка без ограничения длины */
+export function appendHarmonicSteps(currentHexes: readonly string[], variant = 0): string[] {
+  const seedHex = currentHexes[currentHexes.length - 1] ?? '#FF7A1F';
+  const hsv = rgbToHsv(hexToRgb(seedHex));
+  const sat = Math.max(74, Math.min(100, hsv.s < 25 ? 88 : hsv.s));
+  const shift = 28 + (Math.abs(variant) % 3) * 18;
+  const added = [1, 2, 3, 4].map((step) => {
+    const h = (((hsv.h + step * shift) % 360) + 360) % 360;
+    return rgbToHex(hsvToRgb({ h, s: sat, v: 100 }));
+  });
+  return [...currentHexes, ...added];
+}
+
 export interface CustomDynamicSample {
   color: RgbColor;
+  /** Дробный цвет (0..255 float) до самого последнего округления */
+  colorFloat: FloatRgb;
   brightness: number;
+  /** Дробная яркость (0..100 float) */
+  brightnessFloat: number;
   activeIndex: number;
   nextIndex: number;
   progress: number;
 }
 
+function toRoundedRgb(f: FloatRgb): RgbColor {
+  return { r: clampByte(f.r), g: clampByte(f.g), b: clampByte(f.b) };
+}
+
 /**
- * Чистая детерминированная функция вычисления кадра для всех 7 алгоритмов Динамики
- * (1-в-1 математика с LedProtocolCodec.java):
- * `crossfade | breathe | pulse | fire | sparkle | step | strobe`.
+ * Чистая O(1) функция вычисления кадра для всех 7 алгоритмов Динамики (поддерживает 2..∞ цветов,
+ * 1-в-1 математика с LedProtocolCodec.java v1.7.0):
+ * — В `crossfade` (Перелив) на 3+ цветах использует замкнутый OKLab Catmull-Rom сплайн без изломов и пауз;
+ * — Хранит дробную точность `colorFloat` и `brightnessFloat` до финального байта BLE-пакета.
  */
 export function sampleCustomDynamicFrame(
   colors: readonly RgbColor[],
@@ -128,20 +155,26 @@ export function sampleCustomDynamicFrame(
   baseBrightness: number,
   depthPct = 70,
 ): CustomDynamicSample {
-  const safeBr = clampPercent(baseBrightness, 1, 100);
+  const safeBr = Math.max(1, Math.min(100, baseBrightness));
   if (colors.length === 0) {
+    const def = { r: 245, g: 146, b: 64 };
     return {
-      color: { r: 245, g: 146, b: 64 },
-      brightness: safeBr,
+      color: def,
+      colorFloat: def,
+      brightness: clampPercent(safeBr, 1, 100),
+      brightnessFloat: safeBr,
       activeIndex: 0,
       nextIndex: 0,
       progress: 0,
     };
   }
   if (colors.length === 1) {
+    const one = { ...colors[0] };
     return {
-      color: { ...colors[0] },
-      brightness: safeBr,
+      color: one,
+      colorFloat: one,
+      brightness: clampPercent(safeBr, 1, 100),
+      brightnessFloat: safeBr,
       activeIndex: 0,
       nextIndex: 0,
       progress: 0,
@@ -149,7 +182,11 @@ export function sampleCustomDynamicFrame(
   }
 
   const depth = clampPercent(depthPct, 0, 100) / 100;
-  const stepMs = Math.max(250, Math.min(15_000, stepSeconds * 1000));
+  const clampedStepSec = Math.max(
+    MIN_DYNAMIC_STEP_SECONDS,
+    Math.min(MAX_DYNAMIC_STEP_SECONDS, stepSeconds),
+  );
+  const stepMs = clampedStepSec * 1000;
   const totalSteps = Math.max(0, elapsedMs) / stepMs;
   const activeIndex = Math.floor(totalSteps) % colors.length;
   const nextIndex = (activeIndex + 1) % colors.length;
@@ -160,32 +197,56 @@ export function sampleCustomDynamicFrame(
 
   if (style === 'breathe') {
     const wave = Math.sin(progress * Math.PI);
-    const minFrac = 0.08 + (1 - depth) * 0.55;
-    const floor = Math.max(4, Math.round(safeBr * minFrac));
-    const br = clampPercent(floor + (safeBr - floor) * wave, 1, 100);
-    return { color: { ...from }, brightness: br, activeIndex, nextIndex, progress };
+    const minFrac = 0.06 + (1 - depth) * 0.55;
+    const floor = Math.max(2, safeBr * minFrac);
+    const brFloat = Math.max(1, Math.min(100, floor + (safeBr - floor) * wave));
+    return {
+      color: { ...from },
+      colorFloat: { ...from },
+      brightness: clampPercent(brFloat, 1, 100),
+      brightnessFloat: brFloat,
+      activeIndex,
+      nextIndex,
+      progress,
+    };
   }
 
   if (style === 'pulse') {
     const env =
       progress < 0.14 ? progress / 0.14 : Math.exp(-(progress - 0.14) * (3.2 + depth * 3.0));
     const minFrac = Math.max(0, 0.55 - depth * 0.52);
-    const floor = Math.round(safeBr * minFrac);
-    const br = clampPercent(floor + (safeBr - floor) * env, 0, 100);
-    return { color: { ...from }, brightness: br, activeIndex, nextIndex, progress };
+    const floor = safeBr * minFrac;
+    const brFloat = Math.max(0, Math.min(100, floor + (safeBr - floor) * env));
+    return {
+      color: { ...from },
+      colorFloat: { ...from },
+      brightness: clampPercent(brFloat, 0, 100),
+      brightnessFloat: brFloat,
+      activeIndex,
+      nextIndex,
+      progress,
+    };
   }
 
   if (style === 'fire') {
-    const tSec = (elapsedMs / 1000) * (3.2 / Math.max(0.6, stepSeconds));
+    const tSec = (elapsedMs / 1000) * (3.2 / Math.max(0.6, clampedStepSec));
     const n1 = Math.sin(tSec * 2.13) * 0.42;
     const n2 = Math.sin(tSec * 5.71 + 1.3) * 0.28;
     const n3 = Math.sin(tSec * 11.3 + 2.7) * 0.18;
     const n4 = Math.sin(tSec * 19.4 + 0.4) * 0.12;
     const flame = Math.max(0, Math.min(1, 0.52 + (n1 + n2 + n3 + n4) * 0.48));
-    const color = interpolateOklabRgb(from, to, flame);
+    const colorFloat = interpolateOklabFloat(from, to, flame);
     const minFrac = 0.28 + (1 - depth) * 0.42;
-    const br = clampPercent(safeBr * (minFrac + (1 - minFrac) * flame), 6, 100);
-    return { color, brightness: br, activeIndex, nextIndex, progress };
+    const brFloat = Math.max(4, Math.min(100, safeBr * (minFrac + (1 - minFrac) * flame)));
+    return {
+      color: toRoundedRgb(colorFloat),
+      colorFloat,
+      brightness: clampPercent(brFloat, 4, 100),
+      brightnessFloat: brFloat,
+      activeIndex,
+      nextIndex,
+      progress,
+    };
   }
 
   if (style === 'sparkle') {
@@ -193,19 +254,34 @@ export function sampleCustomDynamicFrame(
     const accentIdx = colors.length > 1 ? 1 + (activeIndex % (colors.length - 1)) : 0;
     const sparkColor = colors[accentIdx];
     const sparkEnv = progress < 0.22 ? Math.sin((progress / 0.22) * Math.PI) : 0;
-    const color = interpolateOklabRgb(baseColor, sparkColor, sparkEnv * (0.55 + depth * 0.45));
+    const colorFloat = interpolateOklabFloat(
+      baseColor,
+      sparkColor,
+      sparkEnv * (0.55 + depth * 0.45),
+    );
     const baseFrac = 0.48 + (1 - depth) * 0.34;
-    const br = clampPercent(safeBr * (baseFrac + (1 - baseFrac) * sparkEnv), 8, 100);
-    return { color, brightness: br, activeIndex: accentIdx, nextIndex, progress };
+    const brFloat = Math.max(6, Math.min(100, safeBr * (baseFrac + (1 - baseFrac) * sparkEnv)));
+    return {
+      color: toRoundedRgb(colorFloat),
+      colorFloat,
+      brightness: clampPercent(brFloat, 6, 100),
+      brightnessFloat: brFloat,
+      activeIndex: accentIdx,
+      nextIndex,
+      progress,
+    };
   }
 
   if (style === 'strobe') {
     const duty = 0.18 + (1 - depth) * 0.28;
     const lit = progress < duty;
-    const floor = depth > 0.7 ? 0 : Math.max(0, Math.round(safeBr * (1 - depth) * 0.35));
+    const floor = depth > 0.7 ? 0 : Math.max(0, safeBr * (1 - depth) * 0.35);
+    const brFloat = lit ? safeBr : floor;
     return {
       color: { ...from },
-      brightness: lit ? safeBr : floor,
+      colorFloat: { ...from },
+      brightness: clampPercent(brFloat, 0, 100),
+      brightnessFloat: brFloat,
       activeIndex,
       nextIndex,
       progress,
@@ -215,22 +291,30 @@ export function sampleCustomDynamicFrame(
   if (style === 'step') {
     const blendWindow = 0.04 + (1 - depth) * 0.22;
     const blend = progress > 1 - blendWindow ? (progress - (1 - blendWindow)) / blendWindow : 0;
+    const colorFloat = blend > 0 ? interpolateOklabFloat(from, to, blend) : { ...from };
     return {
-      color: blend > 0 ? interpolateOklabRgb(from, to, blend) : { ...from },
-      brightness: safeBr,
+      color: toRoundedRgb(colorFloat),
+      colorFloat,
+      brightness: clampPercent(safeBr, 1, 100),
+      brightnessFloat: safeBr,
       activeIndex,
       nextIndex,
       progress,
     };
   }
 
-  // 'crossfade'
-  const hold = (1 - depth) * 0.35;
+  // 'crossfade' v1.7.0: замкнутый OKLab Catmull-Rom сплайн с равномерной скоростью без изломов!
+  // При depth < 100 добавляется мягкая задержка у узлового цвета; при depth >= 70 — непрерывный поток.
+  const hold = Math.max(0, (0.7 - depth) * 0.45);
   const normP = progress <= hold ? 0 : (progress - hold) / Math.max(0.05, 1 - hold);
-  const smoothT = 0.5 - 0.5 * Math.cos(normP * Math.PI);
+  // Для 3+ цветов Catmull-Rom даёт непрерывную касательную; при сильном hold мягко сглаживаем вход
+  const splineT = hold > 0.01 ? 0.5 - 0.5 * Math.cos(normP * Math.PI) : normP;
+  const colorFloat = sampleOklabCatmullRomFloat(colors, activeIndex, splineT);
   return {
-    color: interpolateOklabRgb(from, to, smoothT),
-    brightness: safeBr,
+    color: toRoundedRgb(colorFloat),
+    colorFloat,
+    brightness: clampPercent(safeBr, 1, 100),
+    brightnessFloat: safeBr,
     activeIndex,
     nextIndex,
     progress,
@@ -244,12 +328,12 @@ export interface DynamicEngineSnapshot {
   currentBrightness: number;
 }
 
-const MIN_TICK_STEP_MS = 42;
+const MIN_TICK_STEP_MS = 26;
 
 /**
- * Программный и нативный движок Динамики v1.6.0:
- * — На Android запускает 20 Гц Java-движок внутри LedBackgroundService (работает при выключенном экране);
- * — На ПК / в Demo работает локально с 65 мс интервалом для живого превью и Playwright-аудита.
+ * Программный и нативный движок Динамики v1.7.0 (30–35 Гц + неограниченное число цветов):
+ * — На Android запускает адаптивный 30–35 Гц Java-движок внутри LedBackgroundService;
+ * — На ПК / в Demo работает локально с шагом ~32 мс (~31 Гц) и атомарными RGB-пакетами.
  */
 export class CustomDynamicEngine {
   private listeners = new Set<() => void>();
@@ -307,12 +391,16 @@ export class CustomDynamicEngine {
     label?: string;
   }): void {
     if (params.colors && params.colors.length >= 2) {
-      this.colorHexes = params.colors.slice(0, 10);
+      // Без верхнего ограничения длины цепочки!
+      this.colorHexes = [...params.colors];
       this.colors = this.colorHexes.map(hexToRgb);
     }
     if (params.style !== undefined) this.style = params.style;
     if (params.stepSeconds !== undefined) {
-      this.stepSeconds = Math.max(0.3, Math.min(15, params.stepSeconds));
+      this.stepSeconds = Math.max(
+        MIN_DYNAMIC_STEP_SECONDS,
+        Math.min(MAX_DYNAMIC_STEP_SECONDS, params.stepSeconds),
+      );
     }
     if (params.depth !== undefined) {
       this.depth = clampPercent(params.depth, 0, 100);
@@ -365,7 +453,7 @@ export class CustomDynamicEngine {
 
     bleManager.resetStreamDeadband();
     bleManager.setStreamActive(true);
-    bleManager.sendStreamFrame(first.color, first.brightness, true);
+    bleManager.sendStreamFrame(first.colorFloat, first.brightnessFloat, true);
 
     if (!Capacitor.isNativePlatform() || !this.useNativeBackground) {
       void this.acquireWakeLock();
@@ -373,7 +461,7 @@ export class CustomDynamicEngine {
 
     this.timer = setInterval(() => {
       this.tickNow(Date.now());
-    }, 65);
+    }, 32);
   }
 
   private async startNativeAndroidDynamic(): Promise<void> {
@@ -399,12 +487,11 @@ export class CustomDynamicEngine {
         label: this.label,
       });
     } catch {
-      // Фоллбэк на локальный JS-тикер если сервис недоступен
       bleManager.resetStreamDeadband();
       bleManager.setStreamActive(true);
       this.timer = setInterval(() => {
         this.tickNow(Date.now());
-      }, 65);
+      }, 32);
     }
   }
 
@@ -421,7 +508,7 @@ export class CustomDynamicEngine {
       this.baseBrightness,
       this.depth,
     );
-    bleManager.sendStreamFrame(sample.color, sample.brightness, false);
+    bleManager.sendStreamFrame(sample.colorFloat, sample.brightnessFloat, false);
 
     this.snapshot.currentColor = sample.color;
     this.snapshot.currentBrightness = sample.brightness;

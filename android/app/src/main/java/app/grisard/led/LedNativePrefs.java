@@ -23,6 +23,8 @@ public final class LedNativePrefs {
     private static final String KEY_CAL_R = "cal_r";
     private static final String KEY_CAL_G = "cal_g";
     private static final String KEY_CAL_B = "cal_b";
+    private static final String KEY_STREAM_SMOOTHNESS = "stream_smoothness";
+    private static final String KEY_MUSIC_BACKDROP_JSON = "music_backdrop_json";
     private static final String KEY_POWER = "power";
     private static final String KEY_COLOR_R = "color_r";
     private static final String KEY_COLOR_G = "color_g";
@@ -88,6 +90,23 @@ public final class LedNativePrefs {
         return prefs(ctx).getInt(KEY_CAL_B, 100);
     }
 
+    public static String getStreamSmoothness(Context ctx) {
+        return prefs(ctx).getString(KEY_STREAM_SMOOTHNESS, "ultra");
+    }
+
+    public static void saveStreamSmoothness(Context ctx, String smoothness) {
+        String s = "standard".equals(smoothness) || "adaptive".equals(smoothness) ? smoothness : "ultra";
+        prefs(ctx).edit().putString(KEY_STREAM_SMOOTHNESS, s).apply();
+    }
+
+    public static void saveMusicBackdropJson(Context ctx, String json) {
+        prefs(ctx).edit().putString(KEY_MUSIC_BACKDROP_JSON, json != null ? json : "").apply();
+    }
+
+    public static String getMusicBackdropJson(Context ctx) {
+        return prefs(ctx).getString(KEY_MUSIC_BACKDROP_JSON, "");
+    }
+
     public static void saveConfig(
         Context ctx,
         String protocolOverride,
@@ -95,8 +114,12 @@ public final class LedNativePrefs {
         String calProfile,
         int balR,
         int balG,
-        int balB
+        int balB,
+        String streamSmoothness
     ) {
+        String smooth = "standard".equals(streamSmoothness) || "adaptive".equals(streamSmoothness)
+            ? streamSmoothness
+            : "ultra";
         prefs(ctx)
             .edit()
             .putString(KEY_PROTOCOL_OVERRIDE, protocolOverride != null ? protocolOverride : "auto")
@@ -105,6 +128,7 @@ public final class LedNativePrefs {
             .putInt(KEY_CAL_R, Math.max(50, Math.min(100, balR)))
             .putInt(KEY_CAL_G, Math.max(50, Math.min(100, balG)))
             .putInt(KEY_CAL_B, Math.max(50, Math.min(100, balB)))
+            .putString(KEY_STREAM_SMOOTHNESS, smooth)
             .apply();
     }
 

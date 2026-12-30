@@ -1,8 +1,12 @@
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { bleManager } from '../ble/BleManager';
+import { clampByte, clampPercent } from '../ble/channelOrder';
+import { interpolateOklabFloat } from '../ble/colorTransition';
+import { sampleCustomDynamicFrame } from '../ble/dynamicEngine';
 import { isNativeLedAvailable, NativeLed } from '../ble/nativeLed';
-import type { RgbColor } from '../ble/types';
+import type { DynamicTransitionStyle, FloatRgb, RgbColor } from '../ble/types';
+import { hexToRgb } from '../utils/colorMath';
 import { BeatDetector } from './beatDetector';
 import { sampleDemoBeatEnergies } from './demoBeatSynth';
 import {
@@ -23,15 +27,29 @@ import {
   type BeatDetectorOutput,
   DEFAULT_MUSIC_TUNING,
   MUSIC_PALETTES,
+  type MusicBackdrop,
+  type MusicBaseMode,
   type MusicPaletteId,
   type MusicSubMode,
   type MusicTuningConfig,
 } from './types';
 
+export interface MusicDynamicLayerConfig {
+  colorsHex: string[];
+  colorsRgb: RgbColor[];
+  style: DynamicTransitionStyle;
+  stepSeconds: number;
+  depth: number;
+  brightness: number;
+  label: string;
+}
+
 interface MusicRuntimeParams {
   baseColor: RgbColor;
   baseBrightness: number;
   customPaletteColors: RgbColor[];
+  backdrop: MusicBackdrop | null;
+  dynamicLayer: MusicDynamicLayerConfig;
 }
 
 declare global {
@@ -43,7 +61,7 @@ declare global {
   }
 }
 
-const BACKGROUND_FALLBACK_INTERVAL_MS = 34;
+const BACKGROUND_FALLBACK_INTERVAL_MS = 30;
 
 function sanitizeTuning(
   next: Partial<MusicTuningConfig>,
@@ -72,13 +90,12 @@ function sanitizeTuning(
 }
 
 /**
- * Аудио-движок Grisard LED v1.6.0:
- * — На Android запускает 100% автономный цикл в LedBackgroundService (Visualizer / AudioRecord /
- *   PlaybackCapture -> NativeBeatDetector -> NativeBleController), который работает часами при
- *   погашенном экране и замороженном/выгруженном WebView;
- * — Синхронная функция `setBaseColorImmediate(rgb, switchRhythmToPulse)` полностью устраняет гонку
- *   с RGB-кругом в режиме «Музыка» (100% отклик с первого тапа, автовыход из «Ритм» в «Пульс»);
- * — На ПК / в Demo / в тестах сохраняет реалистичный 124 BPM синтезатор и Web Audio API.
+ * Аудио-движок Grisard LED v1.7.0:
+ * — Накладывает 4 режима аудио-реакции (`Пульс`, `Шаг на бите`, `Разгон`, `Поток`) прямо поверх
+ *   унаследованного режима (`Цвет`, `Сцена` или кастомной `Динамики` любой длины 2..∞ цветов!);
+ * — На Android крутит комбинированный движок `Музыка + Динамика` 100% нативно в LedBackgroundService;
+ * — На ПК / в Demo шлёт атомарные 1-пакетные кадры (~31–35 Гц) с плавным 170 мс OKLab-переливом на бите;
+ * — Синхронный `setBaseColorImmediate` фиксирует цвет RGB-круга в 100% тапов без отката битом.
  */
 export class AudioEngine {
   private stateListeners = new Set<() => void>();
@@ -112,12 +129,31 @@ export class AudioEngine {
 
   private startedAtMs = 0;
   private paletteIndex = 0;
+  private rhythmFrom: FloatRgb = { r: 245, g: 168, b: 76 };
+  private rhythmTo: FloatRgb = { r: 245, g: 168, b: 76 };
+  private rhythmBlendStartMs = 0;
+  private dynamicPhaseMs = 0;
+  private lastPhaseTickMs = 0;
   private lastFrame: AudioLiveFrame | null = null;
 
   private params: MusicRuntimeParams = {
     baseColor: { r: 245, g: 168, b: 76 },
     baseBrightness: 82,
     customPaletteColors: [],
+    backdrop: null,
+    dynamicLayer: {
+      colorsHex: ['#FF3B14', '#FF7A1F', '#FFBE55'],
+      colorsRgb: [
+        { r: 255, g: 59, b: 20 },
+        { r: 255, g: 122, b: 31 },
+        { r: 255, g: 190, b: 85 },
+      ],
+      style: 'crossfade',
+      stepSeconds: 4.0,
+      depth: 74,
+      brightness: 82,
+      label: 'Камин',
+    },
   };
 
   private snapshot: AudioEngineSnapshot = {
@@ -128,6 +164,8 @@ export class AudioEngine {
     error: null,
     silenceHint: false,
     subMode: 'pulse',
+    baseMode: 'inherit',
+    backdropLabel: 'Цвет',
     palette: 'vinyl',
     sensitivity: 62,
     tuning: { ...DEFAULT_MUSIC_TUNING },
@@ -177,31 +215,141 @@ export class AudioEngine {
     this.backgroundModeEnabled = enabled;
   }
 
+  /** Вычисляет эффективный тип базы (`dynamic` или `color`) + активную цепочку цветов */
+  private resolveEffectiveBase(): {
+    kind: 'color' | 'dynamic';
+    color: RgbColor;
+    brightness: number;
+    dynColorsHex: string[];
+    dynColorsRgb: RgbColor[];
+    dynStyle: DynamicTransitionStyle;
+    dynStepSeconds: number;
+    dynDepth: number;
+    label: string;
+  } {
+    const mode = this.snapshot.baseMode;
+    const bd = this.params.backdrop;
+    const dl = this.params.dynamicLayer;
+
+    if (mode === 'dynamic') {
+      return {
+        kind: 'dynamic',
+        color: dl.colorsRgb[0] ?? this.params.baseColor,
+        brightness: dl.brightness || this.params.baseBrightness,
+        dynColorsHex: dl.colorsHex,
+        dynColorsRgb: dl.colorsRgb,
+        dynStyle: dl.style,
+        dynStepSeconds: dl.stepSeconds,
+        dynDepth: dl.depth,
+        label: `${dl.label} · ${dl.colorsHex.length} цв.`,
+      };
+    }
+
+    if (mode === 'inherit' && bd) {
+      if (bd.kind === 'dynamic' && bd.dynamicColors && bd.dynamicColors.length >= 2) {
+        const rgbList = bd.dynamicColors.map(hexToRgb);
+        return {
+          kind: 'dynamic',
+          color: rgbList[0] ?? bd.color,
+          brightness: bd.dynamicBrightness ?? bd.brightness ?? this.params.baseBrightness,
+          dynColorsHex: bd.dynamicColors,
+          dynColorsRgb: rgbList,
+          dynStyle: bd.dynamicStyle ?? 'crossfade',
+          dynStepSeconds: bd.dynamicStepSeconds ?? 4.0,
+          dynDepth: bd.dynamicDepth ?? 74,
+          label: bd.label,
+        };
+      }
+      return {
+        kind: 'color',
+        color: bd.color,
+        brightness: bd.brightness ?? this.params.baseBrightness,
+        dynColorsHex: dl.colorsHex,
+        dynColorsRgb: dl.colorsRgb,
+        dynStyle: dl.style,
+        dynStepSeconds: dl.stepSeconds,
+        dynDepth: dl.depth,
+        label: bd.label,
+      };
+    }
+
+    return {
+      kind: 'color',
+      color: this.params.baseColor,
+      brightness: this.params.baseBrightness,
+      dynColorsHex: dl.colorsHex,
+      dynColorsRgb: dl.colorsRgb,
+      dynStyle: dl.style,
+      dynStepSeconds: dl.stepSeconds,
+      dynDepth: dl.depth,
+      label: 'Свой цвет',
+    };
+  }
+
+  private pushNativeBaseSync(): void {
+    if (!this.runningNativeAutonomous || !this.snapshot.running) return;
+    const eff = this.resolveEffectiveBase();
+    void NativeLed.updateNativeMusicParams({
+      musicMode: this.snapshot.subMode,
+      baseBrightness: this.params.baseBrightness,
+      palette: [...this.getActivePalette()],
+      baseKind: eff.kind,
+      dynamicColors: eff.dynColorsHex,
+      dynamicStyle: eff.dynStyle,
+      dynamicStepSeconds: eff.dynStepSeconds,
+      dynamicDepth: eff.dynDepth,
+      backdropLabel: eff.label,
+    }).catch(() => {});
+  }
+
   updateRuntimeParams(patch: Partial<MusicRuntimeParams>): void {
     this.params = { ...this.params, ...patch };
-    if (this.runningNativeAutonomous && this.snapshot.running) {
-      void NativeLed.updateNativeMusicParams({
-        baseBrightness: this.params.baseBrightness,
-        palette: [...this.getActivePalette()],
-      }).catch(() => {});
+    const eff = this.resolveEffectiveBase();
+    if (eff.label !== this.snapshot.backdropLabel) {
+      this.updateSnapshot({ backdropLabel: eff.label });
     }
+    this.pushNativeBaseSync();
+  }
+
+  setBaseMode(baseMode: MusicBaseMode): void {
+    const effPrev = this.snapshot.baseMode;
+    this.snapshot = { ...this.snapshot, baseMode };
+    const eff = this.resolveEffectiveBase();
+    this.snapshot = { ...this.snapshot, baseMode, backdropLabel: eff.label };
+    if (effPrev !== baseMode) {
+      bleManager.resetMusicDeadband();
+      this.notifyState();
+    } else {
+      this.notifyState();
+    }
+    this.pushNativeBaseSync();
   }
 
   /**
-   * Синхронная мгновенная смена цвета с RGB-круга прямо во время Музыки (v1.6.0):
-   * — Никогда не ждёт React useEffect;
-   * — В подрежиме `rhythm` автоматически фиксирует оттенок переходом в `pulse`, чтобы
-   *   следующий удар бита не перетёр выбранный пользователем цвет;
-   * — Немедленно шлёт приоритетный пакет цвета в BLE (обходя ColorTransitionEngine и deadband).
+   * Синхронная мгновенная смена цвета с RGB-круга прямо во время Музыки (v1.6.0 / v1.7.0):
+   * — Фиксирует цвет в `baseMode = 'color'`, в `rhythm` или `boost` переводит в `pulse`;
+   * — Шлёт приоритетный атомарный пакет в BLE — следующий удар бита не откатит выбранный цвет!
    */
   setBaseColorImmediate(
     rgb: RgbColor,
-    switchRhythmToPulse = true,
-  ): { switchedFromRhythm: boolean } {
+    switchFromAutoModes = true,
+  ): { switchedFromRhythm: boolean; switchedFromBackdrop: boolean } {
     this.params.baseColor = { ...rgb };
-    const switchedFromRhythm = switchRhythmToPulse && this.snapshot.subMode === 'rhythm';
-    if (switchedFromRhythm) {
-      this.snapshot = { ...this.snapshot, subMode: 'pulse' };
+    this.rhythmFrom = { ...rgb };
+    this.rhythmTo = { ...rgb };
+
+    const switchedFromRhythm =
+      switchFromAutoModes &&
+      (this.snapshot.subMode === 'rhythm' || this.snapshot.subMode === 'boost');
+    const switchedFromBackdrop = this.snapshot.baseMode !== 'color';
+
+    if (switchedFromRhythm || switchedFromBackdrop) {
+      this.snapshot = {
+        ...this.snapshot,
+        subMode: switchedFromRhythm ? 'pulse' : this.snapshot.subMode,
+        baseMode: 'color',
+        backdropLabel: 'Свой цвет',
+      };
       this.notifyState();
     }
 
@@ -217,16 +365,14 @@ export class AudioEngine {
       }
     }
 
-    return { switchedFromRhythm };
+    return { switchedFromRhythm, switchedFromBackdrop };
   }
 
   setSubMode(subMode: MusicSubMode): void {
     if (this.snapshot.subMode === subMode) return;
     bleManager.resetMusicDeadband();
     this.updateSnapshot({ subMode });
-    if (this.runningNativeAutonomous && this.snapshot.running) {
-      void NativeLed.updateNativeMusicParams({ musicMode: subMode }).catch(() => {});
-    }
+    this.pushNativeBaseSync();
   }
 
   setPalette(palette: MusicPaletteId): void {
@@ -234,11 +380,7 @@ export class AudioEngine {
     this.paletteIndex = 0;
     bleManager.resetMusicDeadband();
     this.updateSnapshot({ palette });
-    if (this.runningNativeAutonomous && this.snapshot.running) {
-      void NativeLed.updateNativeMusicParams({ palette: [...this.getActivePalette()] }).catch(
-        () => {},
-      );
-    }
+    this.pushNativeBaseSync();
   }
 
   setSensitivityLive(sensitivity: number): void {
@@ -312,6 +454,12 @@ export class AudioEngine {
     this.detector.setSensitivity(this.snapshot.sensitivity);
     this.applyTuningToDetector(this.snapshot.tuning);
     this.paletteIndex = 0;
+    this.dynamicPhaseMs = 0;
+    this.lastPhaseTickMs = this.nowMs();
+    const eff = this.resolveEffectiveBase();
+    this.rhythmFrom = { ...eff.color };
+    this.rhythmTo = { ...eff.color };
+    this.rhythmBlendStartMs = this.nowMs();
 
     if (preferDemo) {
       this.startedAtMs = this.nowMs();
@@ -323,6 +471,7 @@ export class AudioEngine {
         permission: 'granted',
         error: null,
         silenceHint: false,
+        backdropLabel: eff.label,
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
@@ -350,6 +499,7 @@ export class AudioEngine {
         permission: 'granted',
         error: null,
         silenceHint: false,
+        backdropLabel: eff.label,
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
@@ -382,9 +532,6 @@ export class AudioEngine {
     return this.start(this.snapshot.source, preferDemo);
   }
 
-  /**
-   * Прямая обработка входящего нативного фрейма (используется в юнит-тестах и legacy-режиме).
-   */
   ingestNativeFrame(frame: SystemAudioFrame, nowMsOverride?: number): AudioLiveFrame | null {
     if (!this.snapshot.running) return null;
     const nextHealth: AudioStreamHealth = frame.silent ? 'silent' : 'active';
@@ -419,12 +566,15 @@ export class AudioEngine {
           ? 'playbackCapture'
           : 'visualizer';
 
+    const eff = this.resolveEffectiveBase();
+
     this.updateSnapshot({
       source,
       channel,
       permission: 'requesting',
       error: null,
       silenceHint: false,
+      backdropLabel: eff.label,
       backgroundActive: false,
       streamStatus: 'restarting',
     });
@@ -489,9 +639,15 @@ export class AudioEngine {
         punch: this.snapshot.tuning.punch,
         floor: this.snapshot.tuning.floor,
         cooldownMs: this.snapshot.tuning.cooldownMs,
-        baseColor: this.params.baseColor,
+        baseColor: eff.color,
         baseBrightness: this.params.baseBrightness,
         palette: [...this.getActivePalette()],
+        baseKind: eff.kind,
+        dynamicColors: eff.dynColorsHex,
+        dynamicStyle: eff.dynStyle,
+        dynamicStepSeconds: eff.dynStepSeconds,
+        dynamicDepth: eff.dynDepth,
+        backdropLabel: eff.label,
       });
 
       this.runningNativeAutonomous = true;
@@ -503,6 +659,7 @@ export class AudioEngine {
         permission: 'granted',
         error: null,
         silenceHint: false,
+        backdropLabel: eff.label,
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
@@ -816,20 +973,33 @@ export class AudioEngine {
     channel: AudioCaptureChannel,
     nowMs: number,
   ): AudioLiveFrame {
+    const eff = this.resolveEffectiveBase();
+    const dtPhase =
+      this.lastPhaseTickMs > 0 ? Math.max(4, Math.min(120, nowMs - this.lastPhaseTickMs)) : 32;
+    this.lastPhaseTickMs = nowMs;
+
     if (output.isBeat) {
       this.snapshot.beatsDetected += 1;
       if (this.snapshot.subMode === 'rhythm') {
-        const palette = this.getActivePalette();
-        this.paletteIndex = (this.paletteIndex + 1) % palette.length;
+        const seq = eff.kind === 'dynamic' ? eff.dynColorsRgb : this.getActivePalette();
+        if (seq.length > 0) {
+          this.paletteIndex = (this.paletteIndex + 1) % seq.length;
+          const curColor = this.lastFrame?.activeColor ?? this.rhythmTo;
+          this.rhythmFrom = { ...curColor };
+          this.rhythmTo = { ...(seq[this.paletteIndex] ?? eff.color) };
+          this.rhythmBlendStartMs = nowMs;
+        }
       }
     }
 
-    const { activeColor, targetBrightness } = this.computeLedTarget(output);
+    const { activeColorFloat, activeColor, targetBrightnessFloat, targetBrightness } =
+      this.computeLedTargetInternal(output, nowMs, dtPhase, eff);
 
-    const result =
-      this.snapshot.subMode === 'rhythm'
-        ? bleManager.sendMusicColorAndBrightness(activeColor, targetBrightness, output.isBeat)
-        : bleManager.sendMusicBrightness(activeColor, targetBrightness);
+    const isDecaying = eff.kind === 'dynamic' || output.envelope > 0.015;
+    const result = bleManager.sendMusicAtomicFrame(activeColorFloat, targetBrightnessFloat, {
+      isBeat: output.isBeat,
+      isDecaying,
+    });
 
     if (result === 'sent') {
       this.snapshot.packetsSent += 1;
@@ -856,33 +1026,110 @@ export class AudioEngine {
     return frame;
   }
 
+  private computeLedTargetInternal(
+    output: { level: number; envelope: number },
+    nowMs: number,
+    dtPhase: number,
+    eff: ReturnType<AudioEngine['resolveEffectiveBase']>,
+  ): {
+    activeColorFloat: FloatRgb;
+    activeColor: RgbColor;
+    targetBrightnessFloat: number;
+    targetBrightness: number;
+  } {
+    const maxBr = Math.max(12, Math.min(100, this.params.baseBrightness));
+    const { floor, punch } = this.snapshot.tuning;
+    const floorBr = Math.max(0, Math.min(maxBr - 4, floor));
+    const gamma = 0.72 + (punch / 100) * 0.88;
+    const shapedEnv = output.envelope > 0 ? output.envelope ** gamma : 0;
+    const subMode = this.snapshot.subMode;
+    const isDynamic = eff.kind === 'dynamic' && eff.dynColorsRgb.length >= 2;
+
+    let colorFloat: FloatRgb = { ...eff.color };
+    let brFloat: number;
+
+    if (subMode === 'rhythm') {
+      const blendT = Math.min(1, Math.max(0, (nowMs - this.rhythmBlendStartMs) / 170));
+      const smoothT = 1 - (1 - blendT) ** 3;
+      colorFloat = interpolateOklabFloat(this.rhythmFrom, this.rhythmTo, smoothT);
+      brFloat = floorBr + (maxBr - floorBr) * shapedEnv;
+    } else if (subMode === 'boost') {
+      const speedMult = 0.42 + output.level * 1.45 + output.envelope * 2.9;
+      this.dynamicPhaseMs += dtPhase * speedMult;
+      const seq = isDynamic ? eff.dynColorsRgb : this.getActivePalette();
+      const style: DynamicTransitionStyle = isDynamic ? eff.dynStyle : 'crossfade';
+      const stepSec = isDynamic ? eff.dynStepSeconds : 2.8;
+      const depth = isDynamic ? eff.dynDepth : 76;
+      const sample = sampleCustomDynamicFrame(
+        seq,
+        style,
+        stepSec,
+        this.dynamicPhaseMs,
+        maxBr,
+        depth,
+      );
+      colorFloat = sample.colorFloat;
+      const baseFrac = sample.brightnessFloat / Math.max(1, maxBr);
+      const audioLift = 0.62 + 0.38 * Math.max(output.level * 0.85, shapedEnv);
+      brFloat = Math.max(floorBr, Math.min(100, maxBr * baseFrac * audioLift));
+    } else if (subMode === 'flow') {
+      if (isDynamic) {
+        this.dynamicPhaseMs += dtPhase;
+        const sample = sampleCustomDynamicFrame(
+          eff.dynColorsRgb,
+          eff.dynStyle,
+          eff.dynStepSeconds,
+          this.dynamicPhaseMs,
+          maxBr,
+          eff.dynDepth,
+        );
+        colorFloat = sample.colorFloat;
+      }
+      const flowCurve = Math.max(0, Math.min(1, output.level)) ** 0.85;
+      brFloat = floorBr + (maxBr - floorBr) * flowCurve;
+    } else {
+      // 'pulse': базовый цвет или активный эффект Динамики идёт, бит добавляет вспышку яркости
+      if (isDynamic) {
+        this.dynamicPhaseMs += dtPhase;
+        const sample = sampleCustomDynamicFrame(
+          eff.dynColorsRgb,
+          eff.dynStyle,
+          eff.dynStepSeconds,
+          this.dynamicPhaseMs,
+          maxBr,
+          eff.dynDepth,
+        );
+        colorFloat = sample.colorFloat;
+        const baseMod = 0.45 + 0.55 * (sample.brightnessFloat / Math.max(1, maxBr));
+        brFloat = (floorBr + (maxBr - floorBr) * shapedEnv) * baseMod;
+      } else {
+        const peak = Math.min(100, Math.max(maxBr, floorBr + 40));
+        brFloat = floorBr + (peak - floorBr) * shapedEnv;
+      }
+    }
+
+    const activeColor: RgbColor = {
+      r: clampByte(colorFloat.r),
+      g: clampByte(colorFloat.g),
+      b: clampByte(colorFloat.b),
+    };
+    const targetBrightness = clampPercent(brFloat, 0, 100);
+    return {
+      activeColorFloat: colorFloat,
+      activeColor,
+      targetBrightnessFloat: brFloat,
+      targetBrightness,
+    };
+  }
+
+  /** Публичный расчёт цели (используется в юнит-тестах) */
   computeLedTarget(output: { level: number; envelope: number }): {
     activeColor: RgbColor;
     targetBrightness: number;
   } {
-    const maxBr = Math.max(20, Math.min(100, this.params.baseBrightness));
-    const { floor, punch } = this.snapshot.tuning;
-    const floorBr = Math.max(0, Math.min(maxBr - 5, Math.round(floor)));
-    const gamma = 0.8 + (punch / 100) * 0.85;
-    const shapedEnv = output.envelope > 0 ? output.envelope ** gamma : 0;
-    const subMode = this.snapshot.subMode;
-
-    if (subMode === 'pulse') {
-      const peak = Math.min(100, Math.max(maxBr, floorBr + 40));
-      const targetBrightness = Math.round(floorBr + (peak - floorBr) * shapedEnv);
-      return { activeColor: this.params.baseColor, targetBrightness };
-    }
-
-    if (subMode === 'rhythm') {
-      const palette = this.getActivePalette();
-      const activeColor = palette[this.paletteIndex % palette.length] ?? this.params.baseColor;
-      const targetBrightness = Math.round(floorBr + (maxBr - floorBr) * shapedEnv);
-      return { activeColor, targetBrightness };
-    }
-
-    const shapedLvl = Math.min(1, output.level * 1.25);
-    const targetBrightness = Math.round(floorBr + (maxBr - floorBr) * shapedLvl);
-    return { activeColor: this.params.baseColor, targetBrightness };
+    const eff = this.resolveEffectiveBase();
+    const res = this.computeLedTargetInternal(output, this.nowMs(), 32, eff);
+    return { activeColor: res.activeColor, targetBrightness: res.targetBrightness };
   }
 
   private async acquireScreenWakeLock(): Promise<void> {

@@ -1,9 +1,23 @@
-import { ArrowLeft, ArrowRight, BookmarkPlus, Copy, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookmarkPlus,
+  Copy,
+  Eraser,
+  Palette,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 import {
+  appendHarmonicSteps,
   BUILTIN_DYNAMIC_PRESETS,
   DYNAMIC_STYLES,
   generateHarmonicPalette,
+  MAX_DYNAMIC_STEP_SECONDS,
+  MIN_DYNAMIC_STEP_SECONDS,
 } from '../ble/dynamicEngine';
 import type { CustomDynamicPreset, DynamicTransitionStyle } from '../ble/types';
 import { ModalDialog } from '../design-system/ModalDialog';
@@ -27,6 +41,7 @@ const STUDIO_QUICK_COLORS = [
 interface DynamicStudioSheetProps {
   open: boolean;
   onClose: () => void;
+  title?: string;
   colors: string[];
   selectedIndex: number;
   style: DynamicTransitionStyle;
@@ -34,6 +49,7 @@ interface DynamicStudioSheetProps {
   depth: number;
   brightness: number;
   savedPresets: CustomDynamicPreset[];
+  customSwatchHexes?: string[];
   onSelectColorStep: (index: number) => void;
   onUpdateStepColor: (index: number, hex: string) => void;
   onAddColorStep: () => void;
@@ -54,14 +70,15 @@ interface DynamicStudioSheetProps {
 }
 
 /**
- * Студия конструктора «Динамика» v1.6.0:
+ * Студия конструктора «Динамика» v1.7.0 (безлимитное число цветов + 30 с темп + OKLab-сплайн):
  * — 7 алгоритмов движения (Перелив, Дыхание, Пульс, Огонь, Искра, Смена, Строб);
- * — Живое 120 Гц превью, цепочка 2..10 цветов, «Сгенерировать гармонию», 3 регулятора;
- * — 6 встроенных шаблонов + пользовательская библиотека именованных эффектов.
+ * — Компактная прокручиваемая сетка шагов для 2..100+ цветов (0 раздувания шторки, 0 Long Tasks);
+ * — «Гармония», «+4 оттенка», «Из свотчей», «До 2», Темп до 30 с, Глубина, Яркость и библиотека.
  */
 export const DynamicStudioSheet = memo(function DynamicStudioSheet({
   open,
   onClose,
+  title = 'Студия динамики',
   colors,
   selectedIndex,
   style,
@@ -69,6 +86,7 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
   depth,
   brightness,
   savedPresets,
+  customSwatchHexes = [],
   onSelectColorStep,
   onUpdateStepColor,
   onAddColorStep,
@@ -117,6 +135,24 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
     onReplaceAllColors(nextPalette);
   };
 
+  const handleAppendHarmony = () => {
+    const expanded = appendHarmonicSteps(colors, harmonyVariantRef.current++);
+    onReplaceAllColors(expanded);
+  };
+
+  const handleImportSwatches = () => {
+    if (customSwatchHexes.length >= 2) {
+      onReplaceAllColors([...customSwatchHexes]);
+    }
+  };
+
+  const handleTrimToTwo = () => {
+    if (colors.length > 2) {
+      onReplaceAllColors(colors.slice(0, 2));
+      onSelectColorStep(0);
+    }
+  };
+
   const handleSave = () => {
     const trimmed = presetName.trim();
     onSaveNamedPreset(trimmed || `${activeStyleMeta.label} ${savedPresets.length + 1}`);
@@ -127,12 +163,12 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
     <ModalDialog
       open={open}
       onClose={onClose}
-      title="Студия динамики"
+      title={title}
       subtitle={`${activeStyleMeta.label} · ${colors.length} цв.`}
     >
       {() => (
         <div data-testid="dynamic-studio-sheet" className="space-y-4">
-          {/* 1. Живое 120 Гц превью (анимация стартует после завершения поэтапного монтажа — 0 коллизий) */}
+          {/* 1. Живое 120 Гц превью (12 GPU-диодов O(1) для любого числа цветов) */}
           <DynamicPreviewStrip
             colors={colors}
             style={style}
@@ -147,8 +183,10 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
           {/* 2. Алгоритм движения (7 режимов) */}
           <section className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2">
-              <p className="text-[13px] font-semibold text-ink">Алгоритм движения</p>
-              <span className="truncate text-[12px] text-ink-muted">{activeStyleMeta.hint}</span>
+              <p className="shrink-0 text-[13px] font-semibold text-ink">Алгоритм</p>
+              <span className="truncate text-right text-[12px] text-ink-muted">
+                {activeStyleMeta.hint}
+              </span>
             </div>
             <div
               role="tablist"
@@ -179,30 +217,26 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
             </div>
           </section>
 
-          {/* 3. Цепочка цветов (2..10) + редактирование шага + гармония (волна 1) */}
+          {/* 3. Безлимитная цепочка цветов (2..∞) + быстрые инструменты (волна 1) */}
           {mountStage >= 1 ? (
-            <section className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3">
+            <section
+              className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3"
+              style={{ contain: 'layout style' }}
+            >
               <div className="flex items-center justify-between gap-2">
-                <p className="tabular-nums text-[13px] font-semibold text-ink">
-                  Палитра ({colors.length}/10)
+                <p
+                  data-testid="studio-color-count"
+                  className="tabular-nums text-[13px] font-semibold text-ink"
+                >
+                  Палитра · {colors.length} цв.
                 </p>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    data-testid="studio-harmony-button"
-                    onClick={handleGenerateHarmony}
-                    className="pressable inline-flex h-7 items-center gap-1 rounded-[7px] bg-accent-soft px-2 text-[12px] font-semibold text-accent-bright"
-                  >
-                    <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    Гармония
-                  </button>
-                  <button
-                    type="button"
                     data-testid="studio-step-dup"
-                    disabled={colors.length >= 10}
                     aria-label="Дублировать выбранный цвет"
                     onClick={() => onDuplicateColorStep(safeIdx)}
-                    className="pressable flex h-7 w-7 items-center justify-center rounded-[7px] border border-line bg-surface text-ink-muted disabled:opacity-30"
+                    className="pressable flex h-7 w-7 items-center justify-center rounded-[7px] border border-line bg-surface text-ink-muted"
                   >
                     <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -237,7 +271,12 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 py-0.5">
+              {/* Компактная прокручиваемая сетка шагов — спокойно вмещает 20..100+ цветов без перегруза */}
+              <div
+                data-testid="studio-color-grid"
+                className="flex max-h-[126px] flex-wrap items-center gap-1.5 overflow-y-auto py-1 pr-0.5"
+                style={{ contain: 'layout style' }}
+              >
                 {colors.map((hex, idx) => {
                   const isSel = idx === safeIdx;
                   return (
@@ -248,22 +287,69 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
                       aria-label={`Шаг ${idx + 1}: ${hex}`}
                       aria-pressed={isSel}
                       onClick={() => onSelectColorStep(idx)}
-                      className={`pressable h-8 w-8 rounded-full ${
+                      className={`pressable relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
                         isSel ? 'ring-2 ring-ink ring-offset-2 ring-offset-surface-2' : ''
                       }`}
                       style={{ backgroundColor: hex }}
-                    />
+                    >
+                      {colors.length >= 10 && isSel ? (
+                        <span className="tabular-nums text-[10px] font-bold text-black/80">
+                          {idx + 1}
+                        </span>
+                      ) : null}
+                    </button>
                   );
                 })}
-                {colors.length < 10 ? (
+                <button
+                  type="button"
+                  data-testid="studio-add-color"
+                  aria-label="Добавить цвет"
+                  onClick={onAddColorStep}
+                  className="pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-strong text-ink-muted"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+
+              {/* Быстрые массовые действия: Гармония / +4 оттенка / Из свотчей / До 2 */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="studio-harmony-button"
+                  onClick={handleGenerateHarmony}
+                  className="pressable inline-flex h-7 items-center gap-1 rounded-[7px] bg-accent-soft px-2 text-[12px] font-semibold text-accent-bright"
+                >
+                  <Sparkles className="h-3 w-3" aria-hidden="true" />
+                  Гармония
+                </button>
+                <button
+                  type="button"
+                  data-testid="studio-extend-harmony-button"
+                  onClick={handleAppendHarmony}
+                  className="pressable inline-flex h-7 items-center gap-1 rounded-[7px] border border-line bg-surface px-2 text-[12px] font-medium text-ink"
+                >
+                  <Plus className="h-3 w-3 text-accent-bright" aria-hidden="true" />4 оттенка
+                </button>
+                {customSwatchHexes.length >= 2 ? (
                   <button
                     type="button"
-                    data-testid="studio-add-color"
-                    aria-label="Добавить цвет"
-                    onClick={onAddColorStep}
-                    className="pressable flex h-8 w-8 items-center justify-center rounded-full border border-dashed border-line-strong text-ink-muted"
+                    data-testid="studio-import-swatches-button"
+                    onClick={handleImportSwatches}
+                    className="pressable inline-flex h-7 items-center gap-1 rounded-[7px] border border-line bg-surface px-2 text-[12px] font-medium text-ink-muted"
                   >
-                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <Palette className="h-3 w-3" aria-hidden="true" />
+                    Из свотчей
+                  </button>
+                ) : null}
+                {colors.length > 2 ? (
+                  <button
+                    type="button"
+                    data-testid="studio-trim-two-button"
+                    onClick={handleTrimToTwo}
+                    className="pressable ml-auto inline-flex h-7 items-center gap-1 rounded-[7px] border border-line bg-surface px-2 text-[12px] font-medium text-ink-muted"
+                  >
+                    <Eraser className="h-3 w-3" aria-hidden="true" />
+                    До 2
                   </button>
                 ) : null}
               </div>
@@ -309,14 +395,14 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
             </section>
           ) : null}
 
-          {/* 4. Регуляторы Темп / Глубина (волна 2) */}
+          {/* 4. Регуляторы Темп (до 30 с) / Глубина (волна 2) */}
           {mountStage >= 2 ? (
             <section className="space-y-3" style={{ contain: 'layout style' }}>
               <PrecisionSlider
                 label="Темп эффекта"
                 value={stepSeconds}
-                min={0.3}
-                max={15}
+                min={MIN_DYNAMIC_STEP_SECONDS}
+                max={MAX_DYNAMIC_STEP_SECONDS}
                 step={0.1}
                 formatValue={(v) => `${v.toFixed(1)} с`}
                 testId="studio-tempo-slider"
@@ -439,6 +525,9 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
                           />
                           <span className="truncate text-[13px] font-medium text-ink">
                             {preset.name}
+                          </span>
+                          <span className="tabular-nums shrink-0 text-[11.5px] text-ink-subtle">
+                            {preset.colors.length} цв.
                           </span>
                         </button>
                         <button

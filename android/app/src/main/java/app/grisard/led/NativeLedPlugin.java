@@ -240,6 +240,7 @@ public class NativeLedPlugin extends Plugin {
         obj.put("reconnectAttempt", snap.reconnectAttempt);
         obj.put("recoveriesCount", snap.recoveriesCount);
         obj.put("writeTimeouts", snap.writeTimeouts);
+        obj.put("adaptiveIntervalMs", snap.adaptiveIntervalMs);
         if (snap.lastError != null) obj.put("lastError", snap.lastError);
         return obj;
     }
@@ -425,7 +426,8 @@ public class NativeLedPlugin extends Plugin {
             call.getString("calProfile", "grisard-rgb"),
             call.getInt("balR", 100),
             call.getInt("balG", 100),
-            call.getInt("balB", 100)
+            call.getInt("balB", 100),
+            call.getString("streamSmoothness", "ultra")
         );
         call.resolve();
     }
@@ -535,6 +537,20 @@ public class NativeLedPlugin extends Plugin {
             int b = call.getInt("b", 64);
             int br = call.getInt("brightness", 82);
             LedBackgroundService.getBleController(ctx).sendColorPriority(r, g, b, br);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void sendAtomicRgb(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            int r = call.getInt("r", 245);
+            int g = call.getInt("g", 146);
+            int b = call.getInt("b", 64);
+            int br = call.getInt("brightness", 82);
+            boolean isFinal = call.getBoolean("isFinal", false);
+            LedBackgroundService.getBleController(ctx).sendAtomicStreamFrame(r, g, b, br, 1, isFinal);
         }
         call.resolve();
     }
@@ -692,7 +708,13 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("floor"),
             call.getInt("cooldownMs"),
             call.getInt("baseBrightness"),
-            parseRgbList(call.getArray("palette"))
+            parseRgbList(call.getArray("palette")),
+            call.getString("baseKind"),
+            parseRgbList(call.getArray("dynamicColors")),
+            call.getString("dynamicStyle"),
+            call.getDouble("dynamicStepSeconds"),
+            call.getInt("dynamicDepth"),
+            call.getString("backdropLabel")
         );
         call.resolve();
     }
@@ -751,13 +773,19 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("sensitivity", 62),
             call.getString("focus", "balance"),
             call.getInt("punch", 60),
-            call.getInt("floor", 22),
+            call.getInt("floor", 18),
             call.getInt("cooldownMs", 145),
             r,
             g,
             b,
             call.getInt("baseBrightness", 82),
-            parseRgbList(call.getArray("palette"))
+            parseRgbList(call.getArray("palette")),
+            call.getString("baseKind", "color"),
+            parseRgbList(call.getArray("dynamicColors")),
+            call.getString("dynamicStyle", "crossfade"),
+            call.getDouble("dynamicStepSeconds", 4.0),
+            call.getInt("dynamicDepth", 74),
+            call.getString("backdropLabel", "")
         );
     }
 

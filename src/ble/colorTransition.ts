@@ -1,9 +1,13 @@
 import { clampByte, clampPercent } from './channelOrder';
-import type { RgbColor, TransitionSpeedMode } from './types';
+import type { FloatRgb, RgbColor, TransitionSpeedMode } from './types';
 
 export interface TransitionFrame {
   color: RgbColor;
+  /** Дробный цвет до финального округления для атомарного BLE-кодека */
+  colorFloat: FloatRgb;
   brightness: number;
+  /** Дробная яркость 0..100 для бархатного затухания без ступенек */
+  brightnessFloat: number;
   isFinal: boolean;
 }
 
@@ -12,16 +16,17 @@ export interface TransitionCallbacks {
   onComplete?: () => void;
 }
 
-const STEP_MS = 45;
+/** Высокочастотный шаг переходов (~31 Гц) для «жидкой» плавности без видимых рывков */
+const STEP_MS = 32;
 
 export function getTransitionDurationMs(speed: TransitionSpeedMode): number {
   switch (speed) {
     case 'instant':
       return 0;
     case 'fast':
-      return 200;
+      return 240;
     case 'smooth':
-      return 400;
+      return 600;
   }
 }
 
@@ -30,13 +35,13 @@ function srgbToLin(v255: number): number {
   return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
 }
 
-function linToSrgb(lin: number): number {
+function linToSrgbFloat(lin: number): number {
   const c = Math.max(0, Math.min(1, lin));
   const s = c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055;
-  return clampByte(s * 255);
+  return Math.max(0, Math.min(255, s * 255));
 }
 
-function rgbToOklab(rgb: RgbColor): [number, number, number] {
+export function rgbToOklab(rgb: FloatRgb): [number, number, number] {
   const r = srgbToLin(rgb.r);
   const g = srgbToLin(rgb.g);
   const b = srgbToLin(rgb.b);
@@ -50,7 +55,7 @@ function rgbToOklab(rgb: RgbColor): [number, number, number] {
   ];
 }
 
-function oklabToRgb(L: number, a: number, b: number): RgbColor {
+export function oklabToRgbFloat(L: number, a: number, b: number): FloatRgb {
   const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
   const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
   const s_ = L - 0.0894841775 * a - 1.291485548 * b;
@@ -58,36 +63,98 @@ function oklabToRgb(L: number, a: number, b: number): RgbColor {
   const m = m_ * m_ * m_;
   const s = s_ * s_ * s_;
   return {
-    r: linToSrgb(+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
-    g: linToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-    b: linToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+    r: linToSrgbFloat(+4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    g: linToSrgbFloat(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    b: linToSrgbFloat(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
   };
 }
 
-/** Перцептивная интерполяция цвета в OKLab (без серой «ямы» посередине между синим и оранжевым) */
-export function interpolateOklabRgb(from: RgbColor, to: RgbColor, t: number): RgbColor {
+/** Дробная перцептивная интерполяция в OKLab без промежуточного округления */
+export function interpolateOklabFloat(from: FloatRgb, to: FloatRgb, t: number): FloatRgb {
   const u = Math.max(0, Math.min(1, t));
-  if (u <= 0) return { ...from };
-  if (u >= 1) return { ...to };
+  if (u <= 0) return { r: from.r, g: from.g, b: from.b };
+  if (u >= 1) return { r: to.r, g: to.g, b: to.b };
   const [L1, a1, b1] = rgbToOklab(from);
   const [L2, a2, b2] = rgbToOklab(to);
-  return oklabToRgb(L1 + (L2 - L1) * u, a1 + (a2 - a1) * u, b1 + (b2 - b1) * u);
+  return oklabToRgbFloat(L1 + (L2 - L1) * u, a1 + (a2 - a1) * u, b1 + (b2 - b1) * u);
 }
 
-/** Мягкая кривая cubic ease-out: старт быстрый и живой, финиш бархатный */
+/** Перцептивная интерполяция цвета в OKLab с округлением в байты (для UI и совместимости) */
+export function interpolateOklabRgb(from: RgbColor, to: RgbColor, t: number): RgbColor {
+  const f = interpolateOklabFloat(from, to, t);
+  return { r: clampByte(f.r), g: clampByte(f.g), b: clampByte(f.b) };
+}
+
+function catmullRom1D(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
+/**
+ * Замкнутый гладкий OKLab Catmull-Rom сплайн по кольцу цветов любой длины (2..N):
+ * — При `colors.length >= 3` обеспечивает C¹-непрерывность скорости и направления цвета
+ *   при прохождении каждого узлового цвета (включая границу замыкания `N-1 -> 0`) без «пауз» и изломов;
+ * — При `colors.length === 2` использует бархатную косинусную интерполяцию в OKLab.
+ */
+export function sampleOklabCatmullRomFloat(
+  colors: readonly FloatRgb[],
+  activeIndex: number,
+  t: number,
+): FloatRgb {
+  const len = colors.length;
+  if (len === 0) return { r: 245, g: 146, b: 64 };
+  if (len === 1) return { ...colors[0] };
+
+  const u = Math.max(0, Math.min(1, t));
+  const i1 = ((activeIndex % len) + len) % len;
+  const i2 = (i1 + 1) % len;
+
+  if (len === 2) {
+    const smooth = 0.5 - 0.5 * Math.cos(u * Math.PI);
+    return interpolateOklabFloat(colors[i1], colors[i2], smooth);
+  }
+
+  const i0 = (i1 - 1 + len) % len;
+  const i3 = (i2 + 1) % len;
+
+  const p0 = rgbToOklab(colors[i0]);
+  const p1 = rgbToOklab(colors[i1]);
+  const p2 = rgbToOklab(colors[i2]);
+  const p3 = rgbToOklab(colors[i3]);
+
+  const L = Math.max(0, Math.min(1, catmullRom1D(p0[0], p1[0], p2[0], p3[0], u)));
+  const a = catmullRom1D(p0[1], p1[1], p2[1], p3[1], u);
+  const b = catmullRom1D(p0[2], p1[2], p2[2], p3[2], u);
+
+  return oklabToRgbFloat(L, a, b);
+}
+
+/** Мягкая кривая cubic ease-out */
 export function easeOutCubic(t: number): number {
   const u = Math.max(0, Math.min(1, t));
   return 1 - (1 - u) ** 3;
 }
 
+/** Бархатная S-кривая ease-in-out для длинных переходов */
+export function easeInOutCubic(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2;
+}
+
 /**
- * Движок плавных программных переходов цвета и яркости по BLE:
- * — Дискретные смены (тап по кругу, свотч, сцена) плавно перетекают в OKLab за 200–400 мс с шагом ~45 мс;
- * — Новый тап или драг немедленно перехватывает переход с текущей промежуточной точки без рывков;
- * — Поддерживает мягкое затухание перед выключением питания (~280 мс) и мягкое разгорание при включении.
+ * Движок «жидких» программных переходов цвета и яркости по BLE v1.7.0:
+ * — 31 Гц OKLab-интерполяция с дробной точностью до финального байта;
+ * — Быстрый перехват с текущей промежуточной точки при новом тапе или драге пальца.
  */
 export class ColorTransitionEngine {
-  private currentColor: RgbColor = { r: 235, g: 132, b: 52 };
+  private currentColor: FloatRgb = { r: 235, g: 132, b: 52 };
   private currentBrightness = 82;
   private timer: ReturnType<typeof setInterval> | null = null;
   private onCompleteCb: (() => void) | null = null;
@@ -99,16 +166,19 @@ export class ColorTransitionEngine {
 
   getCurrentState(): { color: RgbColor; brightness: number } {
     return {
-      color: { ...this.currentColor },
-      brightness: this.currentBrightness,
+      color: {
+        r: clampByte(this.currentColor.r),
+        g: clampByte(this.currentColor.g),
+        b: clampByte(this.currentColor.b),
+      },
+      brightness: clampPercent(this.currentBrightness, 0, 100),
     };
   }
 
-  /** Немедленно фиксирует состояние (при перехвате драгом пальца) и прерывает активный переход */
   snap(color: RgbColor, brightness: number): void {
     this.cancel();
-    this.currentColor = { ...color };
-    this.currentBrightness = clampPercent(brightness, 1, 100);
+    this.currentColor = { r: color.r, g: color.g, b: color.b };
+    this.currentBrightness = Math.max(0, Math.min(100, brightness));
   }
 
   isRunning(): boolean {
@@ -123,10 +193,6 @@ export class ColorTransitionEngine {
     this.onCompleteCb = null;
   }
 
-  /**
-   * Плавно переводит ленту из текущего цвета/яркости в целевой за `durationMs`.
-   * Если `durationMs <= 0` или разница минимальна — отправляет 1 финальный кадр мгновенно.
-   */
   transitionTo(
     targetColor: RgbColor,
     targetBrightness: number,
@@ -140,7 +206,7 @@ export class ColorTransitionEngine {
       g: clampByte(targetColor.g),
       b: clampByte(targetColor.b),
     };
-    const endBr = clampPercent(targetBrightness, 1, 100);
+    const endBr = Math.max(0, Math.min(100, targetBrightness));
 
     const startColor = { ...this.currentColor };
     const startBr = this.currentBrightness;
@@ -152,30 +218,48 @@ export class ColorTransitionEngine {
     );
     const brDelta = Math.abs(endBr - startBr);
 
-    if (durationMs <= 0 || (colorDelta <= 3 && brDelta <= 1)) {
-      this.currentColor = endColor;
+    if (durationMs <= 0 || (colorDelta <= 1.5 && brDelta <= 0.5)) {
+      this.currentColor = { ...endColor };
       this.currentBrightness = endBr;
-      callbacks.onFrame({ color: endColor, brightness: endBr, isFinal: true });
+      callbacks.onFrame({
+        color: endColor,
+        colorFloat: { ...endColor },
+        brightness: clampPercent(endBr, 0, 100),
+        brightnessFloat: endBr,
+        isFinal: true,
+      });
       callbacks.onComplete?.();
       return;
     }
 
     const startedAt = this.nowFn();
     this.onCompleteCb = callbacks.onComplete ?? null;
+    const useSmoothS = durationMs >= 450;
 
     const tick = () => {
       const elapsed = this.nowFn() - startedAt;
       const rawT = Math.min(1, Math.max(0, elapsed / durationMs));
-      const eased = easeOutCubic(rawT);
+      const eased = useSmoothS ? easeInOutCubic(rawT) : easeOutCubic(rawT);
 
-      const frameColor = rawT >= 1 ? endColor : interpolateOklabRgb(startColor, endColor, eased);
-      const frameBr = rawT >= 1 ? endBr : clampPercent(startBr + (endBr - startBr) * eased, 1, 100);
+      const frameFloat =
+        rawT >= 1 ? { ...endColor } : interpolateOklabFloat(startColor, endColor, eased);
+      const frameBrFloat = rawT >= 1 ? endBr : startBr + (endBr - startBr) * eased;
 
-      this.currentColor = frameColor;
-      this.currentBrightness = frameBr;
+      this.currentColor = frameFloat;
+      this.currentBrightness = frameBrFloat;
 
       const isFinal = rawT >= 1;
-      callbacks.onFrame({ color: frameColor, brightness: frameBr, isFinal });
+      callbacks.onFrame({
+        color: {
+          r: clampByte(frameFloat.r),
+          g: clampByte(frameFloat.g),
+          b: clampByte(frameFloat.b),
+        },
+        colorFloat: frameFloat,
+        brightness: clampPercent(frameBrFloat, 0, 100),
+        brightnessFloat: frameBrFloat,
+        isFinal,
+      });
 
       if (isFinal) {
         const done = this.onCompleteCb;
@@ -184,7 +268,6 @@ export class ColorTransitionEngine {
       }
     };
 
-    // Первый промежуточный кадр отправляем через 1 интервал (чтобы не тратить стартовый кадр на t=0)
     this.timer = setInterval(tick, STEP_MS);
   }
 }

@@ -253,6 +253,28 @@ export function buildColorPacket(
   }
 }
 
+/**
+ * Атомарный RGB-пакет v1.7.0 (один пакет за кадр — 0 двойного моргания и вдвое выше реальный FPS!):
+ * Принимает уже финальные предмасштабированные байты (после дробного расчёта `RGB × brightness`),
+ * поэтому НЕ выполняет повторного масштабирования яркости для Triones/Zengge и НЕ шлёт отдельный
+ * пакет яркости для ELK-BLEDOM (аппаратная яркость ELK фиксируется на 100% один раз при старте потока).
+ */
+export function buildAtomicRgbPacket(
+  protocol: ProtocolId,
+  finalBytesRgb: RgbColor,
+  channelOrder: ChannelOrder,
+): number[] {
+  const [c1, c2, c3] = reorderChannels(finalBytesRgb, channelOrder);
+  switch (protocol) {
+    case 'elk-bledom':
+      return [0x7e, 0x00, 0x05, 0x03, c1, c2, c3, 0x00, 0xef];
+    case 'triones':
+      return [0x56, c1, c2, c3, 0x00, 0xf0, 0xaa];
+    case 'zengge':
+      return appendChecksum([0x31, c1, c2, c3, 0x00, 0xf0, 0x0f]);
+  }
+}
+
 export function buildBrightnessPacket(
   protocol: ProtocolId,
   rgb: RgbColor,

@@ -1,9 +1,7 @@
 import type { RgbColor } from './types';
 
 /**
- * Deadband-фильтр защиты дешёвого BLE-контроллера в музыкальном и динамическом режимах:
- * отбрасывает микроколебания (< 3.5% яркости или < 5 единиц RGB),
- * но всегда пропускает граничные переходы (0% полного затемнения в паузах, 1% и 100%).
+ * Классический deadband-фильтр (сохранён для обратной совместимости и тестов).
  */
 export class BleDeadbandFilter {
   private lastBrightness: number | null = null;
@@ -50,5 +48,46 @@ export class BleDeadbandFilter {
   reset(): void {
     this.lastBrightness = null;
     this.lastColor = null;
+  }
+}
+
+/**
+ * Байтово-точный deadband для атомарных RGB-пакетов v1.7.0:
+ * — В плавных переливах и переходах (`threshold = 1`): пропускает пакет ТОЛЬКО если итоговые байты
+ *   `R, G, B` абсолютно идентичны предыдущему кадру -> 0 искусственных ступенек!
+ * — В Музыке: во время бархатного спада после бита `threshold = 1`, в спокойном шуме `threshold = 2`,
+ *   при этом полный `0,0,0` (тёмная пауза) и пиковые значения всегда проходят без задержки.
+ */
+export class AtomicRgbDeadband {
+  private lastBytes: RgbColor | null = null;
+
+  shouldSend(nextBytes: RgbColor, threshold = 1, force = false): boolean {
+    if (force || this.lastBytes === null) {
+      this.lastBytes = { ...nextBytes };
+      return true;
+    }
+
+    const dr = Math.abs(nextBytes.r - this.lastBytes.r);
+    const dg = Math.abs(nextBytes.g - this.lastBytes.g);
+    const db = Math.abs(nextBytes.b - this.lastBytes.b);
+    const maxDelta = Math.max(dr, dg, db);
+
+    if (maxDelta === 0) return false;
+
+    const isZeroEdge =
+      nextBytes.r === 0 &&
+      nextBytes.g === 0 &&
+      nextBytes.b === 0 &&
+      (this.lastBytes.r !== 0 || this.lastBytes.g !== 0 || this.lastBytes.b !== 0);
+
+    if (maxDelta >= Math.max(1, threshold) || isZeroEdge) {
+      this.lastBytes = { ...nextBytes };
+      return true;
+    }
+    return false;
+  }
+
+  reset(): void {
+    this.lastBytes = null;
   }
 }

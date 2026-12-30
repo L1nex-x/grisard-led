@@ -11,12 +11,14 @@ import { bleManager, getReconnectDelayMs } from '../src/ble/BleManager';
 import { sampleCircadianFrame } from '../src/ble/circadianEngine';
 import { BleDeadbandFilter } from '../src/ble/deadband';
 import {
+  appendHarmonicSteps,
   BUILTIN_DYNAMIC_PRESETS,
   CustomDynamicEngine,
   DYNAMIC_STYLES,
   generateHarmonicPalette,
   sampleCustomDynamicFrame,
 } from '../src/ble/dynamicEngine';
+import { DEFAULT_APP_STATE, loadPersistedState, savePersistedState } from '../src/storage/storage';
 import {
   APP_VERSION,
   canInstallOtaUpdate,
@@ -26,7 +28,7 @@ import {
   normalizeSha256,
   parsePagesManifest,
 } from '../src/storage/updater';
-import { describeKelvin, kelvinToRgb, rgbToKelvinApprox } from '../src/utils/colorMath';
+import { describeKelvin, hexToRgb, kelvinToRgb, rgbToKelvinApprox } from '../src/utils/colorMath';
 import { extractDominantLightColors } from '../src/utils/photoPalette';
 import {
   computeNextScheduleOccurrence,
@@ -243,57 +245,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.6.0:
-//    — для установленного APK v1.5.0 (nativeSchema = '1.5.0') релиз v1.6.0 (minNativeVersion = '1.6.0')
+// 8. OTA-логика v1.7.0:
+//    — для установленного APK v1.6.0 (nativeSchema = '1.6.0') релиз v1.7.0 (minNativeVersion = '1.7.0')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.6.0 (1.6.0 -> 1.6.1) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.7.0 (1.7.0 -> 1.7.1) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.6.0');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.6.0');
-  assert.equal(cleanVersion('v1.6.0-rc1'), '1.6.0');
-  assert.equal(isNewerVersion('1.6.0', '1.5.0'), true);
-  assert.equal(isNewerVersion('1.6.0', '1.6.0'), false);
+  assert.equal(APP_VERSION, '1.7.0');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.7.0');
+  assert.equal(cleanVersion('v1.7.0-rc1'), '1.7.0');
+  assert.equal(isNewerVersion('1.7.0', '1.6.0'), true);
+  assert.equal(isNewerVersion('1.7.0', '1.7.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade160 = parsePagesManifest(
+  const nativeUpgrade170 = parsePagesManifest(
     {
-      version: '1.6.0',
+      version: '1.7.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.6.0',
+      minNativeVersion: '1.7.0',
     },
-    '1.5.0',
+    '1.6.0',
   );
-  assert.ok(nativeUpgrade160 !== null);
-  assert.equal(nativeUpgrade160.version, '1.6.0');
+  assert.ok(nativeUpgrade170 !== null);
+  assert.equal(nativeUpgrade170.version, '1.7.0');
   assert.equal(
-    nativeUpgrade160.requiresApkUpdate,
+    nativeUpgrade170.requiresApkUpdate,
     true,
-    '1.5.0 -> 1.6.0 MUST require APK install due to autonomous native Java core & AlarmManager',
+    '1.6.0 -> 1.7.0 MUST require APK install due to atomic 30-35Hz Java BLE core & native Music+Dynamic layer',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade160, true),
+    canInstallOtaUpdate(nativeUpgrade170, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta161 = parsePagesManifest(
+  const futureOta171 = parsePagesManifest(
     {
-      version: '1.6.1',
+      version: '1.7.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.6.0',
+      minNativeVersion: '1.7.0',
     },
-    '1.6.0',
+    '1.7.0',
   );
-  assert.ok(futureOta161 !== null);
-  assert.equal(futureOta161.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta161, true), true);
+  assert.ok(futureOta171 !== null);
+  assert.equal(futureOta171.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta171, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta161, false),
+    canInstallOtaUpdate(futureOta171, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -726,6 +728,163 @@ import {
   assert.equal(soonest?.schedule.id, 'b', '00:15 tomorrow must come before 07:30 tomorrow');
 }
 
+// 16. Безлимитные цвета в Динамике v1.7.0: 15, 25 и 50 цветов без обрезки до 10
+{
+  const makeHexChain = (count: number): string[] => {
+    let list = ['#FF3B14', '#14C4E8'];
+    let v = 0;
+    while (list.length < count) {
+      list = appendHarmonicSteps(list, v++);
+    }
+    return list.slice(0, count);
+  };
+
+  for (const count of [15, 25, 50]) {
+    const hexChain = makeHexChain(count);
+    assert.equal(hexChain.length, count);
+    const rgbChain = hexChain.map(hexToRgb);
+
+    // Проверяем O(1) доступ до последнего индекса (count - 1) и замыкание на 0
+    const nearEnd = sampleCustomDynamicFrame(
+      rgbChain,
+      'crossfade',
+      1.0,
+      (count - 1) * 1000 + 200,
+      85,
+      80,
+    );
+    assert.equal(
+      nearEnd.activeIndex,
+      count - 1,
+      `Chain of ${count} colors must reach index ${count - 1} without truncation`,
+    );
+    assert.equal(nearEnd.nextIndex, 0, 'Last index must wrap seamlessly back to 0');
+
+    // Проверка сохранения и загрузки через localStorage (мокаем window.localStorage в Node)
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, val: string) => store.set(k, val),
+      },
+    };
+    try {
+      savePersistedState({
+        ...DEFAULT_APP_STATE,
+        dynamicColors: hexChain,
+        savedDynamicPresets: [
+          {
+            id: `p-${count}`,
+            name: `Спектр ${count}`,
+            colors: hexChain,
+            style: 'crossfade',
+            stepSeconds: 24.0,
+            depth: 80,
+            brightness: 88,
+          },
+        ],
+      });
+      const loaded = loadPersistedState();
+      assert.equal(
+        loaded.dynamicColors.length,
+        count,
+        `Storage must preserve all ${count} dynamic colors without slicing to 10`,
+      );
+      assert.equal(
+        loaded.savedDynamicPresets[0]?.colors.length,
+        count,
+        `Saved preset must preserve all ${count} colors`,
+      );
+      assert.equal(
+        loaded.savedDynamicPresets[0]?.stepSeconds,
+        24.0,
+        'Storage must support ultra-slow stepSeconds up to 30s',
+      );
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+}
+
+// 17. Наследование режима в Музыке v1.7.0: Динамика (14 цв., Перелив) -> Музыка (Пульс / Шаг / Разгон / Поток)
+{
+  bleManager.enableDemoMode();
+  const chain14 = [
+    '#FF2020',
+    '#FF6610',
+    '#FFBB10',
+    '#A0FF10',
+    '#10FF60',
+    '#10FFD0',
+    '#10B0FF',
+    '#1050FF',
+    '#6010FF',
+    '#C010FF',
+    '#FF10C0',
+    '#FF1060',
+    '#FFE0A0',
+    '#A0E0FF',
+  ];
+  const engine = new AudioEngine();
+  engine.updateRuntimeParams({
+    baseColor: { r: 255, g: 32, b: 32 },
+    baseBrightness: 85,
+    backdrop: {
+      sourceTab: 'dynamic',
+      kind: 'dynamic',
+      label: 'Спектр · 14 цв.',
+      color: { r: 255, g: 32, b: 32 },
+      brightness: 85,
+      dynamicColors: chain14,
+      dynamicStyle: 'crossfade',
+      dynamicStepSeconds: 2.0,
+      dynamicDepth: 80,
+      dynamicBrightness: 85,
+    },
+    dynamicLayer: {
+      colorsHex: chain14,
+      colorsRgb: chain14.map(hexToRgb),
+      style: 'crossfade',
+      stepSeconds: 2.0,
+      depth: 80,
+      brightness: 85,
+      label: 'Спектр',
+    },
+  });
+  engine.setBaseMode('inherit');
+  await engine.start('device', true);
+  assert.equal(engine.getSnapshot().backdropLabel, 'Спектр · 14 цв.');
+
+  // Проверяем все 4 подрежима поверх 14-цветного эффекта
+  for (const subMode of ['pulse', 'rhythm', 'boost', 'flow'] as const) {
+    engine.setSubMode(subMode);
+    const quiet = engine.computeLedTarget({ level: 0.1, envelope: 0.0 });
+    const hit = engine.computeLedTarget({ level: 0.9, envelope: 1.0 });
+    assert.ok(
+      hit.targetBrightness >= quiet.targetBrightness,
+      `${subMode} must respond positively to beat/energy`,
+    );
+  }
+
+  // Ручной тап по RGB-кругу фиксирует цвет и НЕ откатывается битом
+  engine.setSubMode('boost');
+  const picked = { r: 24, g: 130, b: 255 };
+  const tapRes = engine.setBaseColorImmediate(picked, true);
+  assert.equal(tapRes.switchedFromRhythm, true);
+  assert.equal(tapRes.switchedFromBackdrop, true);
+  assert.equal(engine.getSnapshot().baseMode, 'color');
+  assert.equal(engine.getSnapshot().subMode, 'pulse');
+  assert.deepEqual(engine.computeLedTarget({ level: 0.85, envelope: 1.0 }).activeColor, picked);
+
+  // Возврат к унаследованному эффекту в 1 тап
+  engine.setBaseMode('inherit');
+  assert.equal(engine.getSnapshot().baseMode, 'inherit');
+  assert.equal(engine.getSnapshot().backdropLabel, 'Спектр · 14 цв.');
+
+  engine.dispose();
+}
+
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), 7 Dynamic Algorithms, Music RGB Wheel Fix, Weekly Schedules, Background Audio/Dynamic & OTA v1.6.0 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors (15/25/50), Music Inheritance (4 modes), Weekly Schedules & OTA v1.7.0 tests passed',
 );

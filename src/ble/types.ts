@@ -13,6 +13,15 @@ export interface RgbColor {
   b: number;
 }
 
+/** Дробный RGB (0..255 float) — хранит точность до самого последнего округления перед BLE-пакетом */
+export interface FloatRgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+export type StreamSmoothnessMode = 'standard' | 'ultra' | 'adaptive';
+
 export type LedCalibrationProfile = 'grisard-rgb' | 'discrete-2835' | 'raw';
 
 export interface LedRgbBalance {
@@ -38,9 +47,10 @@ export type DynamicTransitionStyle =
 export interface CustomDynamicPreset {
   id: string;
   name: string;
-  colors: string[]; // 2..10 HEX
+  /** Цепочка HEX-цветов (от 2 и без верхнего лимита) */
+  colors: string[];
   style: DynamicTransitionStyle;
-  /** Секунд на один шаг цвета (0.3..15.0) */
+  /** Секунд на один шаг цвета (0.3..30.0) */
   stepSeconds: number;
   /** Глубина / контраст алгоритма (0..100) */
   depth?: number;
@@ -108,4 +118,8 @@ export interface BleStateSnapshot {
   recoveriesCount: number;
   /** Счётчик таймаутов записи BLE (защита от дедлока GATT) */
   writeTimeouts: number;
+  /** Текущий адаптивный шаг BLE-очереди, мс */
+  adaptiveIntervalMs: number;
+  /** Выбранный профиль плавности потока */
+  streamSmoothness: StreamSmoothnessMode;
 }

@@ -89,6 +89,7 @@ public final class NativeBleController {
         public final int reconnectAttempt;
         public final int recoveriesCount;
         public final int writeTimeouts;
+        public final int adaptiveIntervalMs;
         @Nullable
         public final String lastError;
 
@@ -102,6 +103,7 @@ public final class NativeBleController {
             int reconnectAttempt,
             int recoveriesCount,
             int writeTimeouts,
+            int adaptiveIntervalMs,
             @Nullable String lastError
         ) {
             this.status = status;
@@ -113,11 +115,11 @@ public final class NativeBleController {
             this.reconnectAttempt = reconnectAttempt;
             this.recoveriesCount = recoveriesCount;
             this.writeTimeouts = writeTimeouts;
+            this.adaptiveIntervalMs = adaptiveIntervalMs;
             this.lastError = lastError;
         }
     }
 
-    private static final long THROTTLE_MS = 48L;
     private static final long WRITE_TIMEOUT_MS = 500L;
     private static final int MAX_WRITE_FAILS = 3;
     private static final long KEEP_ALIVE_INTERVAL_MS = 18000L;
@@ -163,6 +165,17 @@ public final class NativeBleController {
     private volatile int calBalR = 100;
     private volatile int calBalG = 100;
     private volatile int calBalB = 100;
+    private volatile String streamSmoothness = "ultra"; // standard | ultra | adaptive
+
+    // Adaptive Frame Pacing (28..54 мс в зависимости от профиля и реального RTT записей GATT)
+    private volatile long minThrottleMs = 32L;
+    private volatile long maxThrottleMs = 52L;
+    private volatile long currentThrottleMs = 32L;
+    private volatile boolean adaptivePacingEnabled = true;
+    private double emaWriteRttMs = 14.0;
+    private int fastWriteStreak = 0;
+    private long currentWriteStartedAtMs = 0L;
+    private volatile boolean elkFullScaleArmed = false;
 
     private volatile Integer lastRssi = null;
     private volatile String lastError = null;
@@ -193,11 +206,10 @@ public final class NativeBleController {
     private ScanCallback activeScanCallback;
     private final Map<String, ScannedDevice> scannedMap = new LinkedHashMap<>();
 
-    // Deadband для потоковых кадров (сбрасывается при смене цвета/реконнекте)
-    private int lastStreamBr = -1;
-    private int lastStreamR = -1;
-    private int lastStreamG = -1;
-    private int lastStreamB = -1;
+    // Байтово-точный deadband для атомарных потоковых кадров (0 искусственных ступенек!)
+    private int lastAtomicR = -1;
+    private int lastAtomicG = -1;
+    private int lastAtomicB = -1;
 
     public NativeBleController(Context ctx) {
         this.appCtx = ctx.getApplicationContext();
@@ -216,6 +228,36 @@ public final class NativeBleController {
         calBalG = LedNativePrefs.getCalBalG(appCtx);
         calBalB = LedNativePrefs.getCalBalB(appCtx);
         detectedProtocol = LedNativePrefs.getLastProtocol(appCtx);
+        applySmoothnessMode(LedNativePrefs.getStreamSmoothness(appCtx));
+    }
+
+    private void applySmoothnessMode(@Nullable String mode) {
+        String s = "standard".equals(mode) || "adaptive".equals(mode) ? mode : "ultra";
+        this.streamSmoothness = s;
+        synchronized (queueLock) {
+            if ("standard".equals(s)) {
+                minThrottleMs = 50L;
+                maxThrottleMs = 56L;
+                currentThrottleMs = 50L;
+                adaptivePacingEnabled = false;
+            } else if ("adaptive".equals(s)) {
+                minThrottleMs = 28L;
+                maxThrottleMs = 54L;
+                currentThrottleMs = 28L;
+                adaptivePacingEnabled = true;
+            } else {
+                // ultra (30 Гц по умолчанию с мягкой самозащитой до 52 мс)
+                minThrottleMs = 32L;
+                maxThrottleMs = 52L;
+                currentThrottleMs = 32L;
+                adaptivePacingEnabled = true;
+            }
+            fastWriteStreak = 0;
+        }
+    }
+
+    public int getCurrentThrottleMs() {
+        return (int) currentThrottleMs;
     }
 
     public void updateConfig(
@@ -224,7 +266,8 @@ public final class NativeBleController {
         String calProfile,
         int balR,
         int balG,
-        int balB
+        int balB,
+        @Nullable String streamSmoothness
     ) {
         this.protocolOverride = protocolOverride != null ? protocolOverride : "auto";
         this.channelOrder = channelOrder != null ? channelOrder : "RGB";
@@ -232,7 +275,19 @@ public final class NativeBleController {
         this.calBalR = Math.max(50, Math.min(100, balR));
         this.calBalG = Math.max(50, Math.min(100, balG));
         this.calBalB = Math.max(50, Math.min(100, balB));
-        LedNativePrefs.saveConfig(appCtx, this.protocolOverride, this.channelOrder, this.calProfile, this.calBalR, this.calBalG, this.calBalB);
+        if (streamSmoothness != null && !streamSmoothness.isEmpty()) {
+            applySmoothnessMode(streamSmoothness);
+        }
+        LedNativePrefs.saveConfig(
+            appCtx,
+            this.protocolOverride,
+            this.channelOrder,
+            this.calProfile,
+            this.calBalR,
+            this.calBalG,
+            this.calBalB,
+            this.streamSmoothness
+        );
         emitState();
     }
 
@@ -257,11 +312,13 @@ public final class NativeBleController {
             reconnectAttempt,
             recoveriesCount,
             writeTimeouts,
+            (int) currentThrottleMs,
             lastError
         );
     }
 
     public void setStreamActive(boolean active) {
+        boolean prev = this.streamActive;
         this.streamActive = active;
         synchronized (gattLock) {
             if (gatt != null && "connected".equals(status) && hasConnectPerm()) {
@@ -274,13 +331,30 @@ public final class NativeBleController {
                 }
             }
         }
+        if (active && !prev) {
+            armElkFullScaleForAtomicStream();
+        } else if (!active && prev) {
+            elkFullScaleArmed = false;
+        }
+    }
+
+    /**
+     * Для ELK-BLEDOM один раз выставляет аппаратную яркость 100%, чтобы потоковые кадры
+     * шли одним атомарным RGB-пакетом (вдвое выше FPS, 0 двойного моргания).
+     */
+    public void armElkFullScaleForAtomicStream() {
+        if (elkFullScaleArmed) return;
+        String proto = getEffectiveProtocol();
+        if (!"elk-bledom".equals(proto)) return;
+        elkFullScaleArmed = true;
+        byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, 255, 255, 255, 100, channelOrder);
+        enqueuePacket(brPkt, true);
     }
 
     public void resetStreamDeadband() {
-        lastStreamBr = -1;
-        lastStreamR = -1;
-        lastStreamG = -1;
-        lastStreamB = -1;
+        lastAtomicR = -1;
+        lastAtomicG = -1;
+        lastAtomicB = -1;
     }
 
     private boolean hasConnectPerm() {
@@ -828,26 +902,60 @@ public final class NativeBleController {
         }
     }
 
-    /** Приоритетная отправка цвета (из RGB-круга / свотча) — НИКОГДА не перетирается стримом яркости! */
+    /** Приоритетная отправка цвета (из RGB-круга / свотча) — НИКОГДА не перетирается стримом! */
     public void sendColorPriority(int r, int g, int b, int brightnessPct) {
+        elkFullScaleArmed = false;
         LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, brightnessPct));
         int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
         byte[] pkt = LedProtocolCodec.buildColorPacket(getEffectiveProtocol(), cal[0], cal[1], cal[2], brightnessPct, channelOrder);
-        lastStreamR = r;
-        lastStreamG = g;
-        lastStreamB = b;
+        resetStreamDeadband();
+        enqueuePacket(pkt, true);
+    }
+
+    /** Приоритетный атомарный RGB-пакет для мгновенной смены цвета прямо во время Музыки */
+    public void sendAtomicColorPriority(double rFloat, double gFloat, double bFloat, double brightnessPct) {
+        armElkFullScaleForAtomicStream();
+        LedNativePrefs.saveColorAndBrightness(
+            appCtx,
+            LedProtocolCodec.clampByte(rFloat),
+            LedProtocolCodec.clampByte(gFloat),
+            LedProtocolCodec.clampByte(bFloat),
+            Math.max(1, LedProtocolCodec.clampPercent(brightnessPct, 1, 100))
+        );
+        int[] bytesRgb = LedProtocolCodec.calibrateAtomicStreamBytes(
+            rFloat,
+            gFloat,
+            bFloat,
+            calProfile,
+            calBalR,
+            calBalG,
+            calBalB,
+            brightnessPct
+        );
+        lastAtomicR = bytesRgb[0];
+        lastAtomicG = bytesRgb[1];
+        lastAtomicB = bytesRgb[2];
+        byte[] pkt = LedProtocolCodec.buildAtomicRgbPacket(
+            getEffectiveProtocol(),
+            bytesRgb[0],
+            bytesRgb[1],
+            bytesRgb[2],
+            channelOrder
+        );
         enqueuePacket(pkt, true);
     }
 
     public void sendBrightnessPriority(int r, int g, int b, int brightnessPct) {
+        elkFullScaleArmed = false;
         LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, brightnessPct));
         int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
         byte[] pkt = LedProtocolCodec.buildBrightnessPacket(getEffectiveProtocol(), cal[0], cal[1], cal[2], brightnessPct, channelOrder);
-        lastStreamBr = brightnessPct;
+        resetStreamDeadband();
         enqueuePacket(pkt, true);
     }
 
     public void sendHardwareMode(String mode, int speedPct, int r, int g, int b, int brightnessPct) {
+        elkFullScaleArmed = false;
         int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
         byte[] pkt = LedProtocolCodec.buildHardwareModePacket(getEffectiveProtocol(), mode, speedPct, cal[0], cal[1], cal[2], brightnessPct, channelOrder);
         enqueuePacket(pkt, true);
@@ -858,37 +966,67 @@ public final class NativeBleController {
         enqueuePacket(pkt, false);
     }
 
-    /** Потоковый кадр для автономной Музыки / Динамики с встроенным deadband */
-    public void sendStreamFrame(int r, int g, int b, int brightnessPct, boolean includeColor, boolean force) {
-        int br = LedProtocolCodec.clampPercent(brightnessPct, 0, 100);
-        boolean colorChanged = force ||
-            lastStreamR < 0 ||
-            Math.max(Math.abs(r - lastStreamR), Math.max(Math.abs(g - lastStreamG), Math.abs(b - lastStreamB))) >= 5;
-        boolean brEdge = (br == 0 || br == 1 || br == 100) && br != lastStreamBr;
-        boolean brChanged = force || lastStreamBr < 0 || Math.abs(br - lastStreamBr) >= 3 || brEdge;
+    /**
+     * Атомарный 1-пакетный кадр для «жидкой» Динамики, Музыки и переходов (v1.7.0):
+     * — Дробный расчёт `RGB × brightness` через `calibrateAtomicStreamBytes` (smooth toe + gamma);
+     * — Ровно 1 пакет за кадр на всех протоколах (ELK-BLEDOM, Triones, Zengge);
+     * — `deadbandThreshold = 1` для Динамики и бархатного спада бита (пропускает ТОЛЬКО идентичные байты!).
+     */
+    public boolean sendAtomicStreamFrame(
+        double rFloat,
+        double gFloat,
+        double bFloat,
+        double brightnessPct,
+        int deadbandThreshold,
+        boolean force
+    ) {
+        armElkFullScaleForAtomicStream();
+        int[] bytesRgb = LedProtocolCodec.calibrateAtomicStreamBytes(
+            rFloat,
+            gFloat,
+            bFloat,
+            calProfile,
+            calBalR,
+            calBalG,
+            calBalB,
+            brightnessPct
+        );
 
-        if (!colorChanged && !brChanged) return;
+        int outR = bytesRgb[0];
+        int outG = bytesRgb[1];
+        int outB = bytesRgb[2];
 
-        int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
-        String proto = getEffectiveProtocol();
-
-        if (includeColor && colorChanged) {
-            lastStreamR = r;
-            lastStreamG = g;
-            lastStreamB = b;
-            byte[] cPkt = LedProtocolCodec.buildColorPacket(proto, cal[0], cal[1], cal[2], br, channelOrder);
-            enqueuePacket(cPkt, force);
-            if (!"elk-bledom".equals(proto)) {
-                lastStreamBr = br;
-                return;
+        if (!force && lastAtomicR >= 0) {
+            int maxDelta = Math.max(
+                Math.abs(outR - lastAtomicR),
+                Math.max(Math.abs(outG - lastAtomicG), Math.abs(outB - lastAtomicB))
+            );
+            if (maxDelta == 0) return false;
+            boolean isZeroEdge = (outR == 0 && outG == 0 && outB == 0) &&
+                (lastAtomicR != 0 || lastAtomicG != 0 || lastAtomicB != 0);
+            if (maxDelta < Math.max(1, deadbandThreshold) && !isZeroEdge) {
+                return false;
             }
         }
 
-        if (brChanged) {
-            lastStreamBr = br;
-            byte[] bPkt = LedProtocolCodec.buildBrightnessPacket(proto, cal[0], cal[1], cal[2], br, channelOrder);
-            enqueuePacket(bPkt, false);
-        }
+        lastAtomicR = outR;
+        lastAtomicG = outG;
+        lastAtomicB = outB;
+
+        byte[] pkt = LedProtocolCodec.buildAtomicRgbPacket(
+            getEffectiveProtocol(),
+            outR,
+            outG,
+            outB,
+            channelOrder
+        );
+        enqueuePacket(pkt, force);
+        return true;
+    }
+
+    /** Обратная совместимость: делегирует в атомарный 1-пакетный поток */
+    public void sendStreamFrame(int r, int g, int b, int brightnessPct, boolean includeColor, boolean force) {
+        sendAtomicStreamFrame(r, g, b, brightnessPct, 1, force);
     }
 
     // ==================== АНТИ-ДЕДЛОК ОЧЕРЕДЬ ЗАПИСИ ====================
@@ -927,8 +1065,9 @@ public final class NativeBleController {
         boolean hasPriority = pendingPriority != null;
         if (!hasPriority && pendingStream == null) return;
 
+        long throttle = currentThrottleMs;
         long elapsed = System.currentTimeMillis() - lastWriteAtMs;
-        if (hasPriority || elapsed >= THROTTLE_MS) {
+        if (hasPriority || elapsed >= throttle) {
             if (drainFuture != null) {
                 drainFuture.cancel(false);
                 drainFuture = null;
@@ -938,7 +1077,7 @@ public final class NativeBleController {
         }
 
         if (drainFuture == null) {
-            long wait = Math.max(1L, THROTTLE_MS - elapsed);
+            long wait = Math.max(1L, throttle - elapsed);
             drainFuture = exec.schedule(
                 () -> {
                     synchronized (queueLock) {
@@ -949,6 +1088,27 @@ public final class NativeBleController {
                 wait,
                 TimeUnit.MILLISECONDS
             );
+        }
+    }
+
+    private void adjustPacingLocked(long rttMs, boolean ok) {
+        if (!adaptivePacingEnabled) return;
+        if (!ok) {
+            fastWriteStreak = 0;
+            currentThrottleMs = Math.min(maxThrottleMs, currentThrottleMs + 8L);
+            return;
+        }
+        emaWriteRttMs = emaWriteRttMs * 0.72 + rttMs * 0.28;
+        if (rttMs > currentThrottleMs * 1.15 || emaWriteRttMs > currentThrottleMs * 0.92) {
+            fastWriteStreak = 0;
+            long target = Math.max(currentThrottleMs + 4L, (long) Math.ceil(emaWriteRttMs * 1.18));
+            currentThrottleMs = Math.min(maxThrottleMs, target);
+        } else if (currentThrottleMs > minThrottleMs) {
+            fastWriteStreak += 1;
+            if (fastWriteStreak >= 14 && emaWriteRttMs < currentThrottleMs * 0.74) {
+                fastWriteStreak = 0;
+                currentThrottleMs = Math.max(minThrottleMs, currentThrottleMs - 2L);
+            }
         }
     }
 
@@ -969,7 +1129,9 @@ public final class NativeBleController {
             writeInFlight = true;
             writeGen += 1;
             myGen = writeGen;
-            lastWriteAtMs = System.currentTimeMillis();
+            long now = System.currentTimeMillis();
+            lastWriteAtMs = now;
+            currentWriteStartedAtMs = now;
         }
 
         BluetoothGatt g;
@@ -1035,6 +1197,7 @@ public final class NativeBleController {
             writeGen += 1;
             writeTimeouts += 1;
             consecutiveWriteFails += 1;
+            adjustPacingLocked(WRITE_TIMEOUT_MS, false);
             if (consecutiveWriteFails >= MAX_WRITE_FAILS && !manualDisconnect) {
                 consecutiveWriteFails = 0;
                 triggerDrop = true;
@@ -1055,7 +1218,9 @@ public final class NativeBleController {
                 writeTimeoutFuture.cancel(false);
                 writeTimeoutFuture = null;
             }
+            long rttMs = Math.max(0L, System.currentTimeMillis() - currentWriteStartedAtMs);
             writeInFlight = false;
+            adjustPacingLocked(rttMs, ok);
             if (ok) {
                 consecutiveWriteFails = 0;
             } else {

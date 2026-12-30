@@ -1,25 +1,37 @@
 /**
- * Неубиваемая очередь защиты GATT-канала от перегрузки и дедлоков при 120 Гц драге и стриме музыки (v1.6.0):
- * — Два раздельных слота: `pendingPriority` (цвет / питание / финальный коммит) и `pending` (стрим яркости);
- *   потоковые кадры яркости музыки НИКОГДА не могут перетереть ожидающий пакет цвета из RGB-круга!
- * — Ограничивает частоту стрима до 1 пакета в `intervalMs` (~52 мс);
- * — Сериализует async-записи, чтобы Android BluetoothGatt не возвращал GATT_BUSY;
- * — Защищена жёстким таймаутом `timeoutMs` (~520 мс) с `generation`-меткой от зависших GATT-колбэков;
- * — Гарантирует немедленную отправку приоритетного пакета при `flush()`.
+ * Адаптивная анти-дедлок очередь защиты GATT-канала v1.7.0 (до 35 Гц при быстром контроллере):
+ * — Два раздельных слота: `pendingPriority` (цвет / питание / коммит) и `pending` (стрим);
+ * — Adaptive Frame Pacing: измеряет реальное время записи `sender` (EMA RTT).
+ *   Если контроллер отвечает быстро — держит целевые `28–32 мс` (~31–35 Гц).
+ *   Если возникают задержки или перегрузки — мягко поднимает шаг (`36 -> 44 -> 52 мс`),
+ *   а после серии чистых быстрых пакетов плавно возвращает обратно к максимуму;
+ * — Жёсткий анти-дедлок таймаут `timeoutMs` (~520 мс) с `generation`-меткой.
  */
 export interface BleThrottleQueueOptions {
-  /** Минимальный интервал между стримовыми пакетами, мс (по умолчанию 52) */
+  /** Базовый интервал между стримовыми пакетами, мс (по умолчанию 32) */
   intervalMs?: number;
+  /** Минимальный шаг при адаптивном ускорении, мс */
+  minIntervalMs?: number;
+  /** Максимальный шаг при откате из-за задержек GATT, мс */
+  maxIntervalMs?: number;
+  /** Включить адаптивный pacing по реальному RTT записей */
+  adaptive?: boolean;
   /** Жёсткий таймаут одного вызова sender, мс (по умолчанию 520) */
   timeoutMs?: number;
   /** Колбэк при срабатывании таймаута (получает число таймаутов подряд) */
   onTimeout?: (consecutiveTimeouts: number) => void;
+  /** Колбэк при изменении текущего адаптивного интервала */
+  onPacingChange?: (intervalMs: number) => void;
 }
 
 export class BleThrottleQueue<T> {
-  private readonly intervalMs: number;
+  private minIntervalMs: number;
+  private maxIntervalMs: number;
+  private currentIntervalMs: number;
+  private adaptive: boolean;
   private readonly timeoutMs: number;
   private readonly onTimeout?: (consecutiveTimeouts: number) => void;
+  private readonly onPacingChange?: (intervalMs: number) => void;
   private readonly sender: (payload: T) => Promise<void>;
 
   private pendingPriority: T | null = null;
@@ -27,23 +39,53 @@ export class BleThrottleQueue<T> {
   private inFlight = false;
   private inFlightGen = 0;
   private consecutiveTimeouts = 0;
+  private fastStreak = 0;
+  private emaRttMs = 12;
   private lastSentAt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     sender: (payload: T) => Promise<void>,
-    intervalOrOptions: number | BleThrottleQueueOptions = 50,
+    intervalOrOptions: number | BleThrottleQueueOptions = 32,
   ) {
     this.sender = sender;
     if (typeof intervalOrOptions === 'number') {
-      this.intervalMs = intervalOrOptions;
+      this.minIntervalMs = intervalOrOptions;
+      this.maxIntervalMs = Math.max(intervalOrOptions, 54);
+      this.currentIntervalMs = intervalOrOptions;
+      this.adaptive = false;
       this.timeoutMs = 520;
     } else {
-      this.intervalMs = intervalOrOptions.intervalMs ?? 52;
+      const base = intervalOrOptions.intervalMs ?? 32;
+      this.minIntervalMs = intervalOrOptions.minIntervalMs ?? base;
+      this.maxIntervalMs = Math.max(this.minIntervalMs, intervalOrOptions.maxIntervalMs ?? 54);
+      this.currentIntervalMs = Math.max(this.minIntervalMs, Math.min(this.maxIntervalMs, base));
+      this.adaptive = Boolean(intervalOrOptions.adaptive);
       this.timeoutMs = Math.max(30, intervalOrOptions.timeoutMs ?? 520);
       this.onTimeout = intervalOrOptions.onTimeout;
+      this.onPacingChange = intervalOrOptions.onPacingChange;
     }
+  }
+
+  /** Обновляет границы pacing (например, при переключении Стандарт 20 Гц / Ультра 30 Гц / Макс) */
+  setPacing(opts: { minMs: number; baseMs: number; maxMs: number; adaptive: boolean }): void {
+    this.minIntervalMs = Math.max(16, Math.round(opts.minMs));
+    this.maxIntervalMs = Math.max(this.minIntervalMs, Math.round(opts.maxMs));
+    this.adaptive = opts.adaptive;
+    const next = Math.max(
+      this.minIntervalMs,
+      Math.min(this.maxIntervalMs, Math.round(opts.baseMs)),
+    );
+    if (next !== this.currentIntervalMs) {
+      this.currentIntervalMs = next;
+      this.onPacingChange?.(this.currentIntervalMs);
+    }
+    this.fastStreak = 0;
+  }
+
+  getCurrentIntervalMs(): number {
+    return this.currentIntervalMs;
   }
 
   /** Ставит потоковое значение в троттлинговый слот (не затирает pendingPriority!) */
@@ -52,10 +94,7 @@ export class BleThrottleQueue<T> {
     this.schedule();
   }
 
-  /**
-   * Гарантированно отправляет приоритетное значение (цвет из круга / питание / финальный коммит)
-   * поверх стрима без ожидания троттлинга.
-   */
+  /** Гарантированно отправляет приоритетное значение поверх стрима без ожидания троттлинга */
   flush(payload?: T): void {
     if (payload !== undefined) {
       this.pendingPriority = payload;
@@ -70,13 +109,13 @@ export class BleThrottleQueue<T> {
     this.drain();
   }
 
-  /** Отменяет ожидающую отправку и сбрасывает зависшее состояние (при отключении/реконнекте) */
   clear(): void {
     this.pendingPriority = null;
     this.pending = null;
     this.inFlight = false;
     this.inFlightGen += 1;
     this.consecutiveTimeouts = 0;
+    this.fastStreak = 0;
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -95,6 +134,43 @@ export class BleThrottleQueue<T> {
     return this.pendingPriority !== null || this.pending !== null;
   }
 
+  private adjustPacingOnWrite(rttMs: number, ok: boolean): void {
+    if (!this.adaptive) return;
+    if (!ok) {
+      this.fastStreak = 0;
+      const bumped = Math.min(this.maxIntervalMs, this.currentIntervalMs + 8);
+      if (bumped !== this.currentIntervalMs) {
+        this.currentIntervalMs = bumped;
+        this.onPacingChange?.(this.currentIntervalMs);
+      }
+      return;
+    }
+
+    this.emaRttMs = this.emaRttMs * 0.72 + rttMs * 0.28;
+
+    if (rttMs > this.currentIntervalMs * 1.15 || this.emaRttMs > this.currentIntervalMs * 0.92) {
+      this.fastStreak = 0;
+      const target = Math.min(
+        this.maxIntervalMs,
+        Math.max(this.currentIntervalMs + 4, Math.ceil(this.emaRttMs * 1.18)),
+      );
+      if (target !== this.currentIntervalMs) {
+        this.currentIntervalMs = target;
+        this.onPacingChange?.(this.currentIntervalMs);
+      }
+    } else if (this.currentIntervalMs > this.minIntervalMs) {
+      this.fastStreak += 1;
+      if (this.fastStreak >= 14 && this.emaRttMs < this.currentIntervalMs * 0.74) {
+        this.fastStreak = 0;
+        const faster = Math.max(this.minIntervalMs, this.currentIntervalMs - 2);
+        if (faster !== this.currentIntervalMs) {
+          this.currentIntervalMs = faster;
+          this.onPacingChange?.(this.currentIntervalMs);
+        }
+      }
+    }
+  }
+
   private schedule(): void {
     if (this.inFlight || !this.hasPending()) return;
     if (this.pendingPriority !== null) {
@@ -102,12 +178,12 @@ export class BleThrottleQueue<T> {
       return;
     }
     const elapsed = Date.now() - this.lastSentAt;
-    if (elapsed >= this.intervalMs) {
+    if (elapsed >= this.currentIntervalMs) {
       this.drain();
       return;
     }
     if (this.timer === null) {
-      const waitMs = Math.max(1, this.intervalMs - elapsed);
+      const waitMs = Math.max(1, this.currentIntervalMs - elapsed);
       this.timer = setTimeout(() => {
         this.timer = null;
         this.drain();
@@ -132,7 +208,8 @@ export class BleThrottleQueue<T> {
     this.inFlight = true;
     this.inFlightGen += 1;
     const myGen = this.inFlightGen;
-    this.lastSentAt = Date.now();
+    const writeStartedAt = Date.now();
+    this.lastSentAt = writeStartedAt;
 
     this.clearWatchdog();
     this.watchdogTimer = setTimeout(() => {
@@ -141,6 +218,7 @@ export class BleThrottleQueue<T> {
       this.inFlight = false;
       this.inFlightGen += 1;
       this.consecutiveTimeouts += 1;
+      this.adjustPacingOnWrite(this.timeoutMs, false);
       this.onTimeout?.(this.consecutiveTimeouts);
       if (this.hasPending()) {
         this.schedule();
@@ -151,9 +229,11 @@ export class BleThrottleQueue<T> {
       .then(() => {
         if (this.inFlightGen !== myGen) return;
         this.consecutiveTimeouts = 0;
+        this.adjustPacingOnWrite(Math.max(0, Date.now() - writeStartedAt), true);
       })
       .catch(() => {
-        // Ошибки записи обрабатываются внутри sender, очередь не должна зависать
+        if (this.inFlightGen !== myGen) return;
+        this.adjustPacingOnWrite(this.currentIntervalMs * 1.5, false);
       })
       .finally(() => {
         if (this.inFlightGen !== myGen) return;

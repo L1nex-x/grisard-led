@@ -3,13 +3,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { audioEngine } from './audio/AudioEngine';
 import type {
   AudioSourceKind,
+  MusicBackdrop,
+  MusicBaseMode,
   MusicPaletteId,
   MusicSubMode,
   MusicTuningConfig,
 } from './audio/types';
 import { bleManager } from './ble/BleManager';
 import { sampleCircadianFrame } from './ble/circadianEngine';
-import { customDynamicEngine } from './ble/dynamicEngine';
+import { BUILTIN_DYNAMIC_PRESETS, customDynamicEngine, DYNAMIC_STYLES } from './ble/dynamicEngine';
 import { isNativeLedAvailable, NativeLed } from './ble/nativeLed';
 import type {
   BleDeviceInfo,
@@ -21,6 +23,7 @@ import type {
   LedRgbBalance,
   ProtocolSelection,
   RgbColor,
+  StreamSmoothnessMode,
   StripMode,
   TransitionSpeedMode,
 } from './ble/types';
@@ -186,24 +189,44 @@ export default function App() {
     };
   }, []);
 
-  // Синхронизация конфигурации BLE-движка
+  // Синхронизация конфигурации BLE-движка (включая профиль плавности потока v1.7.0)
   useEffect(() => {
     bleManager.setConfig({
       channelOrder: state.channelOrder,
       protocolOverride: state.protocolOverride,
       calibration: state.calibration,
       transitionSpeed: state.transitionSpeed,
+      streamSmoothness: state.streamSmoothness,
     });
-  }, [state.channelOrder, state.protocolOverride, state.calibration, state.transitionSpeed]);
+  }, [
+    state.channelOrder,
+    state.protocolOverride,
+    state.calibration,
+    state.transitionSpeed,
+    state.streamSmoothness,
+  ]);
 
   useEffect(() => {
     audioEngine.setBackgroundModeEnabled(state.backgroundModeEnabled);
     customDynamicEngine.setUseNativeBackground(state.backgroundModeEnabled);
   }, [state.backgroundModeEnabled]);
 
-  // Синхронизация параметров аудио-движка
+  const currentDynamicEffectLabel = useMemo(() => {
+    const all = [...BUILTIN_DYNAMIC_PRESETS, ...state.savedDynamicPresets];
+    const match = all.find(
+      (p) =>
+        p.style === state.dynamicStyle &&
+        p.colors.length === state.dynamicColors.length &&
+        p.colors.every((c, i) => c === state.dynamicColors[i]),
+    );
+    if (match) return match.name;
+    return DYNAMIC_STYLES.find((s) => s.id === state.dynamicStyle)?.label ?? 'Эффект';
+  }, [state.savedDynamicPresets, state.dynamicStyle, state.dynamicColors]);
+
+  // Синхронизация параметров аудио-движка (включая унаследованную базу и безлимитную цепочку Динамики)
   useEffect(() => {
     audioEngine.setSubMode(state.musicSubMode);
+    audioEngine.setBaseMode(state.musicBaseMode);
     audioEngine.setPalette(state.musicPalette);
     audioEngine.setSensitivity(state.musicSensitivity);
     audioEngine.setTuning(state.musicTuning);
@@ -211,15 +234,33 @@ export default function App() {
       baseColor: state.color,
       baseBrightness: state.brightness,
       customPaletteColors: state.customSwatches.map((s) => hexToRgb(s.hex)),
+      backdrop: state.musicBackdrop,
+      dynamicLayer: {
+        colorsHex: state.dynamicColors,
+        colorsRgb: state.dynamicColors.map(hexToRgb),
+        style: state.dynamicStyle,
+        stepSeconds: state.dynamicStepSeconds,
+        depth: state.dynamicDepth,
+        brightness: state.dynamicBrightness,
+        label: currentDynamicEffectLabel,
+      },
     });
   }, [
     state.musicSubMode,
+    state.musicBaseMode,
+    state.musicBackdrop,
     state.musicPalette,
     state.musicSensitivity,
     state.musicTuning,
     state.color,
     state.brightness,
     state.customSwatches,
+    state.dynamicColors,
+    state.dynamicStyle,
+    state.dynamicStepSeconds,
+    state.dynamicDepth,
+    state.dynamicBrightness,
+    currentDynamicEffectLabel,
   ]);
 
   // Синхронизация параметров Студии Динамики (7 алгоритмов + глубина + яркость)
@@ -267,11 +308,15 @@ export default function App() {
 
     if (state.mode === 'music' && state.power) {
       customDynamicEngine.stop();
-      bleManager.sendMusicColorImmediate(
-        stateRef.current.color,
-        stateRef.current.brightness,
-        false,
-      );
+      const s = stateRef.current;
+      const isDynBase =
+        s.musicBaseMode === 'dynamic' ||
+        (s.musicBaseMode === 'inherit' && s.musicBackdrop?.kind === 'dynamic');
+      if (!isDynBase) {
+        const initCol =
+          s.musicBaseMode === 'inherit' && s.musicBackdrop ? s.musicBackdrop.color : s.color;
+        bleManager.sendMusicColorImmediate(initCol, s.brightness, false);
+      }
       const preferDemo = !isNativeAndroid() && state.musicSource === 'device' && ble.isDemo;
       let innerRaf = 0;
       const outerRaf = window.requestAnimationFrame(() => {
@@ -289,7 +334,10 @@ export default function App() {
 
     if (prevMode === 'music' && state.mode === 'static' && state.power) {
       bleManager.resetMusicDeadband();
-      bleManager.sendColorSmooth(stateRef.current.color, stateRef.current.brightness, true);
+      const bd = stateRef.current.musicBackdrop;
+      const restoreColor = bd && bd.kind !== 'dynamic' ? bd.color : stateRef.current.color;
+      const restoreBr = bd && bd.kind !== 'dynamic' ? bd.brightness : stateRef.current.brightness;
+      bleManager.sendColorSmooth(restoreColor, restoreBr, true);
     }
   }, [state.mode, state.power, state.musicSource, ble.isDemo]);
 
@@ -689,16 +737,22 @@ export default function App() {
 
   const applyMusicColorDirect = useCallback(
     (rgb: RgbColor, commitToReact: boolean) => {
-      const { switchedFromRhythm } = audioEngine.setBaseColorImmediate(rgb, true);
-      if (switchedFromRhythm) {
+      const { switchedFromRhythm, switchedFromBackdrop } = audioEngine.setBaseColorImmediate(
+        rgb,
+        true,
+      );
+      if (switchedFromRhythm || switchedFromBackdrop) {
         setState((prev) => ({
           ...prev,
           color: rgb,
-          musicSubMode: 'pulse',
+          musicBaseMode: 'color',
+          musicSubMode: switchedFromRhythm ? 'pulse' : prev.musicSubMode,
         }));
-        showToast('Цвет зафиксирован · Пульс');
+        if (switchedFromRhythm) {
+          showToast('Цвет зафиксирован · Пульс');
+        }
       } else if (commitToReact) {
-        setState((prev) => ({ ...prev, color: rgb }));
+        setState((prev) => ({ ...prev, color: rgb, musicBaseMode: 'color' }));
       }
     },
     [showToast],
@@ -738,55 +792,127 @@ export default function App() {
     });
   }, [showToast]);
 
-  const handleDockChange = useCallback((nextTab: DockTab) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
-    setToastText(null);
-    setDockTab(nextTab);
+  const buildCurrentBackdrop = useCallback((fromTab: DockTab): MusicBackdrop => {
+    const s = stateRef.current;
+    if (fromTab === 'dynamic' || s.mode === 'custom-dynamic') {
+      const all = [...BUILTIN_DYNAMIC_PRESETS, ...s.savedDynamicPresets];
+      const match = all.find(
+        (p) =>
+          p.style === s.dynamicStyle &&
+          p.colors.length === s.dynamicColors.length &&
+          p.colors.every((c, i) => c === s.dynamicColors[i]),
+      );
+      const baseName =
+        match?.name ?? DYNAMIC_STYLES.find((st) => st.id === s.dynamicStyle)?.label ?? 'Динамика';
+      return {
+        sourceTab: 'dynamic',
+        kind: 'dynamic',
+        label: `${baseName} · ${s.dynamicColors.length} цв.`,
+        color: hexToRgb(s.dynamicColors[0] ?? '#FF7A1F'),
+        brightness: s.dynamicBrightness,
+        dynamicColors: [...s.dynamicColors],
+        dynamicStyle: s.dynamicStyle,
+        dynamicStepSeconds: s.dynamicStepSeconds,
+        dynamicDepth: s.dynamicDepth,
+        dynamicBrightness: s.dynamicBrightness,
+      };
+    }
 
-    // Запускаем переключение движка в следующем macrotask после отрисовки вкладки (0 Long Tasks)
-    window.setTimeout(() => {
-      if (dockTabRef.current !== nextTab) return;
+    const matchedScene = findMatchingScene(s.color, s.brightness, s.mode === 'static');
+    if (fromTab === 'scenes' || matchedScene) {
+      const sceneLabel =
+        matchedScene === 'cinema'
+          ? 'Кино'
+          : matchedScene === 'focus'
+            ? 'Фокус'
+            : matchedScene === 'sunset'
+              ? 'Закат'
+              : matchedScene === 'nightlight'
+                ? 'Ночник'
+                : describeRgbColor(s.color);
+      return {
+        sourceTab: 'scenes',
+        kind: 'scene',
+        label: sceneLabel,
+        color: { ...s.color },
+        brightness: s.brightness,
+      };
+    }
 
-      if (nextTab === 'light') {
-        setCircadianSession(null);
-        if (stateRef.current.mode !== 'static') {
-          setState((prev) => ({ ...prev, mode: 'static' }));
-          bleManager.sendColorSmooth(stateRef.current.color, stateRef.current.brightness, true);
-        }
-        return;
-      }
-
-      if (nextTab === 'scenes') {
-        if (stateRef.current.mode !== 'static' && stateRef.current.mode !== 'circadian') {
-          setState((prev) => ({ ...prev, mode: 'static' }));
-          bleManager.sendColorSmooth(stateRef.current.color, stateRef.current.brightness, true);
-        }
-        return;
-      }
-
-      if (nextTab === 'dynamic') {
-        setCircadianSession(null);
-        if (stateRef.current.dynamicSource === 'custom') {
-          setState((prev) => ({ ...prev, mode: 'custom-dynamic' }));
-        } else {
-          const targetMode = lastHardwareModeRef.current;
-          setState((prev) => ({ ...prev, mode: targetMode }));
-          bleManager.sendMode(
-            targetMode,
-            stateRef.current.speed,
-            stateRef.current.color,
-            stateRef.current.brightness,
-          );
-        }
-        return;
-      }
-
-      if (nextTab === 'music') {
-        setCircadianSession(null);
-        setState((prev) => ({ ...prev, mode: 'music' }));
-      }
-    }, 32);
+    return {
+      sourceTab: 'light',
+      kind: 'static',
+      label: describeRgbColor(s.color),
+      color: { ...s.color },
+      brightness: s.brightness,
+    };
   }, []);
+
+  const handleDockChange = useCallback(
+    (nextTab: DockTab) => {
+      const prevTab = dockTabRef.current;
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      setToastText(null);
+      setDockTab(nextTab);
+
+      // Запускаем переключение движка в следующем macrotask после отрисовки вкладки (0 Long Tasks)
+      window.setTimeout(() => {
+        if (dockTabRef.current !== nextTab) return;
+
+        if (nextTab === 'light') {
+          setCircadianSession(null);
+          if (stateRef.current.mode !== 'static') {
+            setState((prev) => ({ ...prev, mode: 'static' }));
+            bleManager.sendColorSmooth(stateRef.current.color, stateRef.current.brightness, true);
+          }
+          return;
+        }
+
+        if (nextTab === 'scenes') {
+          if (stateRef.current.mode !== 'static' && stateRef.current.mode !== 'circadian') {
+            setState((prev) => ({ ...prev, mode: 'static' }));
+            bleManager.sendColorSmooth(stateRef.current.color, stateRef.current.brightness, true);
+          }
+          return;
+        }
+
+        if (nextTab === 'dynamic') {
+          setCircadianSession(null);
+          if (stateRef.current.dynamicSource === 'custom') {
+            setState((prev) => ({ ...prev, mode: 'custom-dynamic' }));
+          } else {
+            const targetMode = lastHardwareModeRef.current;
+            setState((prev) => ({ ...prev, mode: targetMode }));
+            bleManager.sendMode(
+              targetMode,
+              stateRef.current.speed,
+              stateRef.current.color,
+              stateRef.current.brightness,
+            );
+          }
+          return;
+        }
+
+        if (nextTab === 'music') {
+          setCircadianSession(null);
+          if (prevTab !== 'music') {
+            const backdrop = buildCurrentBackdrop(prevTab);
+            audioEngine.updateRuntimeParams({ backdrop });
+            audioEngine.setBaseMode('inherit');
+            setState((prev) => ({
+              ...prev,
+              mode: 'music',
+              musicBackdrop: backdrop,
+              musicBaseMode: 'inherit',
+            }));
+          } else {
+            setState((prev) => ({ ...prev, mode: 'music' }));
+          }
+        }
+      }, 32);
+    },
+    [buildCurrentBackdrop],
+  );
 
   const handleWheelDrag = useCallback(
     (rgb: RgbColor) => {
@@ -1120,7 +1246,7 @@ export default function App() {
         ...prev,
         power: true,
         dynamicSource: 'custom',
-        dynamicColors: hexColors.slice(0, 10),
+        dynamicColors: [...hexColors],
         dynamicStyle: 'crossfade',
         mode: 'custom-dynamic',
       }));
@@ -1186,7 +1312,6 @@ export default function App() {
   }, []);
 
   const handleAddColorStep = useCallback(() => {
-    if (stateRef.current.dynamicColors.length >= 10) return;
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     const currentHex = rgbToHex(stateRef.current.color);
     const fallbackPalette = [
@@ -1198,26 +1323,28 @@ export default function App() {
       '#FF7833',
       '#14C4E8',
       '#FF3B14',
+      '#39D97A',
+      '#FF9E42',
     ];
-    const nextHex = stateRef.current.dynamicColors.includes(currentHex)
-      ? (fallbackPalette.find((c) => !stateRef.current.dynamicColors.includes(c)) ?? currentHex)
-      : currentHex;
     const nextIdx = stateRef.current.dynamicColors.length;
+    const nextHex = stateRef.current.dynamicColors.includes(currentHex)
+      ? (fallbackPalette.find((c) => !stateRef.current.dynamicColors.includes(c)) ??
+        fallbackPalette[nextIdx % fallbackPalette.length])
+      : currentHex;
     setState((prev) => ({
       ...prev,
-      dynamicColors: [...prev.dynamicColors, nextHex].slice(0, 10),
+      dynamicColors: [...prev.dynamicColors, nextHex],
     }));
     setSelectedDynamicIndex(nextIdx);
   }, []);
 
   const handleDuplicateColorStep = useCallback((index: number) => {
-    if (stateRef.current.dynamicColors.length >= 10) return;
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     setState((prev) => {
       const next = [...prev.dynamicColors];
       const target = next[index] ?? '#FF8429';
       next.splice(index + 1, 0, target);
-      return { ...prev, dynamicColors: next.slice(0, 10) };
+      return { ...prev, dynamicColors: next };
     });
     setSelectedDynamicIndex(index + 1);
   }, []);
@@ -1250,9 +1377,9 @@ export default function App() {
     (colors: string[]) => {
       if (colors.length < 2) return;
       triggerHaptic('light', stateRef.current.hapticsEnabled);
-      setSelectedDynamicIndex(0);
-      setState((prev) => ({ ...prev, dynamicColors: colors.slice(0, 10) }));
-      showToast('Сгенерирована цветовая гармония');
+      setSelectedDynamicIndex((prev) => Math.min(prev, colors.length - 1));
+      setState((prev) => ({ ...prev, dynamicColors: [...colors] }));
+      showToast(`Палитра: ${colors.length} цв.`);
     },
     [showToast],
   );
@@ -1296,6 +1423,7 @@ export default function App() {
       setSelectedDynamicIndex(0);
       const nextDepth = preset.depth ?? 72;
       const nextBr = preset.brightness ?? stateRef.current.brightness;
+      const isInMusic = dockTabRef.current === 'music';
       setState((prev) => ({
         ...prev,
         dynamicSource: 'custom',
@@ -1304,10 +1432,11 @@ export default function App() {
         dynamicStepSeconds: preset.stepSeconds,
         dynamicDepth: nextDepth,
         dynamicBrightness: nextBr,
-        brightness: nextBr,
-        mode: 'custom-dynamic',
+        brightness: isInMusic ? prev.brightness : nextBr,
+        mode: isInMusic ? 'music' : 'custom-dynamic',
+        musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
       }));
-      showToast(`Эффект: ${preset.name}`);
+      showToast(isInMusic ? `Музыка поверх: ${preset.name}` : `Эффект: ${preset.name}`);
     },
     [showToast],
   );
@@ -1382,6 +1511,35 @@ export default function App() {
   const handleMusicPalette = useCallback((palette: MusicPaletteId) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     setState((prev) => ({ ...prev, musicPalette: palette }));
+  }, []);
+
+  const handleMusicBaseModeChange = useCallback(
+    (baseMode: MusicBaseMode) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      audioEngine.setBaseMode(baseMode);
+      setState((prev) => ({ ...prev, musicBaseMode: baseMode }));
+      if (baseMode === 'inherit' && stateRef.current.musicBackdrop) {
+        showToast(`База: ${stateRef.current.musicBackdrop.label}`);
+      } else if (baseMode === 'dynamic') {
+        showToast(`Музыка поверх эффекта (${stateRef.current.dynamicColors.length} цв.)`);
+      } else if (baseMode === 'color') {
+        showToast('База: свой цвет');
+      }
+    },
+    [showToast],
+  );
+
+  const handleRestoreMusicBackdrop = useCallback(() => {
+    handleMusicBaseModeChange('inherit');
+  }, [handleMusicBaseModeChange]);
+
+  const handleOpenStudioFromMusic = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setTuningSheetOpen(false);
+    audioEngine.setBaseMode('dynamic');
+    setState((prev) => ({ ...prev, musicBaseMode: 'dynamic' }));
+    setStudioSheetMounted(true);
+    window.requestAnimationFrame(() => setStudioSheetOpen(true));
   }, []);
 
   const handleSensitivityDrag = useCallback((val: number) => {
@@ -1562,6 +1720,22 @@ export default function App() {
     bleManager.setConfig({ transitionSpeed });
     setState((prev) => ({ ...prev, transitionSpeed }));
   }, []);
+
+  const handleChangeStreamSmoothness = useCallback(
+    (streamSmoothness: StreamSmoothnessMode) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      bleManager.setConfig({ streamSmoothness });
+      setState((prev) => ({ ...prev, streamSmoothness }));
+      const label =
+        streamSmoothness === 'standard'
+          ? '20 Гц (Стандарт)'
+          : streamSmoothness === 'adaptive'
+            ? 'Макс (адаптивно)'
+            : '30 Гц (Ультра)';
+      showToast(`Плавность потока: ${label}`);
+    },
+    [showToast],
+  );
 
   const handleConnectDevice = useCallback(async (device: BleDeviceInfo) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
@@ -1861,6 +2035,9 @@ export default function App() {
             <MusicPanel
               audio={audio}
               selectedSource={state.musicSource}
+              baseMode={state.musicBaseMode}
+              backdrop={state.musicBackdrop}
+              dynamicColorsCount={state.dynamicColors.length}
               theme={state.oledNightMode ? 'dark' : state.theme}
               color={state.color}
               power={state.power}
@@ -1868,7 +2045,8 @@ export default function App() {
               active={dockTab === 'music'}
               onChangeSource={handleMusicSourceChange}
               onChangeSubMode={handleMusicSubMode}
-              onChangePalette={handleMusicPalette}
+              onRestoreBackdrop={handleRestoreMusicBackdrop}
+              onOpenMusicStudio={handleOpenStudioFromMusic}
               onDragSensitivity={handleSensitivityDrag}
               onCommitSensitivity={handleSensitivityCommit}
               onRetrySource={handleRetryAudioSource}
@@ -1927,6 +2105,7 @@ export default function App() {
             protocolOverride={state.protocolOverride}
             calibration={state.calibration}
             transitionSpeed={state.transitionSpeed}
+            streamSmoothness={state.streamSmoothness}
             hapticsEnabled={state.hapticsEnabled}
             backgroundModeEnabled={state.backgroundModeEnabled}
             ignoringBatteryOpt={ignoringBatteryOpt}
@@ -1945,6 +2124,7 @@ export default function App() {
             onChangeCalibrationProfile={handleChangeCalibrationProfile}
             onChangeCalibrationBalance={handleChangeCalibrationBalance}
             onChangeTransitionSpeed={handleChangeTransitionSpeed}
+            onChangeStreamSmoothness={handleChangeStreamSmoothness}
             onToggleHaptics={handleToggleHaptics}
             onToggleBackgroundMode={handleToggleBackgroundMode}
             onRequestIgnoreBatteryOpt={handleRequestIgnoreBatteryOpt}
@@ -1956,6 +2136,7 @@ export default function App() {
           <DynamicStudioSheet
             open={studioSheetOpen}
             onClose={handleCloseStudioSheet}
+            title={dockTab === 'music' ? 'Эффект для музыки' : 'Студия динамики'}
             colors={state.dynamicColors}
             selectedIndex={selectedDynamicIndex}
             style={state.dynamicStyle}
@@ -1963,6 +2144,7 @@ export default function App() {
             depth={state.dynamicDepth}
             brightness={state.dynamicBrightness}
             savedPresets={state.savedDynamicPresets}
+            customSwatchHexes={state.customSwatches.map((s) => s.hex)}
             onSelectColorStep={handleSelectColorStep}
             onUpdateStepColor={handleUpdateDynamicStepColor}
             onAddColorStep={handleAddColorStep}
@@ -1997,6 +2179,15 @@ export default function App() {
             open={tuningSheetOpen}
             onClose={handleCloseTuningSheet}
             tuning={state.musicTuning}
+            baseMode={state.musicBaseMode}
+            backdrop={state.musicBackdrop}
+            palette={state.musicPalette}
+            savedDynamicPresets={state.savedDynamicPresets}
+            activeDynamicColors={state.dynamicColors}
+            onChangeBaseMode={handleMusicBaseModeChange}
+            onChangePalette={handleMusicPalette}
+            onSelectDynamicForMusic={handleApplyDynamicPreset}
+            onOpenStudioFromMusic={handleOpenStudioFromMusic}
             onLiveChange={handleTuningLiveChange}
             onCommitChange={handleTuningCommitChange}
             onApplyPreset={handleApplyTuningPreset}

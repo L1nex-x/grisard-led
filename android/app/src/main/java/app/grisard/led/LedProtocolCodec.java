@@ -1,10 +1,9 @@
 package app.grisard.led;
 
 /**
- * Чистый нативный кодек BLE-протоколов, калибровки диодов Grisard RGB и всех 7 алгоритмов
- * кастомной Динамики + циркадных кривых.
- * Повторяет 1 в 1 математику TS-слоя (protocols.ts, ledCalibration.ts, dynamicEngine.ts, circadianEngine.ts),
- * чтобы фоновая работа в Java не отличалась от UI ни на один оттенок.
+ * Чистый нативный кодек BLE-протоколов, «жидкой» калибровки диодов Grisard RGB v1.7.0,
+ * замкнутого OKLab Catmull-Rom сплайна, всех 7 алгоритмов Динамики (2..∞ цветов) и циркадных кривых.
+ * Повторяет 1 в 1 математику TS-слоя (protocols.ts, ledCalibration.ts, colorTransition.ts, dynamicEngine.ts).
  */
 public final class LedProtocolCodec {
 
@@ -32,7 +31,86 @@ public final class LedProtocolCodec {
         }
     }
 
-    /** Калибровка RGB под физические особенности 20м ленты Grisard Electric (5050/2835 + 8-бит ШИМ) */
+    private static double[] computeAdjustedNormalized(
+        double rIn,
+        double gIn,
+        double bIn,
+        String profile,
+        int balR,
+        int balG,
+        int balB
+    ) {
+        double br = Math.max(0.5, Math.min(1.0, balR / 100.0));
+        double bg = Math.max(0.5, Math.min(1.0, balG / 100.0));
+        double bb = Math.max(0.5, Math.min(1.0, balB / 100.0));
+
+        double rn = Math.max(0.0, Math.min(255.0, rIn)) / 255.0;
+        double gn = Math.max(0.0, Math.min(255.0, gIn)) / 255.0;
+        double bn = Math.max(0.0, Math.min(255.0, bIn)) / 255.0;
+
+        if ("raw".equals(profile)) {
+            return new double[] { rn * br, gn * bg, bn * bb };
+        }
+
+        boolean isDiscrete = "discrete-2835".equals(profile);
+        double gainR = 1.0;
+        double gainG = isDiscrete ? 0.68 : 0.74;
+        double gainB = isDiscrete ? 0.64 : 0.72;
+
+        double warmthFactor = (rn > 0.45 && gn > 0.15 && rn >= gn)
+            ? Math.min(1.0, (rn - bn) * 1.15)
+            : 0.0;
+        if (warmthFactor > 0.0) {
+            gainG *= 1.0 - warmthFactor * (isDiscrete ? 0.16 : 0.12);
+            gainB *= 1.0 - warmthFactor * 0.10;
+        }
+
+        double rAdj = rn;
+        double gAdj = gn;
+        double bAdj = bn;
+        if (isDiscrete) {
+            double maxC = Math.max(rAdj, Math.max(gAdj, bAdj));
+            double minC = Math.min(rAdj, Math.min(gAdj, bAdj));
+            double sat = maxC > 0.0 ? (maxC - minC) / maxC : 0.0;
+            if (sat > 0.55) {
+                if (rAdj < maxC * 0.14) rAdj = 0.0;
+                if (gAdj < maxC * 0.14) gAdj = 0.0;
+                if (bAdj < maxC * 0.14) bAdj = 0.0;
+            }
+        }
+
+        return new double[] { rAdj * gainR * br, gAdj * gainG * bg, bAdj * gainB * bb };
+    }
+
+    private static double applyStaticCurve(double linear01, double gamma, double minPwm) {
+        double clamped = Math.max(0.0, Math.min(1.0, linear01));
+        if (clamped <= 0.004) return 0.0;
+        double curved = Math.pow(clamped, gamma);
+        if (curved < 0.012) return 0.0;
+        return minPwm + curved * (255.0 - minPwm);
+    }
+
+    /**
+     * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve v1.7.0):
+     * исключает резкий скачок `0 -> 14` на медленных затуханиях и тёмных градиентах.
+     */
+    public static double applySmoothToeFloat(double linear01, double gamma, double toeKnee) {
+        double clamped = Math.max(0.0, Math.min(1.0, linear01));
+        if (clamped <= 0.003) return 0.0;
+        double curved = Math.pow(clamped, gamma);
+        if (curved <= 0.0015) return 0.0;
+
+        double kneeX = 0.065;
+        double kneeY = toeKnee + kneeX * (255.0 - toeKnee);
+        if (curved < kneeX) {
+            double u = (curved - 0.0015) / (kneeX - 0.0015);
+            double smooth = u * u * (3.0 - 2.0 * u);
+            return kneeY * (0.25 * u + 0.75 * smooth);
+        }
+        return toeKnee + curved * (255.0 - toeKnee);
+    }
+
+    /** Статическая калибровка RGB (для дискретных команд цвета) */
     public static int[] calibrateRgb(
         int rIn,
         int gIn,
@@ -42,37 +120,77 @@ public final class LedProtocolCodec {
         int balG,
         int balB
     ) {
-        double r = clampByte(rIn) / 255.0;
-        double g = clampByte(gIn) / 255.0;
-        double b = clampByte(bIn) / 255.0;
-
+        double[] adj = computeAdjustedNormalized(rIn, gIn, bIn, profile, balR, balG, balB);
         if ("raw".equals(profile)) {
             return new int[] {
-                clampByte(r * 255.0 * (balR / 100.0)),
-                clampByte(g * 255.0 * (balG / 100.0)),
-                clampByte(b * 255.0 * (balB / 100.0)),
+                clampByte(adj[0] * 255.0),
+                clampByte(adj[1] * 255.0),
+                clampByte(adj[2] * 255.0),
             };
         }
-
-        double gamma = "discrete-2835".equals(profile) ? 2.15 : 2.30;
-        double gainR = 1.0 * (balR / 100.0);
-        double gainG = ("discrete-2835".equals(profile) ? 0.78 : 0.74) * (balG / 100.0);
-        double gainB = ("discrete-2835".equals(profile) ? 0.86 : 0.84) * (balB / 100.0);
-
-        double outR = applyChannelCurve(r, gamma, gainR);
-        double outG = applyChannelCurve(g, gamma, gainG);
-        double outB = applyChannelCurve(b, gamma, gainB);
-
-        return new int[] { clampByte(outR), clampByte(outG), clampByte(outB) };
+        boolean isDiscrete = "discrete-2835".equals(profile);
+        double gamma = isDiscrete ? 2.30 : 2.15;
+        double floor = isDiscrete ? 16.0 : 14.0;
+        return new int[] {
+            clampByte(applyStaticCurve(adj[0], gamma, floor)),
+            clampByte(applyStaticCurve(adj[1], gamma, floor)),
+            clampByte(applyStaticCurve(adj[2], gamma, floor)),
+        };
     }
 
-    private static double applyChannelCurve(double norm, double gamma, double gain) {
-        if (norm <= 0.012) return 0.0;
-        double curved = Math.pow(norm, gamma) * gain * 255.0;
-        if (curved > 0.5 && curved < 14.0) {
-            return 14.0;
+    /**
+     * Дробный атомарный тракт v1.7.0 (double -> double до последнего байта):
+     * рассчитывает калибровку, smooth toe-кривую и масштаб яркости (0..100%) без промежуточного округления.
+     */
+    public static int[] calibrateAtomicStreamBytes(
+        double rFloat,
+        double gFloat,
+        double bFloat,
+        String profile,
+        int balR,
+        int balG,
+        int balB,
+        double brightnessPct
+    ) {
+        double brFactor = Math.max(0.0, Math.min(1.0, brightnessPct / 100.0));
+        if (brFactor <= 0.0001) {
+            return new int[] { 0, 0, 0 };
         }
-        return curved;
+
+        double[] adj = computeAdjustedNormalized(rFloat, gFloat, bFloat, profile, balR, balG, balB);
+        double rf;
+        double gf;
+        double bf;
+
+        if ("raw".equals(profile)) {
+            rf = adj[0] * 255.0 * brFactor;
+            gf = adj[1] * 255.0 * brFactor;
+            bf = adj[2] * 255.0 * brFactor;
+        } else {
+            boolean isDiscrete = "discrete-2835".equals(profile);
+            double gamma = isDiscrete ? 2.30 : 2.15;
+            double knee = isDiscrete ? 16.0 : 14.0;
+            double perceptualBr = Math.pow(brFactor, 1.35);
+            rf = applySmoothToeFloat(adj[0], gamma, knee) * perceptualBr;
+            gf = applySmoothToeFloat(adj[1], gamma, knee) * perceptualBr;
+            bf = applySmoothToeFloat(adj[2], gamma, knee) * perceptualBr;
+        }
+
+        int outR = clampByte(rf);
+        int outG = clampByte(gf);
+        int outB = clampByte(bf);
+
+        if (
+            outR == 0 &&
+            outG == 0 &&
+            outB == 0 &&
+            brightnessPct >= 1.0 &&
+            (rFloat > 1.0 || gFloat > 1.0 || bFloat > 1.0)
+        ) {
+            double maxCh = Math.max(rf, Math.max(gf, bf));
+            return new int[] { rf == maxCh ? 1 : 0, gf == maxCh ? 1 : 0, bf == maxCh ? 1 : 0 };
+        }
+        return new int[] { outR, outG, outB };
     }
 
     public static int[] reorderChannels(int r, int g, int b, String order) {
@@ -145,6 +263,27 @@ public final class LedProtocolCodec {
         return new byte[] { 0x7e, 0x00, 0x05, 0x03, (byte) c[0], (byte) c[1], (byte) c[2], 0x00, (byte) 0xef };
     }
 
+    /**
+     * Атомарный RGB-пакет v1.7.0 (1 пакет за кадр для ELK-BLEDOM / Triones / Zengge):
+     * принимает уже финальные предмасштабированные байты без повторного деления на brightness.
+     */
+    public static byte[] buildAtomicRgbPacket(
+        String protocol,
+        int rByte,
+        int gByte,
+        int bByte,
+        String channelOrder
+    ) {
+        int[] c = reorderChannels(rByte, gByte, bByte, channelOrder);
+        if ("triones".equals(protocol)) {
+            return new byte[] { 0x56, (byte) c[0], (byte) c[1], (byte) c[2], 0x00, (byte) 0xf0, (byte) 0xaa };
+        }
+        if ("zengge".equals(protocol)) {
+            return appendChecksum(0x31, c[0], c[1], c[2], 0x00, 0xf0, 0x0f);
+        }
+        return new byte[] { 0x7e, 0x00, 0x05, 0x03, (byte) c[0], (byte) c[1], (byte) c[2], 0x00, (byte) 0xef };
+    }
+
     public static byte[] buildBrightnessPacket(
         String protocol,
         int r,
@@ -196,23 +335,23 @@ public final class LedProtocolCodec {
         return buildHardwareModePacket(protocol, mode, speedPct, 255, 255, 255, 100, "RGB");
     }
 
-    // ==================== OKLAB ИНТЕРПОЛЯЦИЯ ====================
+    // ==================== OKLAB ДРОБНАЯ ИНТЕРПОЛЯЦИЯ И CATMULL-ROM СПЛАЙН ====================
 
-    private static double srgbToLin(int v255) {
+    private static double srgbToLin(double v255) {
         double s = Math.max(0.0, Math.min(255.0, v255)) / 255.0;
         return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
     }
 
-    private static int linToSrgb(double lin) {
+    private static double linToSrgbFloat(double lin) {
         double c = Math.max(0.0, Math.min(1.0, lin));
         double s = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1.0 / 2.4) - 0.055;
-        return clampByte(s * 255.0);
+        return Math.max(0.0, Math.min(255.0, s * 255.0));
     }
 
-    private static double[] rgbToOklab(int[] rgb) {
-        double r = srgbToLin(rgb[0]);
-        double g = srgbToLin(rgb[1]);
-        double b = srgbToLin(rgb[2]);
+    private static double[] rgbToOklab(double r255, double g255, double b255) {
+        double r = srgbToLin(r255);
+        double g = srgbToLin(g255);
+        double b = srgbToLin(b255);
         double l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
         double m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
         double s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
@@ -223,49 +362,110 @@ public final class LedProtocolCodec {
         };
     }
 
-    public static int[] interpolateOklabRgb(int[] from, int[] to, double t) {
-        double u = Math.max(0.0, Math.min(1.0, t));
-        if (u <= 0.0) return new int[] { from[0], from[1], from[2] };
-        if (u >= 1.0) return new int[] { to[0], to[1], to[2] };
-        double[] c1 = rgbToOklab(from);
-        double[] c2 = rgbToOklab(to);
-        double L = c1[0] + (c2[0] - c1[0]) * u;
-        double a = c1[1] + (c2[1] - c1[1]) * u;
-        double b = c1[2] + (c2[2] - c1[2]) * u;
-
+    private static double[] oklabToRgbFloat(double L, double a, double b) {
         double l_ = L + 0.3963377774 * a + 0.2158037573 * b;
         double m_ = L - 0.1055613458 * a - 0.0638541728 * b;
         double s_ = L - 0.0894841775 * a - 1.291485548 * b;
         double l = l_ * l_ * l_;
         double m = m_ * m_ * m_;
         double s = s_ * s_ * s_;
-        return new int[] {
-            linToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
-            linToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
-            linToSrgb(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+        return new double[] {
+            linToSrgbFloat(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+            linToSrgbFloat(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+            linToSrgbFloat(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
         };
     }
 
-    // ==================== 7 АЛГОРИТМОВ КАСТОМНОЙ ДИНАМИКИ ====================
+    public static double[] interpolateOklabFloat(double[] from, double[] to, double t) {
+        double u = Math.max(0.0, Math.min(1.0, t));
+        if (u <= 0.0) return new double[] { from[0], from[1], from[2] };
+        if (u >= 1.0) return new double[] { to[0], to[1], to[2] };
+        double[] c1 = rgbToOklab(from[0], from[1], from[2]);
+        double[] c2 = rgbToOklab(to[0], to[1], to[2]);
+        return oklabToRgbFloat(
+            c1[0] + (c2[0] - c1[0]) * u,
+            c1[1] + (c2[1] - c1[1]) * u,
+            c1[2] + (c2[2] - c1[2]) * u
+        );
+    }
+
+    public static double[] interpolateOklabFloat(int[] from, int[] to, double t) {
+        return interpolateOklabFloat(
+            new double[] { from[0], from[1], from[2] },
+            new double[] { to[0], to[1], to[2] },
+            t
+        );
+    }
+
+    private static double catmullRom1D(double p0, double p1, double p2, double p3, double t) {
+        double t2 = t * t;
+        double t3 = t2 * t;
+        return 0.5 * (
+            2.0 * p1 +
+            (-p0 + p2) * t +
+            (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+            (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+        );
+    }
+
+    /** Замкнутый гладкий OKLab Catmull-Rom сплайн по кольцу цветов любой длины (2..∞) */
+    public static double[] sampleOklabCatmullRomFloat(int[][] colors, int activeIndex, double t) {
+        int len = colors.length;
+        if (len == 0) return new double[] { 245.0, 146.0, 64.0 };
+        if (len == 1) return new double[] { colors[0][0], colors[0][1], colors[0][2] };
+
+        double u = Math.max(0.0, Math.min(1.0, t));
+        int i1 = ((activeIndex % len) + len) % len;
+        int i2 = (i1 + 1) % len;
+
+        if (len == 2) {
+            double smooth = 0.5 - 0.5 * Math.cos(u * Math.PI);
+            return interpolateOklabFloat(colors[i1], colors[i2], smooth);
+        }
+
+        int i0 = (i1 - 1 + len) % len;
+        int i3 = (i2 + 1) % len;
+
+        double[] p0 = rgbToOklab(colors[i0][0], colors[i0][1], colors[i0][2]);
+        double[] p1 = rgbToOklab(colors[i1][0], colors[i1][1], colors[i1][2]);
+        double[] p2 = rgbToOklab(colors[i2][0], colors[i2][1], colors[i2][2]);
+        double[] p3 = rgbToOklab(colors[i3][0], colors[i3][1], colors[i3][2]);
+
+        double L = Math.max(0.0, Math.min(1.0, catmullRom1D(p0[0], p1[0], p2[0], p3[0], u)));
+        double a = catmullRom1D(p0[1], p1[1], p2[1], p3[1], u);
+        double b = catmullRom1D(p0[2], p1[2], p2[2], p3[2], u);
+
+        return oklabToRgbFloat(L, a, b);
+    }
+
+    // ==================== 7 АЛГОРИТМОВ КАСТОМНОЙ ДИНАМИКИ (2..∞ ЦВЕТОВ) ====================
 
     public static final class DynamicSample {
         public final int r;
         public final int g;
         public final int b;
+        public final double rFloat;
+        public final double gFloat;
+        public final double bFloat;
         public final int brightness;
+        public final double brightnessFloat;
         public final int activeIndex;
 
-        public DynamicSample(int r, int g, int b, int brightness, int activeIndex) {
-            this.r = r;
-            this.g = g;
-            this.b = b;
-            this.brightness = brightness;
+        public DynamicSample(double rf, double gf, double bf, double brFloat, int activeIndex) {
+            this.rFloat = rf;
+            this.gFloat = gf;
+            this.bFloat = bf;
+            this.r = clampByte(rf);
+            this.g = clampByte(gf);
+            this.b = clampByte(bf);
+            this.brightnessFloat = Math.max(0.0, Math.min(100.0, brFloat));
+            this.brightness = clampPercent(this.brightnessFloat, 0, 100);
             this.activeIndex = activeIndex;
         }
     }
 
     /**
-     * Вычисляет кадр для любого из 7 алгоритмов кастомной Динамики:
+     * Вычисляет O(1) кадр с дробной точностью для всех 7 алгоритмов Динамики (2..∞ цветов, темп до 30 с):
      * crossfade | breathe | pulse | fire | sparkle | step | strobe.
      */
     public static DynamicSample sampleDynamicFrame(
@@ -273,20 +473,21 @@ public final class LedProtocolCodec {
         String style,
         double stepSeconds,
         int depthPct,
-        long elapsedMs,
+        double elapsedMs,
         int baseBrightness
     ) {
-        int safeBr = clampPercent(baseBrightness, 1, 100);
+        double safeBr = Math.max(1.0, Math.min(100.0, baseBrightness));
         if (colors == null || colors.length == 0) {
-            return new DynamicSample(245, 146, 64, safeBr, 0);
+            return new DynamicSample(245.0, 146.0, 64.0, safeBr, 0);
         }
         if (colors.length == 1) {
             return new DynamicSample(colors[0][0], colors[0][1], colors[0][2], safeBr, 0);
         }
 
         double depth = clampPercent(depthPct, 0, 100) / 100.0;
-        double stepMs = Math.max(250.0, Math.min(15000.0, stepSeconds * 1000.0));
-        double totalSteps = Math.max(0.0, (double) elapsedMs) / stepMs;
+        double clampedStepSec = Math.max(0.3, Math.min(30.0, stepSeconds));
+        double stepMs = clampedStepSec * 1000.0;
+        double totalSteps = Math.max(0.0, elapsedMs) / stepMs;
         int activeIndex = ((int) Math.floor(totalSteps)) % colors.length;
         int nextIndex = (activeIndex + 1) % colors.length;
         double progress = totalSteps - Math.floor(totalSteps);
@@ -296,56 +497,53 @@ public final class LedProtocolCodec {
 
         if ("breathe".equals(style)) {
             double wave = Math.sin(progress * Math.PI);
-            double minFrac = 0.08 + (1.0 - depth) * 0.55;
-            int floor = Math.max(4, (int) Math.round(safeBr * minFrac));
-            int br = clampPercent(floor + (safeBr - floor) * wave, 1, 100);
+            double minFrac = 0.06 + (1.0 - depth) * 0.55;
+            double floor = Math.max(2.0, safeBr * minFrac);
+            double br = Math.max(1.0, Math.min(100.0, floor + (safeBr - floor) * wave));
             return new DynamicSample(from[0], from[1], from[2], br, activeIndex);
         }
 
         if ("pulse".equals(style)) {
-            // Энергичная атака (0..14% шага) + экспоненциальный спад
             double env = progress < 0.14
                 ? progress / 0.14
                 : Math.exp(-(progress - 0.14) * (3.2 + depth * 3.0));
             double minFrac = Math.max(0.0, 0.55 - depth * 0.52);
-            int floor = (int) Math.round(safeBr * minFrac);
-            int br = clampPercent(floor + (safeBr - floor) * env, 0, 100);
+            double floor = safeBr * minFrac;
+            double br = Math.max(0.0, Math.min(100.0, floor + (safeBr - floor) * env));
             return new DynamicSample(from[0], from[1], from[2], br, activeIndex);
         }
 
         if ("fire".equals(style)) {
-            // Органичный многогармонический шум пламени свечи/камина без дёрганого рандома
-            double tSec = (elapsedMs / 1000.0) * (3.2 / Math.max(0.6, stepSeconds));
+            double tSec = (elapsedMs / 1000.0) * (3.2 / Math.max(0.6, clampedStepSec));
             double n1 = Math.sin(tSec * 2.13) * 0.42;
             double n2 = Math.sin(tSec * 5.71 + 1.3) * 0.28;
             double n3 = Math.sin(tSec * 11.3 + 2.7) * 0.18;
             double n4 = Math.sin(tSec * 19.4 + 0.4) * 0.12;
             double flame = Math.max(0.0, Math.min(1.0, 0.52 + (n1 + n2 + n3 + n4) * 0.48));
-            int[] c = interpolateOklabRgb(from, to, flame);
+            double[] c = interpolateOklabFloat(from, to, flame);
             double minFrac = 0.28 + (1.0 - depth) * 0.42;
-            int br = clampPercent(safeBr * (minFrac + (1.0 - minFrac) * flame), 6, 100);
+            double br = Math.max(4.0, Math.min(100.0, safeBr * (minFrac + (1.0 - minFrac) * flame)));
             return new DynamicSample(c[0], c[1], c[2], br, activeIndex);
         }
 
         if ("sparkle".equals(style)) {
-            // Спокойная база на цвете[0] + короткие световые акценты остальных цветов палитры
             int[] baseColor = colors[0];
             int accentIdx = colors.length > 1 ? 1 + (activeIndex % (colors.length - 1)) : 0;
             int[] sparkColor = colors[accentIdx];
             double sparkEnv = progress < 0.22
                 ? Math.sin((progress / 0.22) * Math.PI)
                 : 0.0;
-            int[] c = interpolateOklabRgb(baseColor, sparkColor, sparkEnv * (0.55 + depth * 0.45));
+            double[] c = interpolateOklabFloat(baseColor, sparkColor, sparkEnv * (0.55 + depth * 0.45));
             double baseFrac = 0.48 + (1.0 - depth) * 0.34;
-            int br = clampPercent(safeBr * (baseFrac + (1.0 - baseFrac) * sparkEnv), 8, 100);
+            double br = Math.max(6.0, Math.min(100.0, safeBr * (baseFrac + (1.0 - baseFrac) * sparkEnv)));
             return new DynamicSample(c[0], c[1], c[2], br, accentIdx);
         }
 
         if ("strobe".equals(style)) {
             double duty = 0.18 + (1.0 - depth) * 0.28;
             boolean lit = progress < duty;
-            int floor = depth > 0.7 ? 0 : Math.max(0, (int) Math.round(safeBr * (1.0 - depth) * 0.35));
-            int br = lit ? safeBr : floor;
+            double floor = depth > 0.7 ? 0.0 : Math.max(0.0, safeBr * (1.0 - depth) * 0.35);
+            double br = lit ? safeBr : floor;
             return new DynamicSample(from[0], from[1], from[2], br, activeIndex);
         }
 
@@ -354,15 +552,17 @@ public final class LedProtocolCodec {
             double blend = progress > (1.0 - blendWindow)
                 ? (progress - (1.0 - blendWindow)) / blendWindow
                 : 0.0;
-            int[] c = blend > 0.0 ? interpolateOklabRgb(from, to, blend) : from;
+            double[] c = blend > 0.0
+                ? interpolateOklabFloat(from, to, blend)
+                : new double[] { from[0], from[1], from[2] };
             return new DynamicSample(c[0], c[1], c[2], safeBr, activeIndex);
         }
 
-        // 'crossfade' по умолчанию: плавный OKLab перелив с регулируемой глубиной удержания оттенка
-        double hold = (1.0 - depth) * 0.35;
+        // 'crossfade' v1.7.0: замкнутый OKLab Catmull-Rom сплайн без изломов на узлах
+        double hold = Math.max(0.0, (0.7 - depth) * 0.45);
         double normP = progress <= hold ? 0.0 : (progress - hold) / Math.max(0.05, 1.0 - hold);
-        double smoothT = 0.5 - 0.5 * Math.cos(normP * Math.PI);
-        int[] c = interpolateOklabRgb(from, to, smoothT);
+        double splineT = hold > 0.01 ? 0.5 - 0.5 * Math.cos(normP * Math.PI) : normP;
+        double[] c = sampleOklabCatmullRomFloat(colors, activeIndex, splineT);
         return new DynamicSample(c[0], c[1], c[2], safeBr, activeIndex);
     }
 
@@ -378,19 +578,19 @@ public final class LedProtocolCodec {
 
     public static DynamicSample sampleCircadianFrame(String kind, double progress01, int startBrightness) {
         double p = Math.max(0.0, Math.min(1.0, progress01));
-        int baseBr = clampPercent(startBrightness, 5, 100);
+        double baseBr = Math.max(5.0, Math.min(100.0, startBrightness));
         if ("sleep".equals(kind)) {
-            int[] c = p < 0.45
-                ? interpolateOklabRgb(SLEEP_AMBER, SLEEP_SUNSET, p / 0.45)
-                : interpolateOklabRgb(SLEEP_SUNSET, SLEEP_EMBER, (p - 0.45) / 0.55);
-            int br = clampPercent(Math.round(baseBr * Math.pow(1.0 - p, 1.25)), 1, 100);
+            double[] c = p < 0.45
+                ? interpolateOklabFloat(SLEEP_AMBER, SLEEP_SUNSET, p / 0.45)
+                : interpolateOklabFloat(SLEEP_SUNSET, SLEEP_EMBER, (p - 0.45) / 0.55);
+            double br = Math.max(1.0, Math.min(100.0, baseBr * Math.pow(1.0 - p, 1.25)));
             return new DynamicSample(c[0], c[1], c[2], br, p >= 1.0 ? 1 : 0);
         }
-        int[] c = p < 0.45
-            ? interpolateOklabRgb(SUNRISE_EMBER, SUNRISE_GOLD, p / 0.45)
-            : interpolateOklabRgb(SUNRISE_GOLD, SUNRISE_MORNING, (p - 0.45) / 0.55);
-        int targetMorning = Math.max(75, Math.min(92, baseBr));
-        int br = clampPercent(Math.round(1.0 + (targetMorning - 1.0) * Math.pow(p, 1.15)), 1, 100);
+        double[] c = p < 0.45
+            ? interpolateOklabFloat(SUNRISE_EMBER, SUNRISE_GOLD, p / 0.45)
+            : interpolateOklabFloat(SUNRISE_GOLD, SUNRISE_MORNING, (p - 0.45) / 0.55);
+        double targetMorning = Math.max(75.0, Math.min(92.0, baseBr));
+        double br = Math.max(1.0, Math.min(100.0, 1.0 + (targetMorning - 1.0) * Math.pow(p, 1.15)));
         return new DynamicSample(c[0], c[1], c[2], br, p >= 1.0 ? 1 : 0);
     }
 }

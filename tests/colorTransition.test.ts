@@ -1,21 +1,26 @@
 import assert from 'node:assert/strict';
 import {
   ColorTransitionEngine,
+  easeInOutCubic,
   easeOutCubic,
   getTransitionDurationMs,
   interpolateOklabRgb,
+  sampleOklabCatmullRomFloat,
 } from '../src/ble/colorTransition';
 import type { RgbColor } from '../src/ble/types';
 
-// 1. Базовая математика OKLab-интерполяции и кривых
+// 1. Базовая математика OKLab-интерполяции, кривых и замкнутого Catmull-Rom сплайна
 {
-  assert.equal(getTransitionDurationMs('smooth'), 400);
-  assert.equal(getTransitionDurationMs('fast'), 200);
+  assert.equal(getTransitionDurationMs('smooth'), 600);
+  assert.equal(getTransitionDurationMs('fast'), 240);
   assert.equal(getTransitionDurationMs('instant'), 0);
 
   assert.equal(easeOutCubic(0), 0);
   assert.equal(easeOutCubic(1), 1);
   assert.ok(easeOutCubic(0.5) > 0.8, 'Ease-out cubic must move briskly at start');
+  assert.equal(easeInOutCubic(0), 0);
+  assert.equal(easeInOutCubic(0.5), 0.5);
+  assert.equal(easeInOutCubic(1), 1);
 
   const red: RgbColor = { r: 255, g: 30, b: 20 };
   const blue: RgbColor = { r: 30, g: 90, b: 255 };
@@ -26,6 +31,22 @@ import type { RgbColor } from '../src/ble/types';
     mid.r > 80 && mid.b > 80,
     `OKLab midpoint should stay luminous, got ${JSON.stringify(mid)}`,
   );
+
+  // Замкнутый OKLab Catmull-Rom сплайн: непрерывность при переходе через границу цикла (N-1 -> 0)
+  const ring: RgbColor[] = [
+    { r: 255, g: 40, b: 20 },
+    { r: 20, g: 220, b: 140 },
+    { r: 45, g: 100, b: 255 },
+    { r: 195, g: 55, b: 245 },
+  ];
+  const beforeWrap = sampleOklabCatmullRomFloat(ring, 3, 0.999);
+  const afterWrap = sampleOklabCatmullRomFloat(ring, 0, 0.001);
+  const wrapJump = Math.max(
+    Math.abs(beforeWrap.r - afterWrap.r),
+    Math.abs(beforeWrap.g - afterWrap.g),
+    Math.abs(beforeWrap.b - afterWrap.b),
+  );
+  assert.ok(wrapJump < 2.0, `Catmull-Rom loop boundary must be seamless, got jump=${wrapJump}`);
 }
 
 // 2. Плавный переход выдаёт промежуточные кадры и ровно 1 финальный кадр с целевым цветом

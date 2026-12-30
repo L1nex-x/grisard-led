@@ -1,15 +1,24 @@
-import { AlertCircle, Mic, Radio, SlidersHorizontal, Smartphone } from 'lucide-react';
+import {
+  AlertCircle,
+  Layers,
+  Mic,
+  Radio,
+  RotateCcw,
+  SlidersHorizontal,
+  Smartphone,
+} from 'lucide-react';
 import { memo } from 'react';
 import {
   type AudioEngineSnapshot,
   type AudioSourceKind,
   MUSIC_FOCUS_OPTIONS,
-  MUSIC_PALETTE_LIST,
-  type MusicPaletteId,
+  type MusicBackdrop,
+  type MusicBaseMode,
   type MusicSubMode,
 } from '../audio/types';
 import type { RgbColor } from '../ble/types';
 import type { AppTheme } from '../storage/storage';
+import { rgbToHex } from '../utils/colorMath';
 import { isNativeAndroid } from '../utils/native';
 import { LightHorizonCanvas } from './LightHorizonCanvas';
 import { PrecisionSlider } from './PrecisionSlider';
@@ -17,6 +26,9 @@ import { PrecisionSlider } from './PrecisionSlider';
 interface MusicPanelProps {
   audio: AudioEngineSnapshot;
   selectedSource: AudioSourceKind;
+  baseMode: MusicBaseMode;
+  backdrop: MusicBackdrop | null;
+  dynamicColorsCount: number;
   theme: AppTheme;
   color: RgbColor;
   power: boolean;
@@ -24,7 +36,8 @@ interface MusicPanelProps {
   active?: boolean;
   onChangeSource: (source: AudioSourceKind) => void;
   onChangeSubMode: (subMode: MusicSubMode) => void;
-  onChangePalette: (palette: MusicPaletteId) => void;
+  onRestoreBackdrop: () => void;
+  onOpenMusicStudio: () => void;
   onDragSensitivity: (value: number) => void;
   onCommitSensitivity: (value: number) => void;
   onRetrySource: () => void;
@@ -35,25 +48,23 @@ interface MusicPanelProps {
 
 const SUBMODE_OPTIONS: readonly { id: MusicSubMode; label: string }[] = [
   { id: 'pulse', label: 'Пульс' },
-  { id: 'rhythm', label: 'Ритм' },
+  { id: 'rhythm', label: 'Шаг' },
+  { id: 'boost', label: 'Разгон' },
   { id: 'flow', label: 'Поток' },
 ] as const;
 
-const PALETTE_SHORT_LABELS: Record<MusicPaletteId, string> = {
-  swatches: 'Свои',
-  vinyl: 'Винил',
-  club: 'Клуб',
-  contrast: 'Контраст',
-};
-
 /**
- * Бескаркасная студийная консоль «Музыка» v1.3.0:
- * — Разделена чёткими 1px линиями без серой коробки-карточки;
- * — Широкий органический световой горизонт (LightHorizonCanvas) + плоский фейдер «Чувствительность».
+ * Студийная консоль «Музыка» v1.7.0 («Monolith Dial», строгая посадка в 390×844):
+ * — 4 реакции поверх активного режима (Пульс / Шаг / Разгон / Поток) + компактный источник Звук/Мик;
+ * — 1-строчный бар «База» с отображением унаследованного режима (Цвет / Сцена / Эффект на ∞ цветов)
+ *   и мгновенным возвратом или открытием Студии прямо из Музыки.
  */
 export const MusicPanel = memo(function MusicPanel({
   audio,
   selectedSource,
+  baseMode,
+  backdrop,
+  dynamicColorsCount,
   theme,
   color,
   power,
@@ -61,7 +72,8 @@ export const MusicPanel = memo(function MusicPanel({
   active = true,
   onChangeSource,
   onChangeSubMode,
-  onChangePalette,
+  onRestoreBackdrop,
+  onOpenMusicStudio,
   onDragSensitivity,
   onCommitSensitivity,
   onRetrySource,
@@ -75,19 +87,35 @@ export const MusicPanel = memo(function MusicPanel({
   const focusLabel =
     MUSIC_FOCUS_OPTIONS.find((opt) => opt.id === audio.tuning.focus)?.label ?? 'Баланс';
 
+  const canRestoreInherited =
+    baseMode === 'color' && backdrop !== null && backdrop.kind !== 'static';
+  const baseDotColor =
+    baseMode === 'dynamic'
+      ? 'var(--accent)'
+      : backdrop && baseMode === 'inherit'
+        ? rgbToHex(backdrop.color)
+        : rgbToHex(color);
+
+  const baseDisplayLabel =
+    baseMode === 'color'
+      ? 'Свой цвет'
+      : baseMode === 'dynamic'
+        ? `Эффект · ${dynamicColorsCount} цв.`
+        : audio.backdropLabel || backdrop?.label || 'Текущий режим';
+
   return (
     <section
       data-testid="music-panel"
       aria-label="Синхронизация с музыкой"
-      className="flex w-full flex-col gap-3"
+      className="flex w-full flex-col gap-2.5"
       style={{ contain: 'layout style' }}
     >
-      {/* Верхняя строка: подрежимы (Пульс / Ритм / Поток) + источник (Звук / Мик) */}
-      <div className="flex items-center justify-between gap-2">
+      {/* Верхняя строка: 4 режима реакции (Пульс / Шаг / Разгон / Поток) + компактный источник */}
+      <div className="flex items-center justify-between gap-1.5">
         <div
           role="tablist"
-          aria-label="Подрежим музыкального отклика"
-          className="inline-grid flex-1 grid-cols-3 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/65"
+          aria-label="Режим музыкальной реакции"
+          className="inline-grid min-w-0 flex-1 grid-cols-4 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/65"
         >
           {SUBMODE_OPTIONS.map((item) => {
             const isSelected = audio.subMode === item.id;
@@ -99,13 +127,13 @@ export const MusicPanel = memo(function MusicPanel({
                 aria-selected={isSelected}
                 data-testid={`music-submode-${item.id}`}
                 onClick={() => onChangeSubMode(item.id)}
-                className={`pressable flex h-8 cursor-pointer items-center justify-center text-[13px] ${
+                className={`pressable flex h-8 cursor-pointer items-center justify-center px-1 text-[12.5px] ${
                   isSelected
                     ? 'bg-accent-soft font-semibold text-accent-bright'
                     : 'font-normal text-ink-muted'
                 }`}
               >
-                {item.label}
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
@@ -122,34 +150,82 @@ export const MusicPanel = memo(function MusicPanel({
             role="tab"
             aria-selected={selectedSource === 'device'}
             data-testid="music-source-device"
+            aria-label="Звук устройства"
             title="Звук устройства"
             onClick={() => onChangeSource('device')}
-            className={`pressable flex h-8 cursor-pointer items-center gap-1 px-2.5 text-[13px] ${
-              selectedSource === 'device'
-                ? 'bg-accent-soft font-semibold text-accent-bright'
-                : 'font-normal text-ink-muted'
+            className={`pressable flex h-8 w-8 cursor-pointer items-center justify-center ${
+              selectedSource === 'device' ? 'bg-accent-soft text-accent-bright' : 'text-ink-muted'
             }`}
           >
-            <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Звук</span>
+            <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={selectedSource === 'microphone'}
             data-testid="music-source-microphone"
+            aria-label="Микрофон"
             title="Микрофон"
             onClick={() => onChangeSource('microphone')}
-            className={`pressable flex h-8 cursor-pointer items-center gap-1 px-2.5 text-[13px] ${
+            className={`pressable flex h-8 w-8 cursor-pointer items-center justify-center ${
               selectedSource === 'microphone'
-                ? 'bg-accent-soft font-semibold text-accent-bright'
-                : 'font-normal text-ink-muted'
+                ? 'bg-accent-soft text-accent-bright'
+                : 'text-ink-muted'
             }`}
           >
-            <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Мик</span>
+            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
+      </div>
+
+      {/* 1-строчная панель цветовой базы (унаследованный режим / возврат в 1 тап / Студия) */}
+      <div
+        data-testid="music-backdrop-bar"
+        className="flex items-center justify-between gap-2 rounded-[8px] border border-line bg-surface/55 px-2.5 py-1.5"
+      >
+        <button
+          type="button"
+          data-testid="music-backdrop-chip"
+          onClick={canRestoreInherited ? onRestoreBackdrop : onOpenTuningSheet}
+          className="pressable flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          title={
+            canRestoreInherited
+              ? `Вернуть унаследованную базу: ${backdrop?.label ?? ''}`
+              : 'Настроить базу музыки'
+          }
+        >
+          <span
+            aria-hidden="true"
+            className="h-2.5 w-2.5 shrink-0 rounded-full"
+            style={{ backgroundColor: baseDotColor }}
+          />
+          <span className="truncate text-[12.5px] font-medium text-ink">
+            {canRestoreInherited ? (
+              <>
+                <span className="text-ink-muted">Свой цвет · </span>
+                <span className="text-accent-bright">вернуть {backdrop?.label}</span>
+              </>
+            ) : (
+              <>
+                <span className="text-ink-muted">База: </span>
+                <span>{baseDisplayLabel}</span>
+              </>
+            )}
+          </span>
+          {canRestoreInherited ? (
+            <RotateCcw className="h-3 w-3 shrink-0 text-accent-bright" aria-hidden="true" />
+          ) : null}
+        </button>
+
+        <button
+          type="button"
+          data-testid="music-open-studio-button"
+          onClick={onOpenMusicStudio}
+          className="pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] bg-accent-soft px-2 text-[12px] font-semibold text-accent-bright"
+        >
+          <Layers className="h-3 w-3" aria-hidden="true" />
+          <span>Эффект</span>
+        </button>
       </div>
 
       {hasErrorBanner ? (
@@ -234,37 +310,6 @@ export const MusicPanel = memo(function MusicPanel({
             </div>
           ) : null}
 
-          {audio.subMode === 'rhythm' ? (
-            <div
-              role="tablist"
-              aria-label="Палитра для режима Ритм"
-              data-testid="music-palette-strip"
-              className="grid grid-cols-4 divide-x divide-line overflow-hidden rounded-[8px] border border-line bg-surface/60"
-            >
-              {MUSIC_PALETTE_LIST.map((pal) => {
-                const isSelected = audio.palette === pal.id;
-                return (
-                  <button
-                    key={pal.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    data-testid={`music-palette-${pal.id}`}
-                    aria-label={pal.label}
-                    onClick={() => onChangePalette(pal.id)}
-                    className={`pressable flex h-7 cursor-pointer items-center justify-center px-1 text-[13px] ${
-                      isSelected
-                        ? 'bg-accent-soft font-semibold text-accent-bright'
-                        : 'font-normal text-ink-muted'
-                    }`}
-                  >
-                    <span className="truncate">{PALETTE_SHORT_LABELS[pal.id]}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
           <div className="flex items-end gap-2.5">
             <div className="min-w-0 flex-1">
               <PrecisionSlider
@@ -284,7 +329,7 @@ export const MusicPanel = memo(function MusicPanel({
               data-testid="music-tuning-button"
               onClick={onOpenTuningSheet}
               aria-label={`Тюнинг ритма: фокус ${focusLabel}`}
-              title="Настройка ритма, резкости и пауз"
+              title="Настройка базы, ритма, резкости и пауз"
               className="pressable inline-flex h-[42px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-line bg-surface px-2.5 text-[13px] font-medium text-ink"
             >
               <SlidersHorizontal
