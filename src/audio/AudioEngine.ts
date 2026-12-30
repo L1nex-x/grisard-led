@@ -6,7 +6,7 @@ import { interpolateOklabFloat } from '../ble/colorTransition';
 import { sampleCustomDynamicFrame } from '../ble/dynamicEngine';
 import { hsvToFloatRgb, warpedAngleToHue } from '../ble/ledCalibration';
 import { isNativeLedAvailable, NativeLed } from '../ble/nativeLed';
-import type { DynamicTransitionStyle, FloatRgb, RgbColor } from '../ble/types';
+import type { DynamicTransitionStyle, FloatRgb, RgbColor, SpectrumSubMode } from '../ble/types';
 import { hexToRgb } from '../utils/colorMath';
 import { BeatDetector } from './beatDetector';
 import { sampleDemoBeatEnergies } from './demoBeatSynth';
@@ -39,6 +39,7 @@ export interface MusicDynamicLayerConfig {
   colorsHex: string[];
   colorsRgb: RgbColor[];
   style: DynamicTransitionStyle;
+  spectrumMode?: SpectrumSubMode;
   stepSeconds: number;
   depth: number;
   brightness: number;
@@ -224,6 +225,7 @@ export class AudioEngine {
     dynColorsHex: string[];
     dynColorsRgb: RgbColor[];
     dynStyle: DynamicTransitionStyle;
+    dynSpectrumMode: SpectrumSubMode;
     dynStepSeconds: number;
     dynDepth: number;
     label: string;
@@ -233,8 +235,13 @@ export class AudioEngine {
     const dl = this.params.dynamicLayer;
 
     if (mode === 'dynamic') {
+      const sm: SpectrumSubMode = dl.spectrumMode === 'ring' ? 'ring' : 'gamut';
       const label =
-        dl.style === 'spectrum' ? 'Весь RGB · 360°' : `${dl.label} · ${dl.colorsHex.length} цв.`;
+        dl.style === 'spectrum'
+          ? sm === 'ring'
+            ? 'Весь RGB · Круг'
+            : 'Весь RGB · Макс.'
+          : `${dl.label} · ${dl.colorsHex.length} цв.`;
       return {
         kind: 'dynamic',
         color: dl.colorsRgb[0] ?? this.params.baseColor,
@@ -242,6 +249,7 @@ export class AudioEngine {
         dynColorsHex: dl.colorsHex,
         dynColorsRgb: dl.colorsRgb,
         dynStyle: dl.style,
+        dynSpectrumMode: sm,
         dynStepSeconds: dl.stepSeconds,
         dynDepth: dl.depth,
         label,
@@ -262,6 +270,7 @@ export class AudioEngine {
           dynColorsHex: dynHex,
           dynColorsRgb: rgbList,
           dynStyle: bd.dynamicStyle ?? 'crossfade',
+          dynSpectrumMode: bd.dynamicSpectrumMode ?? dl.spectrumMode ?? 'gamut',
           dynStepSeconds: bd.dynamicStepSeconds ?? 4.0,
           dynDepth: bd.dynamicDepth ?? 74,
           label: bd.label,
@@ -274,6 +283,7 @@ export class AudioEngine {
         dynColorsHex: dl.colorsHex,
         dynColorsRgb: dl.colorsRgb,
         dynStyle: dl.style,
+        dynSpectrumMode: dl.spectrumMode ?? 'gamut',
         dynStepSeconds: dl.stepSeconds,
         dynDepth: dl.depth,
         label: bd.label,
@@ -287,6 +297,7 @@ export class AudioEngine {
       dynColorsHex: dl.colorsHex,
       dynColorsRgb: dl.colorsRgb,
       dynStyle: dl.style,
+      dynSpectrumMode: dl.spectrumMode ?? 'gamut',
       dynStepSeconds: dl.stepSeconds,
       dynDepth: dl.depth,
       label: 'Свой цвет',
@@ -305,6 +316,7 @@ export class AudioEngine {
       dynamicStyle: eff.dynStyle,
       dynamicStepSeconds: eff.dynStepSeconds,
       dynamicDepth: eff.dynDepth,
+      spectrumMode: eff.dynSpectrumMode,
       backdropLabel: eff.label,
     }).catch(() => {});
   }
@@ -656,6 +668,7 @@ export class AudioEngine {
         dynamicStyle: eff.dynStyle,
         dynamicStepSeconds: eff.dynStepSeconds,
         dynamicDepth: eff.dynDepth,
+        spectrumMode: eff.dynSpectrumMode,
         backdropLabel: eff.label,
       });
 
@@ -991,12 +1004,27 @@ export class AudioEngine {
       this.snapshot.beatsDetected += 1;
       if (this.snapshot.subMode === 'rhythm') {
         if (eff.kind === 'dynamic' && eff.dynStyle === 'spectrum') {
-          // В режиме «Весь RGB» каждый бит мягко шагает на +30° по полному откалиброванному спектру
-          this.paletteIndex = (this.paletteIndex + 1) % 12;
+          this.paletteIndex = (this.paletteIndex + 1) % 3600;
           const curColor = this.lastFrame?.activeColor ?? this.rhythmTo;
-          const sat = 25 + (clampPercent(eff.dynDepth, 0, 100) / 100) * 75;
+          const nextAngle =
+            eff.dynSpectrumMode === 'ring'
+              ? (this.paletteIndex * 30) % 360
+              : (this.paletteIndex * 137.507764) % 360;
+          const sat =
+            eff.dynSpectrumMode === 'ring'
+              ? 25 + (clampPercent(eff.dynDepth, 0, 100) / 100) * 75
+              : Math.max(
+                  18,
+                  Math.min(
+                    100,
+                    100 -
+                      (clampPercent(eff.dynDepth, 0, 100) / 100) *
+                        78 *
+                        (0.5 - 0.5 * Math.cos(this.paletteIndex * 1.19998)),
+                  ),
+                );
           this.rhythmFrom = { ...curColor };
-          this.rhythmTo = hsvToFloatRgb(warpedAngleToHue(this.paletteIndex * 30), sat, 100);
+          this.rhythmTo = hsvToFloatRgb(warpedAngleToHue(nextAngle), sat, 100);
           this.rhythmBlendStartMs = nowMs;
         } else {
           const seq = eff.kind === 'dynamic' ? eff.dynColorsRgb : this.getActivePalette();
@@ -1086,6 +1114,7 @@ export class AudioEngine {
         this.dynamicPhaseMs,
         maxBr,
         depth,
+        eff.dynSpectrumMode,
       );
       colorFloat = sample.colorFloat;
       const baseFrac = sample.brightnessFloat / Math.max(1, maxBr);
@@ -1101,6 +1130,7 @@ export class AudioEngine {
           this.dynamicPhaseMs,
           maxBr,
           eff.dynDepth,
+          eff.dynSpectrumMode,
         );
         colorFloat = sample.colorFloat;
       }
@@ -1117,6 +1147,7 @@ export class AudioEngine {
           this.dynamicPhaseMs,
           maxBr,
           eff.dynDepth,
+          eff.dynSpectrumMode,
         );
         colorFloat = sample.colorFloat;
         const baseMod = 0.45 + 0.55 * (sample.brightnessFloat / Math.max(1, maxBr));

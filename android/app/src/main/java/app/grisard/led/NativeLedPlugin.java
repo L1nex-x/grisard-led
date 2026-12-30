@@ -428,7 +428,9 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("balG", 100),
             call.getInt("balB", 100),
             call.getString("streamSmoothness", "ultra"),
-            call.getString("staticDimming", "hardware")
+            call.getString("staticDimming", "software"),
+            call.getInt("turnOnFloorG", LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G),
+            call.getInt("turnOnFloorB", LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B)
         );
         call.resolve();
     }
@@ -715,6 +717,7 @@ public class NativeLedPlugin extends Plugin {
             call.getString("dynamicStyle"),
             call.getDouble("dynamicStepSeconds"),
             call.getInt("dynamicDepth"),
+            call.getString("spectrumMode"),
             call.getString("backdropLabel")
         );
         call.resolve();
@@ -786,6 +789,7 @@ public class NativeLedPlugin extends Plugin {
             call.getString("dynamicStyle", "crossfade"),
             call.getDouble("dynamicStepSeconds", 4.0),
             call.getInt("dynamicDepth", 74),
+            call.getString("spectrumMode", "gamut"),
             call.getString("backdropLabel", "")
         );
     }
@@ -806,6 +810,7 @@ public class NativeLedPlugin extends Plugin {
             call.getDouble("stepSeconds", 4.0),
             call.getInt("depth", 70),
             call.getInt("brightness", 82),
+            call.getString("spectrumMode", "gamut"),
             call.getString("label", "Динамика")
         );
 
@@ -832,6 +837,7 @@ public class NativeLedPlugin extends Plugin {
             call.getDouble("stepSeconds", 4.0),
             call.getInt("depth", 70),
             call.getInt("brightness", 82),
+            call.getString("spectrumMode", "gamut"),
             call.getString("label")
         );
         call.resolve();

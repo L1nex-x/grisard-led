@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import {
   calibrateAtomicStreamBytes,
   calibrateRgbForLed,
+  computeHardwarePrecompensatedCommand,
   DEFAULT_CALIBRATION_CONFIG,
+  DEFAULT_TURN_ON_FLOOR_B,
+  DEFAULT_TURN_ON_FLOOR_G,
   hueToWarpedAngle,
   warpedAngleToHue,
 } from '../src/ble/ledCalibration';
@@ -155,9 +158,67 @@ function oklabDistance(
   }
 }
 
-// 4. КРИТИЧНЫЙ ТЕСТ v1.8.1: программный димминг (Динамика / Музыка / software-режим) на 27%, 20%, 10%, 5%, 1%
-//    Учитывает Vf ~3.1В на 20-метровой ленте: G >= 10, B >= 11 для активных каналов!
+// 4. КРИТИЧНЫЙ ТЕСТ v1.8.2: физическая модель Deadzone-Offset на реальных точках свала 20-метровой ленты
+//    — Вишнёвый (255,0,24) на 49%, 35%, 20%, 10%, 5%, 2% -> B >= turnOnFloorB (13), G === 0
+//    — Морковный (255,88,14) на 33%, 25%, 15%, 10%, 5%, 2% -> G >= turnOnFloorG (12)
+//    — Кармин (255,0,44) на 7%, 5%, 3%, 1% -> B >= turnOnFloorB (13), G === 0
+//    — Чистый красный (255,0,0) на 100%, 49%, 33%, 10%, 5%, 2%, 1% -> строго G === 0 и B === 0!
 {
+  const cherry = { r: 255, g: 0, b: 24 };
+  for (const br of [49, 35, 20, 10, 5, 2]) {
+    const out = calibrateAtomicStreamBytes(cherry, DEFAULT_CALIBRATION_CONFIG, br);
+    assert.ok(
+      out.b >= DEFAULT_TURN_ON_FLOOR_B,
+      `Вишнёвый at ${br}% collapsed B below turnOnFloorB (${DEFAULT_TURN_ON_FLOOR_B}): got ${JSON.stringify(out)}`,
+    );
+    assert.equal(out.g, 0, `Вишнёвый at ${br}% must keep G=0, got ${JSON.stringify(out)}`);
+    assert.ok(
+      out.r >= 10,
+      `Вишнёвый at ${br}% must preserve red dominance, got ${JSON.stringify(out)}`,
+    );
+  }
+
+  const carrot = { r: 255, g: 88, b: 14 };
+  for (const br of [33, 25, 15, 10, 5, 2]) {
+    const out = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, br);
+    assert.ok(
+      out.g >= DEFAULT_TURN_ON_FLOOR_G,
+      `Морковный at ${br}% collapsed G below turnOnFloorG (${DEFAULT_TURN_ON_FLOOR_G}): got ${JSON.stringify(out)}`,
+    );
+    assert.equal(
+      out.b,
+      0,
+      `Морковный at ${br}% must reject weak parasitic 3rd channel B consistently across 1..100%: got ${JSON.stringify(out)}`,
+    );
+  }
+
+  const carmine = { r: 255, g: 0, b: 44 };
+  for (const br of [7, 5, 3, 1]) {
+    const out = calibrateAtomicStreamBytes(carmine, DEFAULT_CALIBRATION_CONFIG, br);
+    assert.ok(
+      out.b >= DEFAULT_TURN_ON_FLOOR_B,
+      `Кармин at ${br}% collapsed B below turnOnFloorB (${DEFAULT_TURN_ON_FLOOR_B}): got ${JSON.stringify(out)}`,
+    );
+    assert.equal(out.g, 0, `Кармин at ${br}% must keep G=0, got ${JSON.stringify(out)}`);
+  }
+
+  const pureRed = { r: 255, g: 0, b: 0 };
+  for (const br of [100, 49, 33, 10, 5, 2, 1]) {
+    const out = calibrateAtomicStreamBytes(pureRed, DEFAULT_CALIBRATION_CONFIG, br);
+    assert.equal(
+      out.g,
+      0,
+      `Чистый красный at ${br}% must keep G === 0, got ${JSON.stringify(out)}`,
+    );
+    assert.equal(
+      out.b,
+      0,
+      `Чистый красный at ${br}% must keep B === 0, got ${JSON.stringify(out)}`,
+    );
+    assert.ok(out.r >= 1, `Чистый красный at ${br}% must remain lit (R >= 1)`);
+  }
+
+  // Плавность без скачков при спуске яркости 49% -> 1% на всех сложных цветах
   const testLevels = [27, 20, 10, 5, 1] as const;
   const cases: ReadonlyArray<{
     name: string;
@@ -166,19 +227,39 @@ function oklabDistance(
     expectBMin?: number;
     expectRZero?: boolean;
   }> = [
-    { name: 'Розовый', rgb: { r: 255, g: 51, b: 136 }, expectGMin: 10, expectBMin: 11 },
-    { name: 'Малиновый', rgb: { r: 232, g: 32, b: 104 }, expectGMin: 10, expectBMin: 11 },
-    { name: 'Оранжевый', rgb: { r: 255, g: 107, b: 26 }, expectGMin: 10 },
-    { name: 'Жёлтый', rgb: { r: 255, g: 224, b: 32 }, expectGMin: 10 },
-    { name: 'Фиолетовый', rgb: { r: 147, g: 71, b: 255 }, expectGMin: 10, expectBMin: 11 },
+    {
+      name: 'Розовый',
+      rgb: { r: 255, g: 51, b: 136 },
+      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
+      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
+    },
+    {
+      name: 'Малиновый',
+      rgb: { r: 232, g: 32, b: 104 },
+      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
+      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
+    },
+    { name: 'Оранжевый', rgb: { r: 255, g: 107, b: 26 }, expectGMin: DEFAULT_TURN_ON_FLOOR_G },
+    { name: 'Жёлтый', rgb: { r: 255, g: 224, b: 32 }, expectGMin: DEFAULT_TURN_ON_FLOOR_G },
+    {
+      name: 'Фиолетовый',
+      rgb: { r: 147, g: 71, b: 255 },
+      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
+      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
+    },
     {
       name: 'Бирюзовый',
       rgb: { r: 12, g: 208, b: 214 },
-      expectGMin: 10,
-      expectBMin: 11,
+      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
+      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
       expectRZero: true,
     },
-    { name: 'Тёплый белый', rgb: { r: 255, g: 225, b: 179 }, expectGMin: 10, expectBMin: 11 },
+    {
+      name: 'Тёплый белый',
+      rgb: { r: 255, g: 225, b: 179 },
+      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
+      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
+    },
   ];
 
   for (const br of testLevels) {
@@ -199,11 +280,49 @@ function oklabDistance(
       if (tc.expectRZero) {
         assert.equal(out.r, 0, `${tc.name} at ${br}% must keep R=0, got ${JSON.stringify(out)}`);
       }
-      // Проверка: на низкой яркости остаётся действительно приглушённой (<= 110)
       assert.ok(
         Math.max(out.r, out.g, out.b) <= 110,
         `${tc.name} at ${br}% should stay genuinely dim (<=110), got ${JSON.stringify(out)}`,
       );
+    }
+  }
+
+  // Пользовательские пороги зажигания (например, повышенные 18/20 для длинной просевшей ленты)
+  const boostedCfg = { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 18, turnOnFloorB: 20 };
+  const boostedCarrot = calibrateAtomicStreamBytes(carrot, boostedCfg, 10);
+  const boostedCherry = calibrateAtomicStreamBytes(cherry, boostedCfg, 10);
+  assert.ok(
+    boostedCarrot.g >= 18,
+    `Custom turnOnFloorG=18 must be respected: ${JSON.stringify(boostedCarrot)}`,
+  );
+  assert.ok(
+    boostedCherry.b >= 20,
+    `Custom turnOnFloorB=20 must be respected: ${JSON.stringify(boostedCherry)}`,
+  );
+
+  // Проверка предкомпенсации для аппаратного регистра BR (`floor(sent * BR / 100) >= eff`)
+  for (const [label, rgb, br] of [
+    ['Вишнёвый 49%', cherry, 49],
+    ['Вишнёвый 10%', cherry, 10],
+    ['Морковный 33%', carrot, 33],
+    ['Морковный 10%', carrot, 10],
+    ['Кармин 7%', carmine, 7],
+    ['Кармин 2%', carmine, 2],
+    ['Чистый красный 10%', pureRed, 10],
+  ] as const) {
+    const cmd = computeHardwarePrecompensatedCommand(rgb, DEFAULT_CALIBRATION_CONFIG, br);
+    const actualR = Math.floor((cmd.sentRgb.r * cmd.hardwareBrightness) / 100);
+    const actualG = Math.floor((cmd.sentRgb.g * cmd.hardwareBrightness) / 100);
+    const actualB = Math.floor((cmd.sentRgb.b * cmd.hardwareBrightness) / 100);
+    assert.ok(
+      actualR >= cmd.effectiveRgb.r &&
+        actualG >= cmd.effectiveRgb.g &&
+        actualB >= cmd.effectiveRgb.b,
+      `${label}: hardware precomp floor(sent*BR/100) must reach effectiveRgb (sent=${JSON.stringify(cmd.sentRgb)} BR=${cmd.hardwareBrightness} -> actual=[${actualR},${actualG},${actualB}] vs eff=${JSON.stringify(cmd.effectiveRgb)})`,
+    );
+    if (label.startsWith('Чистый красный')) {
+      assert.equal(cmd.sentRgb.g, 0);
+      assert.equal(cmd.sentRgb.b, 0);
     }
   }
 }
@@ -238,5 +357,5 @@ function oklabDistance(
 }
 
 console.log(
-  '✓ LED hardware calibration tests passed (v1.8.1: 300°->360° monotonic B without cutoff, 20m low-br G>=10/B>=11, 5050/2835/RAW)',
+  '✓ LED hardware calibration tests passed (v1.8.2: Deadzone-Offset Cherry/Carrot/Carmine 49..1%, Pure Red G=0/B=0, hardware BR precomp, 300°->360°)',
 );

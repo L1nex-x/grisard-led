@@ -12,7 +12,10 @@ import { AtomicRgbDeadband, BleDeadbandFilter } from './deadband';
 import {
   calibrateAtomicStreamBytes,
   calibrateRgbForLed,
+  computeHardwarePrecompensatedCommand,
   DEFAULT_CALIBRATION_CONFIG,
+  DEFAULT_TURN_ON_FLOOR_B,
+  DEFAULT_TURN_ON_FLOOR_G,
   getStreamPacingBounds,
 } from './ledCalibration';
 import {
@@ -476,7 +479,9 @@ export class BleManager {
         balG: this.calibration.balance.g,
         balB: this.calibration.balance.b,
         streamSmoothness: this.streamSmoothness,
-        staticDimming: this.calibration.staticDimming ?? 'hardware',
+        staticDimming: this.calibration.staticDimming ?? 'software',
+        turnOnFloorG: this.calibration.turnOnFloorG ?? DEFAULT_TURN_ON_FLOOR_G,
+        turnOnFloorB: this.calibration.turnOnFloorB ?? DEFAULT_TURN_ON_FLOOR_B,
       }).catch(() => {});
     }
   }
@@ -1325,13 +1330,12 @@ export class BleManager {
       return;
     }
     const protocol = this.getEffectiveProtocol();
-    const useSoftwareStatic =
-      protocol === 'elk-bledom' && this.calibration.staticDimming === 'software';
+    // По умолчанию (v1.8.2): точный 1-пакетный ШИМ ('software', BR=100%) с физической компенсацией порога G/B!
+    const useHardwarePrecomp =
+      protocol === 'elk-bledom' && this.calibration.staticDimming === 'hardware';
 
-    // Программный режим статики (опционально) или протоколы без аппаратного регистра яркости (Triones/Zengge):
-    // использует Chromaticity-Locked масштабирование (min G=10, B=11 на <28%)
-    if (useSoftwareStatic || protocol !== 'elk-bledom') {
-      if (useSoftwareStatic) {
+    if (!useHardwarePrecomp) {
+      if (protocol === 'elk-bledom') {
         this.armElkFullScaleForAtomicStream();
       }
       const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, safeBr);
@@ -1342,25 +1346,32 @@ export class BleManager {
       return;
     }
 
-    // Аппаратный режим ELK-BLEDOM (по умолчанию на ВСЁМ диапазоне 1%..100%):
-    // полные 8-битные калиброванные RGB + аппаратный регистр яркости 7E 00 01 BR без порога 28%!
+    // Опциональный аппаратный регистр ELK-BLEDOM с предкомпенсацией порога G/B и адаптивным BR_min:
+    // контроллер считает floor(sent_c * BR / 100) >= eff_c — 0 свала в красный!
     const wasFullScale = this.elkHardwareFullScaleArmed;
     this.disarmElkFullScale();
-    const calibrated = calibrateRgbForLed(rgb, this.calibration);
-    const bytes = buildColorPacket(protocol, calibrated, safeBr, this.channelOrder);
-    const colorPayload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
+    const { sentRgb, hardwareBrightness } = computeHardwarePrecompensatedCommand(
+      rgb,
+      this.calibration,
+      safeBr,
+    );
+    const colorBytes = buildColorPacket(protocol, sentRgb, hardwareBrightness, this.channelOrder);
+    const colorPayload: QueuedCommand = {
+      command: 'color',
+      bytes: colorBytes,
+      protocol,
+      isFinal: final,
+    };
+    const brBytes = buildBrightnessPacket(protocol, sentRgb, hardwareBrightness, this.channelOrder);
+    const brPayload: QueuedCommand = {
+      command: 'brightness',
+      bytes: brBytes,
+      protocol,
+      isFinal: final,
+    };
 
-    if (wasFullScale || forceAlsoBrightness) {
-      const brBytes = buildBrightnessPacket(protocol, calibrated, safeBr, this.channelOrder);
-      const brPayload: QueuedCommand = {
-        command: 'brightness',
-        bytes: brBytes,
-        protocol,
-        isFinal: final,
-      };
+    if (wasFullScale || forceAlsoBrightness || hardwareBrightness !== safeBr || final) {
       this.queue.flushPair(colorPayload, brPayload);
-    } else if (final) {
-      this.queue.flush(colorPayload);
     } else {
       this.queue.enqueue(colorPayload);
     }
@@ -1378,11 +1389,11 @@ export class BleManager {
       return;
     }
     const protocol = this.getEffectiveProtocol();
-    const useSoftwareStatic =
-      protocol === 'elk-bledom' && this.calibration.staticDimming === 'software';
+    const useHardwarePrecomp =
+      protocol === 'elk-bledom' && this.calibration.staticDimming === 'hardware';
 
-    if (useSoftwareStatic || protocol !== 'elk-bledom') {
-      if (useSoftwareStatic) {
+    if (!useHardwarePrecomp) {
+      if (protocol === 'elk-bledom') {
         this.armElkFullScaleForAtomicStream();
       }
       const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, safeBr);
@@ -1393,33 +1404,30 @@ export class BleManager {
       return;
     }
 
-    // Аппаратный регистр яркости ELK-BLEDOM (7E 00 01 BR, BR=1..100) без порога 28% и двойного затемнения!
-    const hwBr = clampPercent(safeBr, 1, 100);
-    const wasFullScale = this.elkHardwareFullScaleArmed;
+    // Аппаратный регистр с предкомпенсацией порога G/B и адаптивным BR_min:
+    // при каждом изменении BR пересчитывает sentRgb + brUsed, чтобы G/B никогда не гасли ниже порога!
+    const hwTarget = clampPercent(safeBr, 1, 100);
     this.disarmElkFullScale();
-    const calibrated = calibrateRgbForLed(rgb, this.calibration);
-    const brBytes = buildBrightnessPacket(protocol, calibrated, hwBr, this.channelOrder);
+    const { sentRgb, hardwareBrightness } = computeHardwarePrecompensatedCommand(
+      rgb,
+      this.calibration,
+      hwTarget,
+    );
+    const colorBytes = buildColorPacket(protocol, sentRgb, hardwareBrightness, this.channelOrder);
+    const brBytes = buildBrightnessPacket(protocol, sentRgb, hardwareBrightness, this.channelOrder);
+    const colorPayload: QueuedCommand = {
+      command: 'color',
+      bytes: colorBytes,
+      protocol,
+      isFinal: false,
+    };
     const brPayload: QueuedCommand = {
       command: 'brightness',
       bytes: brBytes,
       protocol,
       isFinal: final,
     };
-
-    if (wasFullScale) {
-      const colorBytes = buildColorPacket(protocol, calibrated, hwBr, this.channelOrder);
-      const colorPayload: QueuedCommand = {
-        command: 'color',
-        bytes: colorBytes,
-        protocol,
-        isFinal: false,
-      };
-      this.queue.flushPair(colorPayload, brPayload);
-    } else if (final) {
-      this.queue.flush(brPayload);
-    } else {
-      this.queue.enqueue(brPayload);
-    }
+    this.queue.flushPair(colorPayload, brPayload);
   }
 
   sendPower(on: boolean): void {

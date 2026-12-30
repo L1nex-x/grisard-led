@@ -9,7 +9,12 @@ import {
   MIN_DYNAMIC_STEP_SECONDS,
   MIN_SPECTRUM_CYCLE_SECONDS,
 } from '../ble/dynamicEngine';
-import type { CustomDynamicPreset, DynamicTransitionStyle, StripMode } from '../ble/types';
+import type {
+  CustomDynamicPreset,
+  DynamicTransitionStyle,
+  SpectrumSubMode,
+  StripMode,
+} from '../ble/types';
 import { DynamicPreviewStrip } from './DynamicPreviewStrip';
 import { PrecisionSlider } from './PrecisionSlider';
 
@@ -30,6 +35,7 @@ interface DynamicPanelProps {
   selectedIndex: number;
   runningIndex: number;
   style: DynamicTransitionStyle;
+  spectrumMode: SpectrumSubMode;
   stepSeconds: number;
   depth: number;
   brightness: number;
@@ -38,6 +44,7 @@ interface DynamicPanelProps {
   onSelectColorStep: (index: number) => void;
   onAddColorStep: () => void;
   onChangeStyle: (style: DynamicTransitionStyle) => void;
+  onChangeSpectrumMode: (mode: SpectrumSubMode) => void;
   onDragStepSeconds: (sec: number) => void;
   onCommitStepSeconds: (sec: number) => void;
   onDragDepth: (depth: number) => void;
@@ -67,6 +74,7 @@ export const DynamicPanel = memo(function DynamicPanel({
   selectedIndex,
   runningIndex,
   style,
+  spectrumMode,
   stepSeconds,
   depth,
   brightness,
@@ -75,6 +83,7 @@ export const DynamicPanel = memo(function DynamicPanel({
   onSelectColorStep,
   onAddColorStep,
   onChangeStyle,
+  onChangeSpectrumMode,
   onDragStepSeconds,
   onCommitStepSeconds,
   onDragDepth,
@@ -88,13 +97,17 @@ export const DynamicPanel = memo(function DynamicPanel({
 }: DynamicPanelProps) {
   const longPressRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
-  const [chipsReady, setChipsReady] = useState(active);
+  const [panelStage, setPanelStage] = useState<0 | 1 | 2>(active ? 2 : 0);
 
   useEffect(() => {
-    if (!active || chipsReady) return;
-    const t = window.setTimeout(() => setChipsReady(true), 55);
-    return () => window.clearTimeout(t);
-  }, [active, chipsReady]);
+    if (!active || panelStage >= 2) return;
+    const t1 = window.setTimeout(() => setPanelStage((p) => Math.max(p, 1) as 0 | 1 | 2), 48);
+    const t2 = window.setTimeout(() => setPanelStage(2), 110);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [active, panelStage]);
 
   const clearLongPress = () => {
     if (longPressRef.current !== null) {
@@ -169,23 +182,60 @@ export const DynamicPanel = memo(function DynamicPanel({
 
       {source === 'custom' ? (
         <div data-testid="custom-dynamic-builder" className="space-y-2">
-          {/* Живое 120 Гц превью (стартует через 55 мс после открытия вкладки — 0 Long Tasks на переключении) */}
+          {/* Живое 120 Гц превью (стартует на 2-й волне после открытия вкладки — 0 Long Tasks на 4× CPU) */}
           <DynamicPreviewStrip
             colors={colors}
             style={style}
+            spectrumMode={spectrumMode}
             stepSeconds={stepSeconds}
             depth={depth}
             brightness={brightness}
-            active={active && chipsReady && !dimmed}
+            active={active && panelStage >= 2 && !dimmed}
             height={10}
             testId="dynamic-preview-canvas"
           />
 
-          {/* Для пользовательских палитр — цепочка бусин; для «Весь RGB» — настройка насыщенности */}
+          {/* Для пользовательских палитр — цепочка бусин; для «Весь RGB» — Макс. цветов | Чистый круг + охват */}
           {isSpectrum ? (
-            <div data-testid="full-rgb-controls">
+            <div data-testid="full-rgb-controls" className="space-y-1.5">
+              <div
+                role="tablist"
+                aria-label="Режим охвата Весь RGB"
+                data-testid="full-rgb-submode-switch"
+                className="grid grid-cols-2 overflow-hidden rounded-full border border-line bg-surface p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spectrumMode === 'gamut'}
+                  data-testid="full-rgb-mode-gamut"
+                  onClick={() => onChangeSpectrumMode('gamut')}
+                  className={`pressable flex h-6.5 cursor-pointer items-center justify-center rounded-full px-2 text-[12px] ${
+                    spectrumMode === 'gamut'
+                      ? 'bg-accent-soft font-semibold text-accent-bright'
+                      : 'font-normal text-ink-muted'
+                  }`}
+                >
+                  Макс. цветов
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spectrumMode === 'ring'}
+                  data-testid="full-rgb-mode-ring"
+                  onClick={() => onChangeSpectrumMode('ring')}
+                  className={`pressable flex h-6.5 cursor-pointer items-center justify-center rounded-full px-2 text-[12px] ${
+                    spectrumMode === 'ring'
+                      ? 'bg-accent-soft font-semibold text-accent-bright'
+                      : 'font-normal text-ink-muted'
+                  }`}
+                >
+                  Чистый круг
+                </button>
+              </div>
+
               <PrecisionSlider
-                label="Насыщенность спектра"
+                label={spectrumMode === 'gamut' ? 'Охват пастели' : 'Насыщенность'}
                 value={depth}
                 min={0}
                 max={100}
@@ -241,103 +291,107 @@ export const DynamicPanel = memo(function DynamicPanel({
             </div>
           )}
 
-          {/* Шаблоны (включая «Весь RGB») + 8 алгоритмов */}
-          {chipsReady ? (
-            <>
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                {allPresets.map((preset) => {
-                  const isCur =
-                    preset.style === 'spectrum'
-                      ? style === 'spectrum'
-                      : preset.style === style &&
-                        preset.colors.length === colors.length &&
-                        preset.colors.every((c, i) => c === colors[i]);
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-testid={`dynamic-preset-${preset.id}`}
-                      onContextMenu={(e) => {
-                        if (!preset.builtIn) e.preventDefault();
-                      }}
-                      onPointerDown={() => {
-                        if (preset.builtIn) return;
+          {/* Шаблоны (волна 1) + 8 алгоритмов (волна 2) для строгого 0 Long Tasks на 4× CPU */}
+          {panelStage >= 1 ? (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {allPresets.map((preset) => {
+                const isCur =
+                  preset.style === 'spectrum'
+                    ? style === 'spectrum'
+                    : preset.style === style &&
+                      preset.colors.length === colors.length &&
+                      preset.colors.every((c, i) => c === colors[i]);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`dynamic-preset-${preset.id}`}
+                    onContextMenu={(e) => {
+                      if (!preset.builtIn) e.preventDefault();
+                    }}
+                    onPointerDown={() => {
+                      if (preset.builtIn) return;
+                      longPressedRef.current = false;
+                      clearLongPress();
+                      longPressRef.current = window.setTimeout(() => {
+                        longPressedRef.current = true;
+                        longPressRef.current = null;
+                        onDeleteSavedPreset(preset.id);
+                      }, LONG_PRESS_MS);
+                    }}
+                    onPointerUp={clearLongPress}
+                    onPointerCancel={clearLongPress}
+                    onPointerLeave={clearLongPress}
+                    onClick={() => {
+                      if (longPressedRef.current) {
                         longPressedRef.current = false;
-                        clearLongPress();
-                        longPressRef.current = window.setTimeout(() => {
-                          longPressedRef.current = true;
-                          longPressRef.current = null;
-                          onDeleteSavedPreset(preset.id);
-                        }, LONG_PRESS_MS);
-                      }}
-                      onPointerUp={clearLongPress}
-                      onPointerCancel={clearLongPress}
-                      onPointerLeave={clearLongPress}
-                      onClick={() => {
-                        if (longPressedRef.current) {
-                          longPressedRef.current = false;
-                          return;
-                        }
-                        onApplyPreset(preset);
-                      }}
-                      className={`pressable inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] ${
-                        isCur
-                          ? 'border-accent/50 bg-accent-soft font-semibold text-accent-bright'
-                          : 'border-line bg-surface font-normal text-ink-muted'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={
-                          preset.style === 'spectrum'
-                            ? {
-                                backgroundImage:
-                                  'linear-gradient(135deg, #FF4D4D 0%, #20D9B0 50%, #8A48FF 100%)',
-                              }
-                            : { backgroundColor: preset.colors[0] ?? '#FF7A1F' }
-                        }
-                      />
-                      <span>{preset.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div
-                role="tablist"
-                aria-label="Алгоритм динамики"
-                data-testid="dynamic-style-switch"
-                className="flex items-center gap-1 overflow-x-auto no-scrollbar"
-              >
-                {DYNAMIC_STYLES.map((item) => {
-                  const selected = style === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      data-testid={`dynamic-style-${item.id}`}
-                      onClick={() => onChangeStyle(item.id)}
-                      className={`pressable flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-[12px] ${
-                        selected
-                          ? 'border-accent/45 bg-accent-soft font-semibold text-accent-bright'
-                          : 'border-line bg-surface font-normal text-ink-muted'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </>
+                        return;
+                      }
+                      onApplyPreset(preset);
+                    }}
+                    className={`pressable inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] ${
+                      isCur
+                        ? 'border-accent/50 bg-accent-soft font-semibold text-accent-bright'
+                        : 'border-line bg-surface font-normal text-ink-muted'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={
+                        preset.style === 'spectrum'
+                          ? {
+                              backgroundImage:
+                                'linear-gradient(135deg, #FF4D4D 0%, #20D9B0 50%, #8A48FF 100%)',
+                            }
+                          : { backgroundColor: preset.colors[0] ?? '#FF7A1F' }
+                      }
+                    />
+                    <span>{preset.name}</span>
+                  </button>
+                );
+              })}
+            </div>
           ) : (
-            <div aria-hidden="true" className="h-[60px]" />
+            <div aria-hidden="true" className="h-[28px]" />
+          )}
+
+          {panelStage >= 2 ? (
+            <div
+              role="tablist"
+              aria-label="Алгоритм динамики"
+              data-testid="dynamic-style-switch"
+              className="flex items-center gap-1 overflow-x-auto no-scrollbar"
+            >
+              {DYNAMIC_STYLES.map((item) => {
+                const selected = style === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    data-testid={`dynamic-style-${item.id}`}
+                    onClick={() => onChangeStyle(item.id)}
+                    className={`pressable flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-[12px] ${
+                      selected
+                        ? 'border-accent/45 bg-accent-soft font-semibold text-accent-bright'
+                        : 'border-line bg-surface font-normal text-ink-muted'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div aria-hidden="true" className="h-[28px]" />
           )}
 
           <PrecisionSlider
-            label={isSpectrum ? 'Полный круг 360°' : 'Темп'}
+            label={
+              isSpectrum ? (spectrumMode === 'gamut' ? 'Темп витка' : 'Полный круг 360°') : 'Темп'
+            }
             value={
               isSpectrum
                 ? Math.max(

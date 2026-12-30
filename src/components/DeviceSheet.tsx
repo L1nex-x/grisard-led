@@ -23,6 +23,10 @@ import {
   CALIBRATION_PROFILES,
   calibrateRgbForLed,
   DEFAULT_CALIBRATION_CONFIG,
+  DEFAULT_TURN_ON_FLOOR_B,
+  DEFAULT_TURN_ON_FLOOR_G,
+  MAX_TURN_ON_FLOOR,
+  MIN_TURN_ON_FLOOR,
 } from '../ble/ledCalibration';
 import { isNativeLedAvailable } from '../ble/nativeLed';
 import { buildColorPacket, bytesToHex, PROTOCOL_LIST } from '../ble/protocols';
@@ -42,6 +46,7 @@ import type {
 import { ModalDialog } from '../design-system/ModalDialog';
 import { ToggleSwitch } from '../design-system/ToggleSwitch';
 import { type AppUpdateInfo, checkForAppUpdate } from '../storage/updater';
+import { PrecisionSlider } from './PrecisionSlider';
 
 interface DeviceSheetProps {
   open: boolean;
@@ -72,6 +77,8 @@ interface DeviceSheetProps {
   onChangeProtocol: (protocol: ProtocolSelection) => void;
   onChangeCalibrationProfile: (profile: LedCalibrationProfile) => void;
   onChangeCalibrationBalance: (balance: LedRgbBalance) => void;
+  onChangeTurnOnFloors: (floorG: number, floorB: number) => void;
+  onTestCalibrationPreset: (color: RgbColor, brightness: number, label: string) => void;
   onChangeStaticDimming: (mode: StaticDimmingMode) => void;
   onChangeTransitionSpeed: (speed: TransitionSpeedMode) => void;
   onChangeStreamSmoothness: (mode: StreamSmoothnessMode) => void;
@@ -87,14 +94,48 @@ const STATIC_DIMMING_OPTIONS: readonly {
   hint: string;
 }[] = [
   {
-    id: 'hardware',
-    label: 'Аппаратная',
-    hint: 'Рекомендуется · регистр контроллера 1–100% без свала оттенка в красный',
+    id: 'software',
+    label: 'Точный ШИМ',
+    hint: 'Рекомендуется (20 м) · шаг 1/255 и точная компенсация порога G/B на 1–100%',
   },
   {
-    id: 'software',
-    label: 'Программная',
-    hint: 'Масштабирование RGB с хроматическим полом G/B для длинной ленты',
+    id: 'hardware',
+    label: 'Регистр BR',
+    hint: 'Аппаратный регистр контроллера с предкомпенсацией порога и адаптивным BR',
+  },
+] as const;
+
+const TURN_ON_TEST_PRESETS: readonly {
+  id: string;
+  name: string;
+  label: string;
+  color: RgbColor;
+  brightness: number;
+  dot: string;
+}[] = [
+  {
+    id: 'carrot-25',
+    name: 'Морковный',
+    label: 'Морковный 25%',
+    color: { r: 255, g: 88, b: 14 },
+    brightness: 25,
+    dot: '#FF580E',
+  },
+  {
+    id: 'cherry-35',
+    name: 'Вишнёвый',
+    label: 'Вишнёвый 35%',
+    color: { r: 255, g: 0, b: 24 },
+    brightness: 35,
+    dot: '#FF0018',
+  },
+  {
+    id: 'carmine-5',
+    name: 'Кармин',
+    label: 'Кармин 5%',
+    color: { r: 255, g: 0, b: 44 },
+    brightness: 5,
+    dot: '#FF002C',
   },
 ] as const;
 
@@ -160,6 +201,8 @@ export const DeviceSheet = memo(function DeviceSheet({
   onChangeProtocol,
   onChangeCalibrationProfile,
   onChangeCalibrationBalance,
+  onChangeTurnOnFloors,
+  onTestCalibrationPreset,
   onChangeStaticDimming,
   onChangeTransitionSpeed,
   onChangeStreamSmoothness,
@@ -172,37 +215,47 @@ export const DeviceSheet = memo(function DeviceSheet({
   const [diagOpen, setDiagOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
-  const [mountStage, setMountStage] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6 | 7>(0);
+  const [mountStage, setMountStage] = useState<0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8>(0);
 
-  // Поэтапное монтирование секций строго сверху вниз ПОСЛЕ showModal() (0 re-layout shift, 0 Long Tasks при 4× CPU)
+  // Поэтапное монтирование и размонтирование по 1 лёгкой секции (0 Long Tasks при 4× CPU)
   useEffect(() => {
     if (!open) {
-      // Поэтапное размонтирование после завершения 180 мс CSS-анимации закрытия (0 Long Tasks при 4× CPU)
       const u1 = window.setTimeout(
-        () => setMountStage((prev) => Math.min(prev, 4) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7),
-        200,
+        () => setMountStage((prev) => Math.min(prev, 6) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8),
+        195,
       );
       const u2 = window.setTimeout(
-        () => setMountStage((prev) => Math.min(prev, 1) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7),
-        260,
+        () => setMountStage((prev) => Math.min(prev, 4) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8),
+        245,
       );
-      const u3 = window.setTimeout(() => {
+      const u3 = window.setTimeout(
+        () => setMountStage((prev) => Math.min(prev, 3) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8),
+        295,
+      );
+      const u4 = window.setTimeout(
+        () => setMountStage((prev) => Math.min(prev, 1) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8),
+        345,
+      );
+      const u5 = window.setTimeout(() => {
         setMountStage(0);
         setDiagOpen(false);
-      }, 320);
+      }, 395);
       return () => {
         window.clearTimeout(u1);
         window.clearTimeout(u2);
         window.clearTimeout(u3);
+        window.clearTimeout(u4);
+        window.clearTimeout(u5);
       };
     }
-    const t1 = window.setTimeout(() => setMountStage(1), 95);
-    const t2 = window.setTimeout(() => setMountStage(2), 150);
-    const t3 = window.setTimeout(() => setMountStage(3), 205);
-    const t4 = window.setTimeout(() => setMountStage(4), 260);
-    const t5 = window.setTimeout(() => setMountStage(5), 315);
-    const t6 = window.setTimeout(() => setMountStage(6), 370);
-    const t7 = window.setTimeout(() => setMountStage(7), 425);
+    const t1 = window.setTimeout(() => setMountStage(1), 90);
+    const t2 = window.setTimeout(() => setMountStage(2), 140);
+    const t3 = window.setTimeout(() => setMountStage(3), 190);
+    const t4 = window.setTimeout(() => setMountStage(4), 240);
+    const t5 = window.setTimeout(() => setMountStage(5), 290);
+    const t6 = window.setTimeout(() => setMountStage(6), 340);
+    const t7 = window.setTimeout(() => setMountStage(7), 390);
+    const t8 = window.setTimeout(() => setMountStage(8), 440);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
@@ -211,6 +264,7 @@ export const DeviceSheet = memo(function DeviceSheet({
       window.clearTimeout(t5);
       window.clearTimeout(t6);
       window.clearTimeout(t7);
+      window.clearTimeout(t8);
     };
   }, [open]);
 
@@ -243,8 +297,14 @@ export const DeviceSheet = memo(function DeviceSheet({
   }, [diagOpen, currentColor, calibration, ble.protocol, brightness, channelOrder]);
   const activeProfileMeta =
     CALIBRATION_PROFILES.find((p) => p.id === calibration.profile) ?? CALIBRATION_PROFILES[0];
+  const floorG = calibration.turnOnFloorG ?? DEFAULT_TURN_ON_FLOOR_G;
+  const floorB = calibration.turnOnFloorB ?? DEFAULT_TURN_ON_FLOOR_B;
   const balanceModified =
-    calibration.balance.r !== 100 || calibration.balance.g !== 100 || calibration.balance.b !== 100;
+    calibration.balance.r !== 100 ||
+    calibration.balance.g !== 100 ||
+    calibration.balance.b !== 100 ||
+    floorG !== DEFAULT_TURN_ON_FLOOR_G ||
+    floorB !== DEFAULT_TURN_ON_FLOOR_B;
   const nativeCore = isNativeLedAvailable();
 
   return (
@@ -447,9 +507,10 @@ export const DeviceSheet = memo(function DeviceSheet({
                   <button
                     type="button"
                     data-testid="reset-rgb-balance"
-                    onClick={() =>
-                      onChangeCalibrationBalance({ ...DEFAULT_CALIBRATION_CONFIG.balance })
-                    }
+                    onClick={() => {
+                      onChangeCalibrationBalance({ ...DEFAULT_CALIBRATION_CONFIG.balance });
+                      onChangeTurnOnFloors(DEFAULT_TURN_ON_FLOOR_G, DEFAULT_TURN_ON_FLOOR_B);
+                    }}
                     className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-accent-bright"
                   >
                     <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -535,8 +596,78 @@ export const DeviceSheet = memo(function DeviceSheet({
                 </div>
               ) : null}
 
-              {/* Волна 4: Яркость в статике, плавность потока и скорость смены цвета */}
+              {/* Волна 4: Порог зажигания (20 м) — изолированная лёгкая волна */}
               {mountStage >= 4 ? (
+                <div
+                  data-testid="turn-on-floor-section"
+                  className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5"
+                  style={{ contain: 'layout style' }}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <p className="text-[13.5px] font-medium text-ink">Порог зажигания (20 м)</p>
+                    <span className="tabular-nums text-[12px] text-ink-muted">
+                      G {floorG} · B {floorB}
+                    </span>
+                  </div>
+
+                  <PrecisionSlider
+                    label="Зелёный (G)"
+                    value={floorG}
+                    min={MIN_TURN_ON_FLOOR}
+                    max={MAX_TURN_ON_FLOOR}
+                    step={1}
+                    formatValue={(v) => `${Math.round(v)}`}
+                    testId="turn-on-floor-g-slider"
+                    onDrag={(v) => onChangeTurnOnFloors(Math.round(v), floorB)}
+                    onCommit={(v) => onChangeTurnOnFloors(Math.round(v), floorB)}
+                  />
+
+                  <PrecisionSlider
+                    label="Синий (B)"
+                    value={floorB}
+                    min={MIN_TURN_ON_FLOOR}
+                    max={MAX_TURN_ON_FLOOR}
+                    step={1}
+                    formatValue={(v) => `${Math.round(v)}`}
+                    testId="turn-on-floor-b-slider"
+                    onDrag={(v) => onChangeTurnOnFloors(floorG, Math.round(v))}
+                    onCommit={(v) => onChangeTurnOnFloors(floorG, Math.round(v))}
+                  />
+
+                  <div
+                    data-testid="turn-on-test-presets"
+                    className="grid grid-cols-3 gap-1.5 pt-0.5"
+                  >
+                    {TURN_ON_TEST_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`test-preset-${preset.id}`}
+                        aria-label={`Тест: ${preset.label}`}
+                        onClick={() =>
+                          onTestCalibrationPreset(preset.color, preset.brightness, preset.label)
+                        }
+                        className="pressable flex h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-[8px] border border-line bg-canvas px-1.5 text-center"
+                      >
+                        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium leading-none text-ink">
+                          <span
+                            aria-hidden="true"
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: preset.dot }}
+                          />
+                          <span>{preset.name}</span>
+                        </span>
+                        <span className="tabular-nums text-[10.5px] leading-none text-ink-muted">
+                          {preset.brightness}%
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Волна 5: Яркость в статике, плавность потока и смена цвета */}
+              {mountStage >= 5 ? (
                 <div className="space-y-3" style={{ contain: 'layout style' }}>
                   <div className="space-y-1.5">
                     <p className="text-[13.5px] font-medium text-ink">Яркость в статике</p>
@@ -547,7 +678,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                       className="grid grid-cols-2 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
                     >
                       {STATIC_DIMMING_OPTIONS.map((opt) => {
-                        const active = (calibration.staticDimming ?? 'hardware') === opt.id;
+                        const active = (calibration.staticDimming ?? 'software') === opt.id;
                         return (
                           <button
                             key={opt.id}
@@ -570,7 +701,7 @@ export const DeviceSheet = memo(function DeviceSheet({
                     <p className="text-[12px] leading-snug text-ink-muted">
                       {
                         STATIC_DIMMING_OPTIONS.find(
-                          (o) => o.id === (calibration.staticDimming ?? 'hardware'),
+                          (o) => o.id === (calibration.staticDimming ?? 'software'),
                         )?.hint
                       }
                     </p>
@@ -653,8 +784,8 @@ export const DeviceSheet = memo(function DeviceSheet({
             </section>
           ) : null}
 
-          {/* Волна 5: Порядок каналов RGB */}
-          {mountStage >= 5 ? (
+          {/* Волна 6: Порядок каналов RGB */}
+          {mountStage >= 6 ? (
             <section
               className="space-y-2.5 border-t border-line pt-4"
               style={{
@@ -755,8 +886,8 @@ export const DeviceSheet = memo(function DeviceSheet({
             </section>
           ) : null}
 
-          {/* Волна 6: Фоновая работа и Doze-таймеры */}
-          {mountStage >= 6 ? (
+          {/* Волна 7: Фоновая работа и Doze-таймеры */}
+          {mountStage >= 7 ? (
             <section
               data-testid="background-mode-section"
               className="space-y-2.5 border-t border-line pt-4"
@@ -888,8 +1019,8 @@ export const DeviceSheet = memo(function DeviceSheet({
             </section>
           ) : null}
 
-          {/* Волна 7: Виброотклик и OTA-обновления */}
-          {mountStage >= 7 ? (
+          {/* Волна 8: Виброотклик и OTA-обновления */}
+          {mountStage >= 8 ? (
             <div
               className="space-y-4"
               style={{

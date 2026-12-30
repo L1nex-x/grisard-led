@@ -18,6 +18,7 @@ import {
   generateHarmonicPalette,
   sampleCustomDynamicFrame,
 } from '../src/ble/dynamicEngine';
+import { calibrateAtomicStreamBytes, DEFAULT_CALIBRATION_CONFIG } from '../src/ble/ledCalibration';
 import { DEFAULT_APP_STATE, loadPersistedState, savePersistedState } from '../src/storage/storage';
 import {
   APP_VERSION,
@@ -253,57 +254,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.8.1 («Ореол»):
-//    — для установленного APK v1.8.0 (nativeSchema = '1.8.0') релиз v1.8.1 (minNativeVersion = '1.8.1')
+// 8. OTA-логика v1.8.2 («Ореол»):
+//    — для установленного APK v1.8.1 (nativeSchema = '1.8.1') релиз v1.8.2 (minNativeVersion = '1.8.2')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.8.1 (1.8.1 -> 1.8.2) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.8.2 (1.8.2 -> 1.8.3) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.8.1');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.1');
-  assert.equal(cleanVersion('v1.8.1-rc1'), '1.8.1');
-  assert.equal(isNewerVersion('1.8.1', '1.8.0'), true);
-  assert.equal(isNewerVersion('1.8.1', '1.8.1'), false);
+  assert.equal(APP_VERSION, '1.8.2');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.2');
+  assert.equal(cleanVersion('v1.8.2-rc1'), '1.8.2');
+  assert.equal(isNewerVersion('1.8.2', '1.8.1'), true);
+  assert.equal(isNewerVersion('1.8.2', '1.8.2'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade181 = parsePagesManifest(
+  const nativeUpgrade182 = parsePagesManifest(
     {
-      version: '1.8.1',
+      version: '1.8.2',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.1',
+      minNativeVersion: '1.8.2',
     },
-    '1.8.0',
+    '1.8.1',
   );
-  assert.ok(nativeUpgrade181 !== null);
-  assert.equal(nativeUpgrade181.version, '1.8.1');
+  assert.ok(nativeUpgrade182 !== null);
+  assert.equal(nativeUpgrade182.version, '1.8.2');
   assert.equal(
-    nativeUpgrade181.requiresApkUpdate,
+    nativeUpgrade182.requiresApkUpdate,
     true,
-    '1.8.0 -> 1.8.1 MUST require APK install due to Java LedProtocolCodec & NativeBleController fixes',
+    '1.8.1 -> 1.8.2 MUST require APK install due to Java Deadzone-Offset & 3-axis Full RGB gamut',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade181, true),
+    canInstallOtaUpdate(nativeUpgrade182, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta182 = parsePagesManifest(
+  const futureOta183 = parsePagesManifest(
     {
-      version: '1.8.2',
+      version: '1.8.3',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.1',
+      minNativeVersion: '1.8.2',
     },
-    '1.8.1',
+    '1.8.2',
   );
-  assert.ok(futureOta182 !== null);
-  assert.equal(futureOta182.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta182, true), true);
+  assert.ok(futureOta183 !== null);
+  assert.equal(futureOta183.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta183, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta182, false),
+    canInstallOtaUpdate(futureOta183, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -953,11 +954,65 @@ import {
   );
 }
 
-// 19. Режим «Весь RGB» (spectrum): бесшовный 360°-цикл (phase 0.999 -> 0.001) + наследование в Музыке
+// 19. Режим «Весь RGB» v1.8.2:
+//     — «Макс. цветов» (gamut): 3-осевая квазипериодическая спираль золотого сечения (φ) ->
+//       > 2500 уникальных калиброванных RGB-троек за 6000 шагов, >= 30 русских названий (вкл. пастели/тёплые/ледяные),
+//       плавность кадр-к-кадру (maxChannelStep <= 8);
+//     — «Чистый круг» (ring): бесшовный 360°-цикл (phase 0.999 -> 0.001) + R/G/B-первичные + наследование в Музыке!
 {
-  const cycleSec = 24;
-  const atEnd = sampleCustomDynamicFrame([], 'spectrum', cycleSec, cycleSec * 999, 80, 95);
-  const atStart = sampleCustomDynamicFrame([], 'spectrum', cycleSec, cycleSec * 1, 80, 95);
+  const cycleSec = 28;
+
+  // 19a. «Макс. цветов» (gamut): 6000 шагов по 32 мс (~192 сек, несколько несовместимых витков φ)
+  const uniqueCalibrated = new Set<number>();
+  const seenNames = new Set<string>();
+  let sawPastel = false;
+  let sawSaturated = false;
+  let maxFrameStep = 0;
+  let prevFloat: { r: number; g: number; b: number } | null = null;
+
+  for (let i = 0; i < 6000; i += 1) {
+    const f = sampleCustomDynamicFrame([], 'spectrum', cycleSec, i * 32, 85, 85, 'gamut');
+    const cal = calibrateAtomicStreamBytes(f.colorFloat, DEFAULT_CALIBRATION_CONFIG, f.brightness);
+    uniqueCalibrated.add((cal.r << 16) | (cal.g << 8) | cal.b);
+
+    if (i % 10 === 0) {
+      seenNames.add(describeRgbColor(f.color));
+    }
+    const minC = Math.min(f.color.r, f.color.g, f.color.b);
+    const maxC = Math.max(f.color.r, f.color.g, f.color.b);
+    if (maxC >= 200 && minC >= 95) sawPastel = true;
+    if (maxC >= 230 && minC <= 15) sawSaturated = true;
+
+    if (prevFloat) {
+      const step = Math.max(
+        Math.abs(f.colorFloat.r - prevFloat.r),
+        Math.abs(f.colorFloat.g - prevFloat.g),
+        Math.abs(f.colorFloat.b - prevFloat.b),
+      );
+      if (step > maxFrameStep) maxFrameStep = step;
+    }
+    prevFloat = f.colorFloat;
+  }
+
+  assert.ok(
+    uniqueCalibrated.size > 2500,
+    `Full RGB gamut must produce > 2500 unique calibrated RGB triplets over 6000 steps (got ${uniqueCalibrated.size})`,
+  );
+  assert.ok(
+    seenNames.size >= 30,
+    `Full RGB gamut must traverse >= 30 distinct Russian color names (got ${seenNames.size})`,
+  );
+  assert.equal(sawPastel, true, 'Full RGB gamut must visit rich pastel / center tones');
+  assert.equal(sawSaturated, true, 'Full RGB gamut must visit pure saturated perimeter tones');
+  assert.ok(
+    maxFrameStep <= 8,
+    `Full RGB gamut frame-to-frame jump must stay silky smooth (<= 8, got ${maxFrameStep.toFixed(2)})`,
+  );
+
+  // 19b. «Чистый круг» (ring): бесшовный 360°-цикл (phase 0.999 -> 0.001) + все 3 первичных канала
+  const ringSec = 24;
+  const atEnd = sampleCustomDynamicFrame([], 'spectrum', ringSec, ringSec * 999, 80, 95, 'ring');
+  const atStart = sampleCustomDynamicFrame([], 'spectrum', ringSec, ringSec * 1, 80, 95, 'ring');
   const seamRgbDiff = Math.max(
     Math.abs(atEnd.colorFloat.r - atStart.colorFloat.r),
     Math.abs(atEnd.colorFloat.g - atStart.colorFloat.g),
@@ -965,22 +1020,24 @@ import {
   );
   assert.ok(
     seamRgbDiff < 3.5,
-    `Full RGB seam (phase 0.999 -> 0.001) must be seamless (<3.5), got ${seamRgbDiff.toFixed(2)}`,
+    `Full RGB ring seam (phase 0.999 -> 0.001) must be seamless (<3.5), got ${seamRgbDiff.toFixed(2)}`,
   );
 
-  // Проверка охвата всех 3 первичных каналов R, G, B за полный 360°-круг
   let sawRedDom = false;
   let sawGreenDom = false;
   let sawBlueDom = false;
   for (let i = 0; i < 24; i += 1) {
-    const f = sampleCustomDynamicFrame([], 'spectrum', cycleSec, i * 1000, 80, 100);
+    const f = sampleCustomDynamicFrame([], 'spectrum', ringSec, i * 1000, 80, 100, 'ring');
     if (f.color.r > 240 && f.color.g < 40 && f.color.b < 40) sawRedDom = true;
     if (f.color.g > 240 && f.color.r < 40 && f.color.b < 40) sawGreenDom = true;
     if (f.color.b > 240 && f.color.r < 40 && f.color.g < 40) sawBlueDom = true;
   }
-  assert.ok(sawRedDom && sawGreenDom && sawBlueDom, 'Full RGB must traverse R, G and B primaries');
+  assert.ok(
+    sawRedDom && sawGreenDom && sawBlueDom,
+    'Full RGB ring must traverse R, G and B primaries',
+  );
 
-  // Наследование «Весь RGB» в Музыке во всех 4 подрежимах
+  // 19c. Наследование «Весь RGB · Макс. цветов» в Музыке во всех 4 подрежимах
   const musicSpec = new AudioEngine();
   musicSpec.updateRuntimeParams({
     baseColor: { r: 255, g: 0, b: 0 },
@@ -988,18 +1045,19 @@ import {
     backdrop: {
       sourceTab: 'dynamic',
       kind: 'dynamic',
-      label: 'Весь RGB · 360°',
+      label: 'Весь RGB · Макс.',
       color: { r: 255, g: 0, b: 0 },
       brightness: 82,
       dynamicStyle: 'spectrum',
-      dynamicStepSeconds: 20,
-      dynamicDepth: 94,
+      dynamicSpectrumMode: 'gamut',
+      dynamicStepSeconds: 28,
+      dynamicDepth: 85,
       dynamicBrightness: 82,
     },
   });
   musicSpec.setBaseMode('inherit');
   await musicSpec.start('device', true);
-  assert.equal(musicSpec.getSnapshot().backdropLabel, 'Весь RGB · 360°');
+  assert.equal(musicSpec.getSnapshot().backdropLabel, 'Весь RGB · Макс.');
   for (const sm of ['pulse', 'rhythm', 'boost', 'flow'] as const) {
     musicSpec.setSubMode(sm);
     const out = musicSpec.computeLedTarget({ level: 0.75, envelope: 0.85 });
@@ -1009,5 +1067,5 @@ import {
 }
 
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary (strict Pure Red), Full RGB 360° & OTA v1.8.1 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Max-Colors (>2500 triplets) & OTA v1.8.2 tests passed',
 );

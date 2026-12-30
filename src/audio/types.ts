@@ -1,4 +1,4 @@
-import type { DynamicTransitionStyle, RgbColor } from '../ble/types';
+import type { DynamicTransitionStyle, RgbColor, SpectrumSubMode } from '../ble/types';
 
 /**
  * 4 режима аудио-реакции поверх текущей базы (v1.7.0):
@@ -25,6 +25,7 @@ export interface MusicBackdrop {
   dynamicStyle?: DynamicTransitionStyle;
   dynamicStepSeconds?: number;
   dynamicDepth?: number;
+  dynamicSpectrumMode?: SpectrumSubMode;
   dynamicBrightness?: number;
 }
 

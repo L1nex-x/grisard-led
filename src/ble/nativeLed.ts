@@ -7,6 +7,7 @@ import type {
   ProtocolId,
   ProtocolSelection,
   RgbColor,
+  SpectrumSubMode,
   StreamSmoothnessMode,
 } from './types';
 
@@ -99,6 +100,8 @@ export interface NativeLedPluginInterface {
     balB: number;
     streamSmoothness?: StreamSmoothnessMode;
     staticDimming?: 'hardware' | 'software';
+    turnOnFloorG?: number;
+    turnOnFloorB?: number;
   }): Promise<void>;
   startScan(opts?: { durationMs?: number }): Promise<void>;
   stopScan(): Promise<void>;
@@ -146,6 +149,7 @@ export interface NativeLedPluginInterface {
     dynamicStyle?: DynamicTransitionStyle;
     dynamicStepSeconds?: number;
     dynamicDepth?: number;
+    spectrumMode?: SpectrumSubMode;
     backdropLabel?: string;
   }): Promise<{ started: boolean; tier: string }>;
   updateNativeMusicParams(opts: {
@@ -162,6 +166,7 @@ export interface NativeLedPluginInterface {
     dynamicStyle?: DynamicTransitionStyle;
     dynamicStepSeconds?: number;
     dynamicDepth?: number;
+    spectrumMode?: SpectrumSubMode;
     backdropLabel?: string;
   }): Promise<void>;
   setNativeMusicColorImmediate(opts: {
@@ -179,6 +184,7 @@ export interface NativeLedPluginInterface {
     stepSeconds: number;
     depth: number;
     brightness: number;
+    spectrumMode?: SpectrumSubMode;
     label?: string;
   }): Promise<{ started: boolean }>;
   updateNativeDynamicParams(opts: {
@@ -187,6 +193,7 @@ export interface NativeLedPluginInterface {
     stepSeconds?: number;
     depth?: number;
     brightness?: number;
+    spectrumMode?: SpectrumSubMode;
     label?: string;
   }): Promise<void>;
   stopNativeDynamic(): Promise<void>;

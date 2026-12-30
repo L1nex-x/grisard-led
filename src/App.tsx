@@ -28,6 +28,7 @@ import type {
   LedRgbBalance,
   ProtocolSelection,
   RgbColor,
+  SpectrumSubMode,
   StaticDimmingMode,
   StreamSmoothnessMode,
   StripMode,
@@ -245,6 +246,7 @@ export default function App() {
           colorsHex: state.dynamicColors,
           colorsRgb: state.dynamicColors.map(hexToRgb),
           style: state.dynamicStyle,
+          spectrumMode: state.dynamicSpectrumMode,
           stepSeconds: state.dynamicStepSeconds,
           depth: state.dynamicDepth,
           brightness: state.dynamicBrightness,
@@ -265,17 +267,19 @@ export default function App() {
     state.customSwatches,
     state.dynamicColors,
     state.dynamicStyle,
+    state.dynamicSpectrumMode,
     state.dynamicStepSeconds,
     state.dynamicDepth,
     state.dynamicBrightness,
     currentDynamicEffectLabel,
   ]);
 
-  // Синхронизация параметров Студии Динамики (7 алгоритмов + глубина + яркость)
+  // Синхронизация параметров Студии Динамики (8 алгоритмов + подрежим Весь RGB + глубина + яркость)
   useEffect(() => {
     customDynamicEngine.updateParams({
       colors: state.dynamicColors,
       style: state.dynamicStyle,
+      spectrumMode: state.dynamicSpectrumMode,
       stepSeconds: state.dynamicStepSeconds,
       depth: state.dynamicDepth,
       baseBrightness: state.dynamicBrightness,
@@ -283,6 +287,7 @@ export default function App() {
   }, [
     state.dynamicColors,
     state.dynamicStyle,
+    state.dynamicSpectrumMode,
     state.dynamicStepSeconds,
     state.dynamicDepth,
     state.dynamicBrightness,
@@ -349,18 +354,14 @@ export default function App() {
     }
   }, [state.mode, state.power, state.musicSource, ble.isDemo]);
 
-  // Жизненный цикл кастомной Динамики
+  // Жизненный цикл кастомной Динамики (запуск через 75 мс после отрисовки вкладки -> 0 Long Tasks на 4× CPU)
   useEffect(() => {
     if (state.mode === 'custom-dynamic' && state.power) {
-      let innerRaf = 0;
-      const outerRaf = window.requestAnimationFrame(() => {
-        innerRaf = window.requestAnimationFrame(() => {
-          customDynamicEngine.start();
-        });
-      });
+      const startTimer = window.setTimeout(() => {
+        customDynamicEngine.start();
+      }, 75);
       return () => {
-        window.cancelAnimationFrame(outerRaf);
-        if (innerRaf) window.cancelAnimationFrame(innerRaf);
+        window.clearTimeout(startTimer);
         customDynamicEngine.stop();
       };
     }
@@ -485,14 +486,15 @@ export default function App() {
     };
   }, [circadianSession, state.mode, state.power, ble.isDemo, showToast]);
 
-  // Синхронизация тем, OKLab-акцента и статус-бара в отдельном macrotask (развязывает пересчёт CSS-переменных от onclick)
+  // Синхронизация тем, OKLab-акцента и статус-бара (отложена при открытой шторке настроек -> 0 Style Recalc Long Tasks)
   useEffect(() => {
+    if (deviceSheetOpen) return;
     const timer = window.setTimeout(() => {
       applyRootThemeAndAccent(state.theme, state.color, state.power, state.oledNightMode);
       void syncNativeStatusBar(state.theme, state.oledNightMode);
-    }, 0);
+    }, 48);
     return () => window.clearTimeout(timer);
-  }, [state.theme, state.oledNightMode, state.color, state.power]);
+  }, [state.theme, state.oledNightMode, state.color, state.power, deviceSheetOpen]);
 
   // Сохранение в localStorage
   useEffect(() => {
@@ -807,12 +809,13 @@ export default function App() {
         return {
           sourceTab: 'dynamic',
           kind: 'dynamic',
-          label: 'Весь RGB · 360°',
+          label: s.dynamicSpectrumMode === 'ring' ? 'Весь RGB · Круг' : 'Весь RGB · Макс.',
           color: { ...s.color },
           brightness: s.dynamicBrightness,
           dynamicColors: [...FULL_SPECTRUM_PRESET.colors],
           dynamicStyle: 'spectrum',
-          dynamicStepSeconds: Math.max(5, Math.min(120, s.dynamicStepSeconds)),
+          dynamicSpectrumMode: s.dynamicSpectrumMode,
+          dynamicStepSeconds: Math.max(5, Math.min(180, s.dynamicStepSeconds)),
           dynamicDepth: s.dynamicDepth,
           dynamicBrightness: s.dynamicBrightness,
         };
@@ -1438,15 +1441,36 @@ export default function App() {
         dynamicSource: 'custom',
         dynamicStyle: 'spectrum',
         dynamicStepSeconds: cycleSec,
-        dynamicDepth: prev.dynamicStyle === 'spectrum' ? prev.dynamicDepth : 94,
+        dynamicDepth:
+          prev.dynamicStyle === 'spectrum' ? prev.dynamicDepth : (FULL_SPECTRUM_PRESET.depth ?? 85),
         mode: isInMusic ? 'music' : 'custom-dynamic',
         musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
       };
     });
     window.setTimeout(() => {
-      showToast(isInMusic ? 'Музыка поверх: Весь RGB' : 'Весь RGB · плавный 360° спектр');
+      const subLabel =
+        stateRef.current.dynamicSpectrumMode === 'ring' ? 'чистый 360° круг' : 'макс. цветов';
+      showToast(isInMusic ? 'Музыка поверх: Весь RGB' : `Весь RGB · ${subLabel}`);
     }, 110);
   }, [showToast]);
+
+  const handleChangeSpectrumMode = useCallback(
+    (spectrumMode: SpectrumSubMode) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      customDynamicEngine.updateParams({ spectrumMode });
+      setState((prev) => ({
+        ...prev,
+        dynamicSpectrumMode: spectrumMode,
+        dynamicDepth: spectrumMode === 'ring' && prev.dynamicDepth === 85 ? 100 : prev.dynamicDepth,
+      }));
+      showToast(
+        spectrumMode === 'ring'
+          ? 'Весь RGB · чистый 360° круг'
+          : 'Весь RGB · макс. цветов (весь охват)',
+      );
+    },
+    [showToast],
+  );
 
   const handleExitFullSpectrum = useCallback(() => {
     if (
@@ -1499,6 +1523,7 @@ export default function App() {
         dynamicSource: 'custom',
         dynamicColors: [...preset.colors],
         dynamicStyle: preset.style,
+        dynamicSpectrumMode: preset.spectrumMode ?? prev.dynamicSpectrumMode,
         dynamicStepSeconds: preset.stepSeconds,
         dynamicDepth: nextDepth,
         dynamicBrightness: nextBr,
@@ -1506,7 +1531,9 @@ export default function App() {
         mode: isInMusic ? 'music' : 'custom-dynamic',
         musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
       }));
-      showToast(isInMusic ? `Музыка поверх: ${preset.name}` : `Эффект: ${preset.name}`);
+      window.setTimeout(() => {
+        showToast(isInMusic ? `Музыка поверх: ${preset.name}` : `Эффект: ${preset.name}`);
+      }, 115);
     },
     [showToast],
   );
@@ -1520,6 +1547,7 @@ export default function App() {
         name: name.trim().slice(0, 28) || `Эффект ${s.savedDynamicPresets.length + 1}`,
         colors: [...s.dynamicColors],
         style: s.dynamicStyle,
+        ...(s.dynamicStyle === 'spectrum' ? { spectrumMode: s.dynamicSpectrumMode } : {}),
         stepSeconds: s.dynamicStepSeconds,
         depth: s.dynamicDepth,
         brightness: s.dynamicBrightness,
@@ -1794,9 +1822,48 @@ export default function App() {
       bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true, true);
       showToast(
         staticDimming === 'hardware'
-          ? 'Яркость: аппаратная (контроллер)'
-          : 'Яркость: программная (RGB)',
+          ? 'Яркость: регистр BR (с предкомпенсацией)'
+          : 'Яркость: точный ШИМ (20 м)',
       );
+    },
+    [showToast],
+  );
+
+  const handleChangeTurnOnFloors = useCallback((floorG: number, floorB: number) => {
+    const nextG = Math.max(0, Math.min(28, Math.round(floorG)));
+    const nextB = Math.max(0, Math.min(28, Math.round(floorB)));
+    const nextCal = {
+      ...stateRef.current.calibration,
+      turnOnFloorG: nextG,
+      turnOnFloorB: nextB,
+    };
+    bleManager.setConfig({ calibration: nextCal });
+    setState((prev) => ({ ...prev, calibration: nextCal }));
+    bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true, true);
+  }, []);
+
+  const handleTestCalibrationPreset = useCallback(
+    (color: RgbColor, brightness: number, label: string) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      const wasOff = !stateRef.current.power;
+      if (wasOff) {
+        bleManager.sendPower(true);
+      }
+      // BLE-команда уходит мгновенно; React state и Toast разнесены по кадрам (0 Long Tasks под 4× CPU)
+      bleManager.sendColor(color, brightness, true, true);
+      window.setTimeout(() => {
+        setCircadianSession(null);
+        setState((prev) => ({
+          ...prev,
+          power: true,
+          mode: 'static',
+          color,
+          brightness,
+        }));
+      }, 42);
+      window.setTimeout(() => {
+        showToast(`Тест: ${label}`);
+      }, 95);
     },
     [showToast],
   );
@@ -1917,7 +1984,7 @@ export default function App() {
       sheetUnmountTimersRef.current[key] = window.setTimeout(() => {
         delete sheetUnmountTimersRef.current[key];
         unmount();
-      }, 450);
+      }, 490);
     },
     [cancelSheetUnmount],
   );
@@ -2119,6 +2186,7 @@ export default function App() {
                 selectedIndex={selectedDynamicIndex}
                 runningIndex={dynamicSnap.activeIndex}
                 style={state.dynamicStyle}
+                spectrumMode={state.dynamicSpectrumMode}
                 stepSeconds={state.dynamicStepSeconds}
                 depth={state.dynamicDepth}
                 brightness={state.dynamicBrightness}
@@ -2127,6 +2195,7 @@ export default function App() {
                 onSelectColorStep={handleSelectColorStep}
                 onAddColorStep={handleAddColorStep}
                 onChangeStyle={handleDynamicStyleChange}
+                onChangeSpectrumMode={handleChangeSpectrumMode}
                 onDragStepSeconds={handleDynamicTempoDrag}
                 onCommitStepSeconds={handleDynamicTempoCommit}
                 onDragDepth={handleDynamicDepthDrag}
@@ -2228,6 +2297,8 @@ export default function App() {
             onChangeProtocol={handleChangeProtocol}
             onChangeCalibrationProfile={handleChangeCalibrationProfile}
             onChangeCalibrationBalance={handleChangeCalibrationBalance}
+            onChangeTurnOnFloors={handleChangeTurnOnFloors}
+            onTestCalibrationPreset={handleTestCalibrationPreset}
             onChangeStaticDimming={handleChangeStaticDimming}
             onChangeTransitionSpeed={handleChangeTransitionSpeed}
             onChangeStreamSmoothness={handleChangeStreamSmoothness}
@@ -2246,6 +2317,7 @@ export default function App() {
             colors={state.dynamicColors}
             selectedIndex={selectedDynamicIndex}
             style={state.dynamicStyle}
+            spectrumMode={state.dynamicSpectrumMode}
             stepSeconds={state.dynamicStepSeconds}
             depth={state.dynamicDepth}
             brightness={state.dynamicBrightness}

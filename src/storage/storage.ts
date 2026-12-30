@@ -15,7 +15,13 @@ import {
   MIN_DYNAMIC_STEP_SECONDS,
   VALID_DYNAMIC_STYLES,
 } from '../ble/dynamicEngine';
-import { DEFAULT_CALIBRATION_CONFIG } from '../ble/ledCalibration';
+import {
+  DEFAULT_CALIBRATION_CONFIG,
+  DEFAULT_TURN_ON_FLOOR_B,
+  DEFAULT_TURN_ON_FLOOR_G,
+  MAX_TURN_ON_FLOOR,
+  MIN_TURN_ON_FLOOR,
+} from '../ble/ledCalibration';
 import type {
   ChannelOrder,
   CustomDynamicPreset,
@@ -26,6 +32,7 @@ import type {
   ProtocolSelection,
   RgbColor,
   SavedDeviceRef,
+  SpectrumSubMode,
   StreamSmoothnessMode,
   StripMode,
   TransitionSpeedMode,
@@ -57,7 +64,7 @@ export interface RoomMoment {
 }
 
 export interface PersistedAppState {
-  schemaVersion: 5;
+  schemaVersion: 6;
   theme: AppTheme;
   oledNightMode: boolean;
   power: boolean;
@@ -69,10 +76,11 @@ export interface PersistedAppState {
   transitionSpeed: TransitionSpeedMode;
   /** Профиль плавности потоковых режимов: standard (20 Гц), ultra (30 Гц), adaptive (до 35 Гц) */
   streamSmoothness: StreamSmoothnessMode;
-  /** Конструктор кастомной Динамики v1.7.0 (7 алгоритмов, неограниченное число цветов) */
+  /** Конструктор кастомной Динамики v1.8.2 (8 алгоритмов, безлимитные цвета + Весь RGB Макс. цветов) */
   dynamicSource: 'custom' | 'hardware';
   dynamicColors: string[];
   dynamicStyle: DynamicTransitionStyle;
+  dynamicSpectrumMode: SpectrumSubMode;
   dynamicStepSeconds: number;
   dynamicDepth: number;
   dynamicBrightness: number;
@@ -102,7 +110,7 @@ export interface PersistedAppState {
 export const STORAGE_KEY = 'grisard_led_state_v1';
 
 export const DEFAULT_APP_STATE: PersistedAppState = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   theme: 'dark',
   oledNightMode: false,
   power: true,
@@ -113,13 +121,16 @@ export const DEFAULT_APP_STATE: PersistedAppState = {
   calibration: {
     profile: DEFAULT_CALIBRATION_CONFIG.profile,
     balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
-    staticDimming: 'hardware',
+    staticDimming: 'software',
+    turnOnFloorG: DEFAULT_TURN_ON_FLOOR_G,
+    turnOnFloorB: DEFAULT_TURN_ON_FLOOR_B,
   },
   transitionSpeed: 'smooth',
   streamSmoothness: 'ultra',
   dynamicSource: 'custom',
   dynamicColors: [...BUILTIN_DYNAMIC_PRESETS[0].colors],
   dynamicStyle: BUILTIN_DYNAMIC_PRESETS[0].style,
+  dynamicSpectrumMode: 'gamut',
   dynamicStepSeconds: BUILTIN_DYNAMIC_PRESETS[0].stepSeconds,
   dynamicDepth: BUILTIN_DYNAMIC_PRESETS[0].depth ?? 78,
   dynamicBrightness: BUILTIN_DYNAMIC_PRESETS[0].brightness ?? 82,
@@ -253,6 +264,10 @@ function sanitizeMusicBackdrop(raw: unknown): MusicBackdrop | null {
       typeof raw.dynamicStepSeconds === 'number' ? clampStepSec(raw.dynamicStepSeconds) : undefined,
     dynamicDepth:
       typeof raw.dynamicDepth === 'number' ? clampPercent(raw.dynamicDepth, 0, 100) : undefined,
+    dynamicSpectrumMode:
+      raw.dynamicSpectrumMode === 'ring' || raw.dynamicSpectrumMode === 'gamut'
+        ? raw.dynamicSpectrumMode
+        : undefined,
     dynamicBrightness:
       typeof raw.dynamicBrightness === 'number'
         ? clampPercent(raw.dynamicBrightness, 1, 100)
@@ -302,10 +317,13 @@ export function loadPersistedState(): PersistedAppState {
         ? 'static'
         : parsedMode;
 
+    const prevSchema = typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 5;
     let calibration: LedCalibrationConfig = {
       profile: DEFAULT_CALIBRATION_CONFIG.profile,
       balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
-      staticDimming: 'hardware',
+      staticDimming: 'software',
+      turnOnFloorG: DEFAULT_TURN_ON_FLOOR_G,
+      turnOnFloorB: DEFAULT_TURN_ON_FLOOR_B,
     };
     if (isRecord(parsed.calibration)) {
       const profile: LedCalibrationProfile = VALID_CAL_PROFILES.includes(
@@ -314,8 +332,27 @@ export function loadPersistedState(): PersistedAppState {
         ? (parsed.calibration.profile as LedCalibrationProfile)
         : 'grisard-rgb';
       const bal = isRecord(parsed.calibration.balance) ? parsed.calibration.balance : {};
+      // При миграции с v1.8.1 (schemaVersion < 6) переводим по умолчанию на 'software' (точный ШИМ с Deadzone-Offset)
       const staticDimming =
-        parsed.calibration.staticDimming === 'software' ? 'software' : 'hardware';
+        prevSchema >= 6
+          ? parsed.calibration.staticDimming === 'hardware'
+            ? 'hardware'
+            : 'software'
+          : 'software';
+      const turnOnFloorG = clampPercent(
+        typeof parsed.calibration.turnOnFloorG === 'number'
+          ? parsed.calibration.turnOnFloorG
+          : DEFAULT_TURN_ON_FLOOR_G,
+        MIN_TURN_ON_FLOOR,
+        MAX_TURN_ON_FLOOR,
+      );
+      const turnOnFloorB = clampPercent(
+        typeof parsed.calibration.turnOnFloorB === 'number'
+          ? parsed.calibration.turnOnFloorB
+          : DEFAULT_TURN_ON_FLOOR_B,
+        MIN_TURN_ON_FLOOR,
+        MAX_TURN_ON_FLOOR,
+      );
       calibration = {
         profile,
         balance: {
@@ -324,8 +361,13 @@ export function loadPersistedState(): PersistedAppState {
           b: clampPercent(typeof bal.b === 'number' ? bal.b : 100, 50, 100),
         },
         staticDimming,
+        turnOnFloorG,
+        turnOnFloorB,
       };
     }
+
+    const dynamicSpectrumMode: SpectrumSubMode =
+      parsed.dynamicSpectrumMode === 'ring' ? 'ring' : 'gamut';
 
     const transitionSpeed: TransitionSpeedMode = VALID_TRANSITION_SPEEDS.includes(
       parsed.transitionSpeed as TransitionSpeedMode,
@@ -554,7 +596,7 @@ export function loadPersistedState(): PersistedAppState {
       typeof parsed.backgroundModeEnabled === 'boolean' ? parsed.backgroundModeEnabled : true;
 
     return {
-      schemaVersion: 5,
+      schemaVersion: 6,
       theme,
       oledNightMode,
       power,
@@ -568,6 +610,7 @@ export function loadPersistedState(): PersistedAppState {
       dynamicSource,
       dynamicColors: safeDynamicColors,
       dynamicStyle,
+      dynamicSpectrumMode,
       dynamicStepSeconds,
       dynamicDepth,
       dynamicBrightness,

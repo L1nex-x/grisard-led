@@ -170,6 +170,7 @@ public class LedBackgroundService extends Service {
         { 255, 190, 85 },
     };
     private static volatile String musicDynStyle = "crossfade";
+    private static volatile String musicDynSpectrumMode = "gamut";
     private static volatile double musicDynStepSeconds = 4.0;
     private static volatile int musicDynDepthPct = 74;
     private static volatile int musicPaletteIndex = 0;
@@ -190,6 +191,7 @@ public class LedBackgroundService extends Service {
         { 92, 168, 255 },
     };
     private static volatile String dynStyle = "crossfade";
+    private static volatile String dynSpectrumMode = "gamut";
     private static volatile double dynStepSeconds = 4.0;
     private static volatile int dynDepthPct = 70;
     private static volatile int dynBrightness = 82;
@@ -256,6 +258,7 @@ public class LedBackgroundService extends Service {
         @Nullable String dynamicStyle,
         @Nullable Double dynamicStepSeconds,
         @Nullable Integer dynamicDepth,
+        @Nullable String spectrumMode,
         @Nullable String backdropLabel
     ) {
         synchronized (ENGINE_LOCK) {
@@ -283,8 +286,11 @@ public class LedBackgroundService extends Service {
                 musicPaletteIndex = musicPaletteIndex % dynamicColors.length;
             }
             if (dynamicStyle != null && !dynamicStyle.isEmpty()) musicDynStyle = dynamicStyle;
+            if (spectrumMode != null && !spectrumMode.isEmpty()) {
+                musicDynSpectrumMode = "ring".equals(spectrumMode) ? "ring" : "gamut";
+            }
             if (dynamicStepSeconds != null) {
-                musicDynStepSeconds = Math.max(0.3, Math.min(120.0, dynamicStepSeconds));
+                musicDynStepSeconds = Math.max(0.3, Math.min(180.0, dynamicStepSeconds));
             }
             if (dynamicDepth != null) {
                 musicDynDepthPct = Math.max(0, Math.min(100, dynamicDepth));
@@ -312,6 +318,7 @@ public class LedBackgroundService extends Service {
         @Nullable String dynamicStyle,
         @Nullable Double dynamicStepSeconds,
         @Nullable Integer dynamicDepth,
+        @Nullable String spectrumMode,
         @Nullable String backdropLabel
     ) {
         synchronized (ENGINE_LOCK) {
@@ -338,8 +345,11 @@ public class LedBackgroundService extends Service {
                 musicPaletteIndex = musicPaletteIndex % dynamicColors.length;
             }
             if (dynamicStyle != null && !dynamicStyle.isEmpty()) musicDynStyle = dynamicStyle;
+            if (spectrumMode != null && !spectrumMode.isEmpty()) {
+                musicDynSpectrumMode = "ring".equals(spectrumMode) ? "ring" : "gamut";
+            }
             if (dynamicStepSeconds != null) {
-                musicDynStepSeconds = Math.max(0.3, Math.min(120.0, dynamicStepSeconds));
+                musicDynStepSeconds = Math.max(0.3, Math.min(180.0, dynamicStepSeconds));
             }
             if (dynamicDepth != null) {
                 musicDynDepthPct = Math.max(0, Math.min(100, dynamicDepth));
@@ -388,6 +398,7 @@ public class LedBackgroundService extends Service {
         double stepSeconds,
         int depthPct,
         int brightness,
+        @Nullable String spectrumMode,
         @Nullable String label
     ) {
         synchronized (ENGINE_LOCK) {
@@ -395,7 +406,10 @@ public class LedBackgroundService extends Service {
                 dynColors = colors;
             }
             if (style != null && !style.isEmpty()) dynStyle = style;
-            dynStepSeconds = Math.max(0.3, Math.min(120.0, stepSeconds));
+            if (spectrumMode != null && !spectrumMode.isEmpty()) {
+                dynSpectrumMode = "ring".equals(spectrumMode) ? "ring" : "gamut";
+            }
+            dynStepSeconds = Math.max(0.3, Math.min(180.0, stepSeconds));
             dynDepthPct = Math.max(0, Math.min(100, depthPct));
             dynBrightness = Math.max(1, Math.min(100, brightness));
             if (label != null && !label.isEmpty()) dynLabel = label;
@@ -770,10 +784,22 @@ public class LedBackgroundService extends Service {
             if ("rhythm".equals(activeMode)) {
                 if (out.isBeat) {
                     if (dynamicBase && "spectrum".equals(musicDynStyle)) {
-                        musicPaletteIndex = (musicPaletteIndex + 1) % 12;
-                        double sat = 25.0 + (LedProtocolCodec.clampPercent(musicDynDepthPct, 0, 100) / 100.0) * 75.0;
+                        musicPaletteIndex = (musicPaletteIndex + 1) % 3600;
+                        double nextAngle = "ring".equals(musicDynSpectrumMode)
+                            ? (musicPaletteIndex * 30.0) % 360.0
+                            : (musicPaletteIndex * 137.507764) % 360.0;
+                        double sat = "ring".equals(musicDynSpectrumMode)
+                            ? (25.0 + (LedProtocolCodec.clampPercent(musicDynDepthPct, 0, 100) / 100.0) * 75.0)
+                            : Math.max(
+                                18.0,
+                                Math.min(
+                                    100.0,
+                                    100.0 - (LedProtocolCodec.clampPercent(musicDynDepthPct, 0, 100) / 100.0) * 78.0
+                                        * (0.5 - 0.5 * Math.cos(musicPaletteIndex * 1.19998))
+                                )
+                            );
                         double[] nextC = LedProtocolCodec.hsvToRgbFloat(
-                            LedProtocolCodec.warpedAngleToHue(musicPaletteIndex * 30.0),
+                            LedProtocolCodec.warpedAngleToHue(nextAngle),
                             sat,
                             100.0
                         );
@@ -806,13 +832,15 @@ public class LedBackgroundService extends Service {
                 String st = dynamicBase ? musicDynStyle : "crossfade";
                 double stepS = dynamicBase ? musicDynStepSeconds : 2.8;
                 int dp = dynamicBase ? musicDynDepthPct : 76;
+                String sm = dynamicBase ? musicDynSpectrumMode : "gamut";
                 LedProtocolCodec.DynamicSample baseSample = LedProtocolCodec.sampleDynamicFrame(
                     seq,
                     st,
                     stepS,
                     dp,
                     musicDynamicPhaseMs,
-                    (int) Math.round(maxBr)
+                    (int) Math.round(maxBr),
+                    sm
                 );
                 sendRf = baseSample.rFloat;
                 sendGf = baseSample.gFloat;
@@ -829,7 +857,8 @@ public class LedBackgroundService extends Service {
                         musicDynStepSeconds,
                         musicDynDepthPct,
                         musicDynamicPhaseMs,
-                        (int) Math.round(maxBr)
+                        (int) Math.round(maxBr),
+                        musicDynSpectrumMode
                     );
                     sendRf = baseSample.rFloat;
                     sendGf = baseSample.gFloat;
@@ -851,7 +880,8 @@ public class LedBackgroundService extends Service {
                         musicDynStepSeconds,
                         musicDynDepthPct,
                         musicDynamicPhaseMs,
-                        (int) Math.round(maxBr)
+                        (int) Math.round(maxBr),
+                        musicDynSpectrumMode
                     );
                     sendRf = baseSample.rFloat;
                     sendGf = baseSample.gFloat;
@@ -927,12 +957,14 @@ public class LedBackgroundService extends Service {
                     long elapsed = Math.max(0L, now - dynamicStartedAtMs);
                     int[][] colors;
                     String style;
+                    String specMode;
                     double stepSec;
                     int depth;
                     int br;
                     synchronized (ENGINE_LOCK) {
                         colors = dynColors;
                         style = dynStyle;
+                        specMode = dynSpectrumMode;
                         stepSec = dynStepSeconds;
                         depth = dynDepthPct;
                         br = dynBrightness;
@@ -943,7 +975,8 @@ public class LedBackgroundService extends Service {
                         stepSec,
                         depth,
                         (double) elapsed,
-                        br
+                        br,
+                        specMode
                     );
                     getBleController(this).sendAtomicStreamFrame(
                         sample.rFloat,

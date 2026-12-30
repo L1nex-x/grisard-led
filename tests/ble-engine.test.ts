@@ -324,10 +324,12 @@ assert.equal(
   );
 }
 
-// 15. КРИТИЧНЫЙ ТЕСТ v1.8.1: граница 28% -> 27% -> 20% -> 10% -> 5% -> 1% на ELK-BLEDOM
-//     — В аппаратном режиме (по умолчанию) НЕТ порога 28% и НЕТ двойного затемнения:
-//       RGB-пакет несёт полные 8-битные каналы (R:G:B не схлопываются), а BR идёт ровно 28->27->20->10->5->1!
-//     — В программном режиме G/B удерживаются выше порога зажигания (G>=10, B>=11) с гарантированным arm 100%!
+// 15. КРИТИЧНЫЙ ТЕСТ v1.8.2: физическая компенсация порога зажигания 20-метровой ленты (ELK-BLEDOM)
+//     — По умолчанию активен «Точный ШИМ» (staticDimming = 'software'): одноразовый arm BR=100% +
+//       1-пакетный Deadzone-Offset RGB без целочисленных потерь floor(ch*BR/100);
+//       Вишнёвый 49%..2%, Морковный 33%..2%, Кармин 7%..1% НЕ сваливаются в красный, а Чистый красный строго G=0,B=0!
+//     — В режиме «Регистр BR» (staticDimming = 'hardware') идёт парная предкомпенсация flushPair (sentRgb + brUsed),
+//       гарантирующая floor(sent*brUsed/100) >= turnOnFloor!
 {
   bleManager.enableDemoMode();
   bleManager.setConfig({
@@ -335,105 +337,95 @@ assert.equal(
     calibration: {
       profile: 'grisard-rgb',
       balance: { r: 100, g: 100, b: 100 },
-      staticDimming: 'hardware',
+      staticDimming: 'software',
+      turnOnFloorG: 12,
+      turnOnFloorB: 13,
     },
   });
   await new Promise((r) => setTimeout(r, 30));
 
-  const pink = { r: 255, g: 51, b: 136 };
+  // 15a. Точный ШИМ (software): Вишнёвый на 49% -> arm BR=100% + B>=13
+  const cherry = { r: 255, g: 0, b: 24 };
   bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor(pink, 28, true, true);
-  await new Promise((r) => setTimeout(r, 40));
+  bleManager.sendColor(cherry, 49, true, true);
+  await new Promise((r) => setTimeout(r, 45));
+  const cherryPkts = bleManager.getSnapshot().packetHistory;
+  const armPkt = cherryPkts.find((p) => p.command === 'brightness');
+  const cherryColor = cherryPkts.filter((p) => p.command === 'color').pop();
+  assert.ok(armPkt && armPkt.bytes[3] === 100, 'Exact PWM mode must arm ELK hardware BR to 100%');
+  assert.ok(cherryColor, 'Exact PWM mode must emit calibrated RGB packet');
+  assert.equal(cherryColor.bytes[5], 0, 'Cherry must keep G=0');
+  assert.ok(cherryColor.bytes[6] >= 13, `Cherry at 49% must keep B >= 13 (got ${cherryColor.hex})`);
 
-  const initialColorPkt = bleManager
-    .getSnapshot()
-    .packetHistory.filter((p) => p.command === 'color')
-    .pop();
-  assert.ok(initialColorPkt, 'Hardware static must send full 8-bit calibrated color');
-  assert.equal(initialColorPkt.bytes[4], 255, 'Hardware static red must stay full 255');
-  assert.ok(
-    initialColorPkt.bytes[6] >= 75,
-    `Hardware static pink must send full 8-bit blue >= 75 (got ${initialColorPkt.hex})`,
-  );
-
-  // Спускаем яркость 28 -> 27 -> 20 -> 10 -> 5 -> 1: должен идти ТОЛЬКО чистый 7E 00 01 BR!
-  for (const br of [28, 27, 20, 10, 5, 1]) {
+  // Спускаем яркость Морковного 33% -> 25% -> 10% -> 2%: только 1 атомарный RGB-пакет, G >= 12 всегда!
+  const carrot = { r: 255, g: 88, b: 14 };
+  for (const br of [33, 25, 10, 2]) {
     bleManager.getSnapshot().packetHistory = [];
-    bleManager.sendBrightness(pink, br, true);
+    bleManager.sendBrightness(carrot, br, true);
     await new Promise((r) => setTimeout(r, 25));
     const pkts = bleManager.getSnapshot().packetHistory;
     assert.equal(
       pkts.length,
       1,
-      `Hardware dimming at ${br}% must emit exactly 1 brightness packet (no 28% switch!), got ${JSON.stringify(pkts)}`,
+      `Exact PWM sendBrightness(${br}%) must emit 1 atomic RGB packet (got ${pkts.length})`,
     );
-    assert.equal(pkts[0].command, 'brightness');
-    assert.equal(pkts[0].bytes[2], 0x01, 'Must be ELK hardware brightness command 7E 00 01');
-    assert.equal(
-      pkts[0].bytes[3],
-      br,
-      `Hardware BR byte must be exactly ${br} (got ${pkts[0].bytes[3]})`,
+    assert.equal(pkts[0].command, 'color');
+    assert.ok(
+      pkts[0].bytes[5] >= 12,
+      `Carrot at ${br}% must hold G >= 12 above 20m LED deadzone (got ${pkts[0].hex})`,
     );
   }
 
-  // Также sendColor при 10% в аппаратном режиме НЕ подменяет полные RGB на урезанные
+  // Кармин на 7%, 5%, 1% -> B >= 13
+  const carmine = { r: 255, g: 0, b: 44 };
+  for (const br of [7, 5, 1]) {
+    bleManager.getSnapshot().packetHistory = [];
+    bleManager.sendBrightness(carmine, br, true);
+    await new Promise((r) => setTimeout(r, 25));
+    const pkt = bleManager.getSnapshot().packetHistory[0];
+    assert.ok(pkt && pkt.command === 'color');
+    assert.ok(pkt.bytes[6] >= 13, `Carmine at ${br}% must hold B >= 13 (got ${pkt.hex})`);
+  }
+
+  // Чистый красный на 5% -> строго G=0, B=0
   bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor(pink, 10, true);
+  bleManager.sendColor({ r: 255, g: 0, b: 0 }, 5, true);
   await new Promise((r) => setTimeout(r, 25));
-  const colorAt10 = bleManager.getSnapshot().packetHistory.find((p) => p.command === 'color');
-  assert.ok(colorAt10, 'sendColor at 10% hardware mode must send full calibrated RGB');
-  assert.equal(colorAt10.bytes[4], 255);
-  assert.ok(
-    colorAt10.bytes[6] >= 75,
-    `Full 8-bit blue kept at 10% hardware BR (got ${colorAt10.hex})`,
-  );
+  const redPkt = bleManager
+    .getSnapshot()
+    .packetHistory.filter((p) => p.command === 'color')
+    .pop();
+  assert.ok(redPkt && redPkt.bytes[5] === 0 && redPkt.bytes[6] === 0, 'Pure Red keeps G=0, B=0');
 
-  // Проверяем программный режим статики: arm 100% (7E 00 01 64) + Chromaticity-Locked G>=10, B>=11!
-  bleManager.setConfig({
-    calibration: {
-      profile: 'grisard-rgb',
-      balance: { r: 100, g: 100, b: 100 },
-      staticDimming: 'software',
-    },
-  });
-  bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor(pink, 10, true);
-  await new Promise((r) => setTimeout(r, 40));
-  const swPkts = bleManager.getSnapshot().packetHistory;
-  const armPkt = swPkts.find((p) => p.command === 'brightness');
-  const swColor = swPkts.filter((p) => p.command === 'color').pop();
-  assert.ok(
-    armPkt && armPkt.bytes[3] === 100,
-    'Software mode must arm ELK hardware BR to 100% first',
-  );
-  assert.ok(swColor, 'Software mode must send atomic RGB packet');
-  assert.ok(
-    swColor.bytes[5] >= 10 && swColor.bytes[6] >= 11,
-    `Software mode pink at 10% must keep G>=10 & B>=11 (got ${swColor.hex})`,
-  );
-
-  // Возвращаем конфиг обратно в hardware и проверяем парную доставку flushPair (RGB + BR)
+  // 15b. Режим «Регистр BR» (hardware) с предкомпенсацией: отправляет пару (sentRgb, brUsed)
   bleManager.setConfig({
     calibration: {
       profile: 'grisard-rgb',
       balance: { r: 100, g: 100, b: 100 },
       staticDimming: 'hardware',
+      turnOnFloorG: 12,
+      turnOnFloorB: 13,
     },
   });
   bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor(pink, 20, true, true);
+  bleManager.sendColor(cherry, 15, true, true);
   await new Promise((r) => setTimeout(r, 45));
-  const restored = bleManager.getSnapshot().packetHistory;
+  const hwPair = bleManager.getSnapshot().packetHistory;
   assert.equal(
-    restored.length,
+    hwPair.length,
     2,
-    `Exit software -> hardware must deliver RGB + BR pair (got ${restored.length})`,
+    `Hardware precomp must deliver RGB + BR pair (got ${hwPair.length})`,
   );
-  assert.equal(restored[0].command, 'color');
-  assert.equal(restored[1].command, 'brightness');
-  assert.equal(restored[1].bytes[3], 20);
+  assert.equal(hwPair[0].command, 'color');
+  assert.equal(hwPair[1].command, 'brightness');
+  const hwBr = hwPair[1].bytes[3];
+  const hwEffB = Math.floor((hwPair[0].bytes[6] * hwBr) / 100);
+  assert.ok(
+    hwEffB >= 13,
+    `Hardware precomp Cherry 15% must deliver floor(sentB*BR/100) >= 13 (sentB=${hwPair[0].bytes[6]}, BR=${hwBr}, effB=${hwEffB})`,
+  );
 }
 
 console.log(
-  '✓ BLE engine tests passed (v1.8.1: hardware 1..100% without 28% cliff, software G>=10/B>=11, flushPair, smooth toe & adaptive pacing)',
+  '✓ BLE engine tests passed (v1.8.2: Deadzone-Offset Exact PWM 1..100%, hardware BR precomp, flushPair, smooth toe & adaptive pacing)',
 );

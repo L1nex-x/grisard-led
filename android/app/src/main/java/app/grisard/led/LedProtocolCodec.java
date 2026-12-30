@@ -31,6 +31,9 @@ public final class LedProtocolCodec {
         }
     }
 
+    public static final int DEFAULT_TURN_ON_FLOOR_G = 12;
+    public static final int DEFAULT_TURN_ON_FLOOR_B = 13;
+
     private static double[] computeAdjustedNormalized(
         double rIn,
         double gIn,
@@ -49,7 +52,7 @@ public final class LedProtocolCodec {
         double bn = Math.max(0.0, Math.min(255.0, bIn)) / 255.0;
 
         if ("raw".equals(profile)) {
-            return new double[] { rn * br, gn * bg, bn * bb, 0.0 };
+            return new double[] { rn * br, gn * bg, bn * bb, 0.0, 0.0 };
         }
 
         boolean isDiscrete = "discrete-2835".equals(profile);
@@ -57,7 +60,7 @@ public final class LedProtocolCodec {
         double gainG = isDiscrete ? 0.68 : 0.74;
         double gainB = isDiscrete ? 0.64 : 0.72;
 
-        // Гладкий C∞-вес красно-малиново-розовой дуги (300°..360°), 1-к-1 с ledCalibration.ts
+        // 1. Красно-вишнёво-малиновая дуга (300°..360°)
         double roseWeight = (rn > 0.35 && rn > gn)
             ? Math.max(0.0, Math.min(1.0, ((rn - gn) / Math.max(0.01, rn)) * Math.min(1.0, (rn - 0.35) / 0.35)))
             : 0.0;
@@ -66,11 +69,21 @@ public final class LedProtocolCodec {
             gainB += (roseTargetB - gainB) * roseWeight;
         }
 
+        // 2. Красно-морковно-алая дуга (2°..38°): защищает G у Морковного, затухая к жёлтому
+        double coralWeight = 0.0;
+        if (rn > 0.45 && gn > 0.002 && rn > bn) {
+            double gRatio = gn / Math.max(0.01, rn);
+            double bSup = Math.max(0.0, Math.min(1.0, (rn - bn) / Math.max(0.01, rn)));
+            double lowGreen = Math.max(0.0, Math.min(1.0, (0.62 - gRatio) / 0.28));
+            coralWeight = bSup * lowGreen * Math.min(1.0, (rn - 0.45) / 0.35);
+        }
+
         double warmthFactor = (rn > 0.45 && gn > 0.15 && rn >= gn)
             ? Math.min(1.0, (rn - bn) * 1.15)
             : 0.0;
         if (warmthFactor > 0.0) {
-            gainG *= 1.0 - warmthFactor * (isDiscrete ? 0.16 : 0.12);
+            double greenTame = (isDiscrete ? 0.16 : 0.12) * (1.0 - coralWeight * 0.65);
+            gainG *= 1.0 - warmthFactor * greenTame;
             gainB *= 1.0 - warmthFactor * 0.10;
         }
 
@@ -88,12 +101,11 @@ public final class LedProtocolCodec {
             }
         }
 
-        return new double[] { rAdj * gainR * br, gAdj * gainG * bg, bAdj * gainB * bb, roseWeight };
+        return new double[] { rAdj * gainR * br, gAdj * gainG * bg, bAdj * gainB * bb, roseWeight, coralWeight };
     }
 
     /**
-     * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve v1.8.1):
-     * исключает резкий обрыв `17 -> 0` и непрерывно ведёт канал до 1 и 0 по всей дуге круга.
+     * Гладкая нижняя кривая выхода из ШИМ (обратная совместимость).
      */
     public static double applySmoothToeFloat(double linear01, double gamma, double toeKnee) {
         double clamped = Math.max(0.0, Math.min(1.0, linear01));
@@ -111,7 +123,7 @@ public final class LedProtocolCodec {
         return toeKnee + curved * (255.0 - toeKnee);
     }
 
-    /** Статическая калибровка RGB v1.8.1 (без обрыва `17 -> 0`, с выровненной красно-розовой дугой) */
+    /** Статическая калибровка RGB на 100% яркости (с дефолтными порогами) */
     public static int[] calibrateRgb(
         int rIn,
         int gIn,
@@ -121,23 +133,43 @@ public final class LedProtocolCodec {
         int balG,
         int balB
     ) {
-        double[] adj = computeAdjustedNormalized(rIn, gIn, bIn, profile, balR, balG, balB);
-        if ("raw".equals(profile)) {
-            return new int[] {
-                clampByte(adj[0] * 255.0),
-                clampByte(adj[1] * 255.0),
-                clampByte(adj[2] * 255.0),
-            };
-        }
-        boolean isDiscrete = "discrete-2835".equals(profile);
-        double baseGamma = isDiscrete ? 2.30 : 2.15;
-        double gammaB = baseGamma - adj[3] * 0.88;
-        double knee = isDiscrete ? 16.0 : 14.0;
-        return new int[] {
-            clampByte(applySmoothToeFloat(adj[0], baseGamma, knee)),
-            clampByte(applySmoothToeFloat(adj[1], baseGamma, knee)),
-            clampByte(applySmoothToeFloat(adj[2], gammaB, knee)),
-        };
+        return calibrateAtomicStreamBytes(
+            rIn,
+            gIn,
+            bIn,
+            profile,
+            balR,
+            balG,
+            balB,
+            100.0,
+            DEFAULT_TURN_ON_FLOOR_G,
+            DEFAULT_TURN_ON_FLOOR_B
+        );
+    }
+
+    public static int[] calibrateRgb(
+        int rIn,
+        int gIn,
+        int bIn,
+        String profile,
+        int balR,
+        int balG,
+        int balB,
+        int turnOnFloorG,
+        int turnOnFloorB
+    ) {
+        return calibrateAtomicStreamBytes(
+            rIn,
+            gIn,
+            bIn,
+            profile,
+            balR,
+            balG,
+            balB,
+            100.0,
+            turnOnFloorG,
+            turnOnFloorB
+        );
     }
 
     public static final double LOW_BRIGHTNESS_CHROMATIC_THRESHOLD = 28.0;
@@ -187,10 +219,7 @@ public final class LedProtocolCodec {
     }
 
     /**
-     * Дробный атомарный тракт v1.8.0 с Chromaticity-Locked Low-End Scaling (1-к-1 с ledCalibration.ts):
-     * — На низкой яркости (< 30%) смягчает гамму к ~1.32, чтобы G и B не проваливались;
-     * — Удерживает активные каналы (>= 6% от ведущего) выше порога зажигания диода 5050 RGB
-     *   с пропорциональным подъёмом вектора R:G:B (0 вырождения розового/оранжевого в красный).
+     * Перегрузка обратной совместимости с дефолтными порогами зажигания 20м ленты (G=12, B=13).
      */
     public static int[] calibrateAtomicStreamBytes(
         double rFloat,
@@ -202,6 +231,37 @@ public final class LedProtocolCodec {
         int balB,
         double brightnessPct
     ) {
+        return calibrateAtomicStreamBytes(
+            rFloat,
+            gFloat,
+            bFloat,
+            profile,
+            balR,
+            balG,
+            balB,
+            brightnessPct,
+            DEFAULT_TURN_ON_FLOOR_G,
+            DEFAULT_TURN_ON_FLOOR_B
+        );
+    }
+
+    /**
+     * Единая физическая модель Deadzone-Offset v1.8.2 (1-к-1 с ledCalibration.ts):
+     *   effectivePwm_c = floor_c + L_c * brScale * (255 - floor_c) для активных каналов,
+     *   effectivePwm_c = 0 для неактивных (Чистый красный -> строго G=0, B=0!).
+     */
+    public static int[] calibrateAtomicStreamBytes(
+        double rFloat,
+        double gFloat,
+        double bFloat,
+        String profile,
+        int balR,
+        int balG,
+        int balB,
+        double brightnessPct,
+        int turnOnFloorG,
+        int turnOnFloorB
+    ) {
         double brFactor = Math.max(0.0, Math.min(1.0, brightnessPct / 100.0));
         if (brFactor <= 0.0001) {
             return new int[] { 0, 0, 0 };
@@ -209,72 +269,68 @@ public final class LedProtocolCodec {
 
         double[] adj = computeAdjustedNormalized(rFloat, gFloat, bFloat, profile, balR, balG, balB);
         double maxAdj = Math.max(adj[0], Math.max(adj[1], adj[2]));
-        if (maxAdj <= 0.003) {
+        if (maxAdj <= 0.002) {
             return new int[] { 0, 0, 0 };
         }
 
         boolean isRaw = "raw".equals(profile);
-        double rf;
-        double gf;
-        double bf;
-
         if (isRaw) {
-            rf = adj[0] * 255.0 * brFactor;
-            gf = adj[1] * 255.0 * brFactor;
-            bf = adj[2] * 255.0 * brFactor;
-        } else {
-            boolean isDiscrete = "discrete-2835".equals(profile);
-            double baseGamma = isDiscrete ? 2.30 : 2.15;
-            double lowGamma = isDiscrete ? 1.38 : 1.30;
-            double knee = isDiscrete ? 16.0 : 14.0;
-            double roseWeight = adj[3];
-
-            double lowT = Math.max(0.0, Math.min(1.0, (30.0 - brightnessPct) / 29.0));
-            double smoothLow = lowT * lowT * (3.0 - 2.0 * lowT);
-            double effGamma = baseGamma - (baseGamma - lowGamma) * smoothLow;
-            double effGammaB = Math.max(1.22, effGamma - roseWeight * (0.88 * (1.0 - 0.55 * smoothLow)));
-
-            double perceptualBr = Math.pow(brFactor, 1.08);
-            rf = applySmoothToeFloat(adj[0], effGamma, knee) * perceptualBr;
-            gf = applySmoothToeFloat(adj[1], effGamma, knee) * perceptualBr;
-            bf = applySmoothToeFloat(adj[2], effGammaB, knee) * perceptualBr;
+            double rf = adj[0] * 255.0 * brFactor;
+            double gf = adj[1] * 255.0 * brFactor;
+            double bf = adj[2] * 255.0 * brFactor;
+            int outR = clampByte(rf);
+            int outG = clampByte(gf);
+            int outB = clampByte(bf);
+            if (outR == 0 && outG == 0 && outB == 0 && brightnessPct >= 1.0) {
+                double m = Math.max(rf, Math.max(gf, bf));
+                return new int[] { rf == m ? 1 : 0, gf == m ? 1 : 0, bf == m ? 1 : 0 };
+            }
+            return new int[] { outR, outG, outB };
         }
 
-        // Chromaticity-Locked Low-End Protection на программной яркости 1..27% (порог зажигания 20м ленты: R=3, G=10, B=11)
-        if (brightnessPct >= 1.0 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
-            double maxIn = Math.max(rFloat, Math.max(gFloat, bFloat));
-            double activeCutoff = maxIn * 0.08;
-            boolean rActive = rFloat >= activeCutoff;
-            boolean gActive = gFloat >= activeCutoff;
-            boolean bActive = bFloat >= activeCutoff;
+        double floorR = 1.0;
+        double floorG = Math.max(0, Math.min(28, turnOnFloorG));
+        double floorB = Math.max(0, Math.min(28, turnOnFloorB));
 
-            if (!isRaw) {
-                if (!rActive) rf = 0.0;
-                if (!gActive) gf = 0.0;
-                if (!bActive) bf = 0.0;
+        double maxIn = Math.max(rFloat, Math.max(gFloat, bFloat));
+        double strongThreshold = maxIn * 0.18;
+        int strongCount = (rFloat >= strongThreshold ? 1 : 0)
+            + (gFloat >= strongThreshold ? 1 : 0)
+            + (bFloat >= strongThreshold ? 1 : 0);
+        double weakCutoff = (strongCount >= 2) ? maxIn * 0.07 : 2.5;
+        boolean rActive = rFloat >= weakCutoff && adj[0] > 0.002;
+        boolean gActive = gFloat >= weakCutoff && adj[1] > 0.002;
+        boolean bActive = bFloat >= weakCutoff && adj[2] > 0.002;
+
+        boolean isDiscrete = "discrete-2835".equals(profile);
+        double baseGamma = isDiscrete ? 2.30 : 2.15;
+        double lowGamma = isDiscrete ? 1.48 : 1.40;
+        double roseWeight = adj[3];
+        double coralWeight = adj[4];
+
+        double lowT = Math.max(0.0, Math.min(1.0, (45.0 - brightnessPct) / 44.0));
+        double smoothLow = lowT * lowT * (3.0 - 2.0 * lowT);
+        double effGamma = baseGamma - (baseGamma - lowGamma) * smoothLow;
+
+        double gammaR = effGamma;
+        double gammaG = Math.max(1.38, effGamma - coralWeight * (0.68 * (1.0 - 0.45 * smoothLow)));
+        double gammaB = Math.max(1.22, effGamma - roseWeight * (0.88 * (1.0 - 0.45 * smoothLow)));
+
+        double lightR0 = rActive ? Math.pow(Math.max(0.0, Math.min(1.0, adj[0])), gammaR) : 0.0;
+        double lightG0 = gActive ? Math.pow(Math.max(0.0, Math.min(1.0, adj[1])), gammaG) : 0.0;
+        double lightB0 = bActive ? Math.pow(Math.max(0.0, Math.min(1.0, adj[2])), gammaB) : 0.0;
+
+        double brScale = Math.pow(brFactor, 1.12);
+        double rf = rActive ? floorR + lightR0 * brScale * (255.0 - floorR) : 0.0;
+        double gf = gActive ? floorG + lightG0 * brScale * (255.0 - floorG) : 0.0;
+        double bf = bActive ? floorB + lightB0 * brScale * (255.0 - floorB) : 0.0;
+
+        if (rActive && (gActive || bActive) && lightR0 > Math.max(lightG0, lightB0) * 1.4) {
+            double activeSecFloor = Math.max(gActive ? floorG : 0.0, bActive ? floorB : 0.0);
+            double safeMinRed = Math.min(26.0, floorR + Math.max(5.0, activeSecFloor * 0.72));
+            if (rf < safeMinRed) {
+                rf = safeMinRed;
             }
-
-            double minR = isRaw ? 1.0 : 3.0;
-            double minG = isRaw ? 1.0 : 10.0;
-            double minB = isRaw ? 1.0 : 11.0;
-
-            double neededScale = 1.0;
-            if (rActive && rf > 0.0001 && rf < minR) neededScale = Math.max(neededScale, minR / rf);
-            if (gActive && gf > 0.0001 && gf < minG) neededScale = Math.max(neededScale, minG / gf);
-            if (bActive && bf > 0.0001 && bf < minB) neededScale = Math.max(neededScale, minB / bf);
-
-            double curPeak = Math.max(rf, Math.max(gf, bf));
-            double maxPeakBudget = Math.max(curPeak, 38.0 + brFactor * 165.0);
-            if (neededScale > 1.0 && curPeak > 0.0001) {
-                double safeScale = Math.min(neededScale, maxPeakBudget / curPeak);
-                rf *= safeScale;
-                gf *= safeScale;
-                bf *= safeScale;
-            }
-
-            if (rActive && rf < minR) rf = minR;
-            if (gActive && gf < minG) gf = minG;
-            if (bActive && bf < minB) bf = minB;
         }
 
         int outR = clampByte(rf);
@@ -288,10 +344,54 @@ public final class LedProtocolCodec {
             brightnessPct >= 1.0 &&
             (rFloat > 1.0 || gFloat > 1.0 || bFloat > 1.0)
         ) {
-            double maxCh = Math.max(rf, Math.max(gf, bf));
-            return new int[] { rf == maxCh ? 1 : 0, gf == maxCh ? 1 : 0, bf == maxCh ? 1 : 0 };
+            double maxCh = Math.max(adj[0], Math.max(adj[1], adj[2]));
+            return new int[] { adj[0] == maxCh ? 1 : 0, adj[1] == maxCh ? 1 : 0, adj[2] == maxCh ? 1 : 0 };
         }
         return new int[] { outR, outG, outB };
+    }
+
+    /**
+     * Предкомпенсация для аппаратного регистра ELK-BLEDOM (`7E 00 01 BR`):
+     * возвращает int[4] = { sentR, sentG, sentB, hardwareBrUsed }, гарантируя
+     * `floor(sent_c * hardwareBrUsed / 100) >= eff_c` без обрезки и без свала в красный!
+     */
+    public static int[] computeHardwarePrecompensated(
+        double rFloat,
+        double gFloat,
+        double bFloat,
+        String profile,
+        int balR,
+        int balG,
+        int balB,
+        double brightnessPct,
+        int turnOnFloorG,
+        int turnOnFloorB
+    ) {
+        int targetBr = clampPercent(brightnessPct, 1, 100);
+        int[] eff = calibrateAtomicStreamBytes(
+            rFloat, gFloat, bFloat, profile, balR, balG, balB, targetBr, turnOnFloorG, turnOnFloorB
+        );
+        int peakEff = Math.max(eff[0], Math.max(eff[1], eff[2]));
+        if (peakEff == 0) {
+            return new int[] { 0, 0, 0, targetBr };
+        }
+        int minBrNoClip = Math.min(100, Math.max(1, (int) Math.ceil((peakEff * 100.0) / 255.0)));
+        int hwBr = Math.max(targetBr, minBrNoClip);
+        double ratio = hwBr / 100.0;
+
+        int sr = precompChannel(eff[0], ratio, hwBr);
+        int sg = precompChannel(eff[1], ratio, hwBr);
+        int sb = precompChannel(eff[2], ratio, hwBr);
+        return new int[] { sr, sg, sb, hwBr };
+    }
+
+    private static int precompChannel(int effCh, double ratio, int hwBr) {
+        if (effCh <= 0) return 0;
+        int s = Math.min(255, (int) Math.ceil(effCh / ratio));
+        while (s < 255 && ((s * hwBr) / 100) < effCh) {
+            s += 1;
+        }
+        return s;
     }
 
     public static int[] reorderChannels(int r, int g, int b, String order) {
@@ -565,10 +665,11 @@ public final class LedProtocolCodec {
         }
     }
 
-    /**
-     * Вычисляет O(1) кадр с дробной точностью для всех 7 алгоритмов Динамики (2..∞ цветов, темп до 30 с):
-     * crossfade | breathe | pulse | fire | sparkle | step | strobe.
-     */
+    private static final double GAMUT_SAT_FREQ = 0.38196601125; // 1 / φ²
+    private static final double GAMUT_HUE_MOD_FREQ = 0.2360679775; // 1 / φ³
+    private static final double GAMUT_VAL_MOD_FREQ = 0.14589803375; // 1 / φ⁴
+
+    /** Перегрузка обратной совместимости (по умолчанию spectrumMode = "gamut") */
     public static DynamicSample sampleDynamicFrame(
         int[][] colors,
         String style,
@@ -577,17 +678,54 @@ public final class LedProtocolCodec {
         double elapsedMs,
         int baseBrightness
     ) {
+        return sampleDynamicFrame(colors, style, stepSeconds, depthPct, elapsedMs, baseBrightness, "gamut");
+    }
+
+    /**
+     * Вычисляет O(1) кадр с дробной точностью для всех 8 алгоритмов Динамики (2..∞ цветов) и «Весь RGB» v1.8.2:
+     * — "spectrum" + "gamut" (по умолчанию): 3-осевая несоизмеримая спираль полного цветового охвата (φ);
+     * — "spectrum" + "ring": 360°-периметр спектра с шагом 1 единица ШИМ (5..180 с).
+     */
+    public static DynamicSample sampleDynamicFrame(
+        int[][] colors,
+        String style,
+        double stepSeconds,
+        int depthPct,
+        double elapsedMs,
+        int baseBrightness,
+        String spectrumMode
+    ) {
         double safeBr = Math.max(1.0, Math.min(100.0, baseBrightness));
 
-        // Режим «Весь RGB» v1.8.0: непрерывный 360° бесшовный проход всего спектра (5..120 с)
+        // Режим «Весь RGB» v1.8.2 (1-к-1 с dynamicEngine.ts)
         if ("spectrum".equals(style)) {
-            double cycleSec = Math.max(5.0, Math.min(120.0, stepSeconds));
-            double cycleMs = cycleSec * 1000.0;
-            double rawPhase = (Math.max(0.0, elapsedMs) / cycleMs) % 1.0;
+            double cycleSec = Math.max(5.0, Math.min(180.0, stepSeconds));
+            double t = Math.max(0.0, elapsedMs) / (cycleSec * 1000.0);
+            double rawPhase = t % 1.0;
             double phase01 = rawPhase < 0.0 ? rawPhase + 1.0 : rawPhase;
-            double hue = warpedAngleToHue(phase01 * 360.0);
-            double sat = 25.0 + (clampPercent(depthPct, 0, 100) / 100.0) * 75.0;
-            double[] c = hsvToRgbFloat(hue, sat, 100.0);
+            int safeDepth = clampPercent(depthPct, 0, 100);
+
+            double[] c;
+            if ("ring".equals(spectrumMode)) {
+                double hue = warpedAngleToHue(phase01 * 360.0);
+                double sat = 25.0 + (safeDepth / 100.0) * 75.0;
+                c = hsvToRgbFloat(hue, sat, 100.0);
+            } else {
+                double twoPi = 2.0 * Math.PI;
+                double microHueWave = 7.5 * Math.sin(twoPi * t * GAMUT_HUE_MOD_FREQ + 0.7);
+                double angleDeg = (((t * 360.0 + microHueWave) % 360.0) + 360.0) % 360.0;
+                double hue = warpedAngleToHue(angleDeg);
+
+                double satWave1 = 0.5 - 0.5 * Math.cos(twoPi * t * GAMUT_SAT_FREQ);
+                double satWave2 = 0.5 + 0.5 * Math.sin(twoPi * t * GAMUT_HUE_MOD_FREQ);
+                double pastelReach = (safeDepth / 100.0) * 0.88;
+                double satDrop = pastelReach * satWave1 * (0.58 + 0.42 * satWave2);
+                double sat = Math.max(10.0, Math.min(100.0, 100.0 * (1.0 - satDrop)));
+
+                double val = 95.0 + 5.0 * Math.cos(twoPi * t * GAMUT_VAL_MOD_FREQ);
+                c = hsvToRgbFloat(hue, sat, val);
+            }
+
             int stepIdx = ((int) Math.floor(phase01 * 12.0)) % 12;
             return new DynamicSample(c[0], c[1], c[2], safeBr, stepIdx);
         }

@@ -1,11 +1,12 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { sampleCustomDynamicFrame } from '../ble/dynamicEngine';
-import type { DynamicTransitionStyle } from '../ble/types';
+import type { DynamicTransitionStyle, SpectrumSubMode } from '../ble/types';
 import { hexToRgb } from '../utils/colorMath';
 
 interface DynamicPreviewStripProps {
   colors: string[];
   style: DynamicTransitionStyle;
+  spectrumMode?: SpectrumSubMode;
   stepSeconds: number;
   depth: number;
   brightness: number;
@@ -26,6 +27,7 @@ const FRAME_MIN_INTERVAL_MS = 32;
 export const DynamicPreviewStrip = memo(function DynamicPreviewStrip({
   colors,
   style,
+  spectrumMode = 'gamut',
   stepSeconds,
   depth,
   brightness,
@@ -36,14 +38,15 @@ export const DynamicPreviewStrip = memo(function DynamicPreviewStrip({
   const cellRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const rgbList = useMemo(() => colors.map(hexToRgb), [colors]);
 
-  const paramsRef = useRef({ rgbList, style, stepSeconds, depth, brightness });
-  paramsRef.current = { rgbList, style, stepSeconds, depth, brightness };
+  const paramsRef = useRef({ rgbList, style, spectrumMode, stepSeconds, depth, brightness });
+  paramsRef.current = { rgbList, style, spectrumMode, stepSeconds, depth, brightness };
 
   useEffect(() => {
     const paint = (elapsed: number) => {
       const {
         rgbList: list,
         style: st,
+        spectrumMode: sm,
         stepSeconds: sec,
         depth: dp,
         brightness: br,
@@ -53,13 +56,15 @@ export const DynamicPreviewStrip = memo(function DynamicPreviewStrip({
       const phaseSpanMs =
         st === 'strobe' || st === 'breathe'
           ? 0
-          : Math.min(totalCycleMs * 0.45, Math.max(900, sec * 320));
+          : st === 'spectrum'
+            ? Math.max(2400, sec * 450)
+            : Math.min(totalCycleMs * 0.45, Math.max(900, sec * 320));
 
       for (let i = 0; i < LED_COUNT; i += 1) {
         const el = cellRefs.current[i];
         if (!el) continue;
         const localElapsed = elapsed + (i / (LED_COUNT - 1)) * phaseSpanMs;
-        const sample = sampleCustomDynamicFrame(list, st, sec, localElapsed, br, dp);
+        const sample = sampleCustomDynamicFrame(list, st, sec, localElapsed, br, dp, sm);
         el.style.backgroundColor = `rgb(${sample.color.r},${sample.color.g},${sample.color.b})`;
         el.style.opacity = Math.max(0.1, Math.min(1, sample.brightnessFloat / 100)).toFixed(2);
       }

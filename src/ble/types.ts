@@ -24,8 +24,11 @@ export type StreamSmoothnessMode = 'standard' | 'ultra' | 'adaptive';
 
 export type LedCalibrationProfile = 'grisard-rgb' | 'discrete-2835' | 'raw';
 
-/** Режим регулировки яркости в статике ELK-BLEDOM: аппаратный регистр 7E 00 01 BR (по умолчанию) или программный RGB */
+/** Режим яркости в статике ELK-BLEDOM: точный 1-пакетный ШИМ с Deadzone-Offset (по умолчанию) или регистр BR с предкомпенсацией */
 export type StaticDimmingMode = 'hardware' | 'software';
+
+/** Подрежим «Весь RGB»: 2D-спираль полного цветового охвата (по умолчанию) или 100%-периметр */
+export type SpectrumSubMode = 'gamut' | 'ring';
 
 export interface LedRgbBalance {
   /** Множитель красного канала (50..100%) */
@@ -39,8 +42,12 @@ export interface LedRgbBalance {
 export interface LedCalibrationConfig {
   profile: LedCalibrationProfile;
   balance: LedRgbBalance;
-  /** Режим яркости в статике ELK-BLEDOM (по умолчанию 'hardware' — 1..100% без свала в красный) */
+  /** Режим яркости в статике ELK-BLEDOM (v1.8.2 по умолчанию 'software' — точный ШИМ с Deadzone-Offset) */
   staticDimming?: StaticDimmingMode;
+  /** Физический порог зажигания зелёного диода G на 20-метровой ленте (0..28, по умолчанию 12) */
+  turnOnFloorG?: number;
+  /** Физический порог зажигания синего диода B на 20-метровой ленте (0..28, по умолчанию 13) */
+  turnOnFloorB?: number;
 }
 
 export type TransitionSpeedMode = 'smooth' | 'fast' | 'instant';
@@ -52,13 +59,15 @@ export type DynamicTransitionStyle =
 export interface CustomDynamicPreset {
   id: string;
   name: string;
-  /** Цепочка HEX-цветов (от 2 и без верхнего лимита; для 'spectrum' используется 360° спектр) */
+  /** Цепочка HEX-цветов (от 2 и без верхнего лимита; для 'spectrum' используется полный охват) */
   colors: string[];
   style: DynamicTransitionStyle;
-  /** Секунд на один шаг цвета (0.3..30.0) или полный 360° круг для 'spectrum' (5..120) */
+  /** Секунд на один шаг цвета (0.3..30.0) или виток «Весь RGB» (5..180) */
   stepSeconds: number;
-  /** Глубина / контраст алгоритма (0..100) */
+  /** Глубина / контраст алгоритма или охват пастели (0..100) */
   depth?: number;
+  /** Подрежим «Весь RGB»: 'gamut' (Макс. цветов) или 'ring' (Чистый круг) */
+  spectrumMode?: SpectrumSubMode;
   /** Индивидуальная яркость эффекта (1..100) */
   brightness?: number;
   builtIn?: boolean;

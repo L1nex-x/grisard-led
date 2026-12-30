@@ -1,12 +1,18 @@
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { KeepAwake } from '@capacitor-community/keep-awake';
-import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
+import { describeRgbColor, hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
 import { bleManager } from './BleManager';
 import { clampByte, clampPercent } from './channelOrder';
 import { interpolateOklabFloat, sampleOklabCatmullRomFloat } from './colorTransition';
 import { hsvToFloatRgb, warpedAngleToHue } from './ledCalibration';
 import { isNativeLedAvailable, NativeLed } from './nativeLed';
-import type { CustomDynamicPreset, DynamicTransitionStyle, FloatRgb, RgbColor } from './types';
+import type {
+  CustomDynamicPreset,
+  DynamicTransitionStyle,
+  FloatRgb,
+  RgbColor,
+  SpectrumSubMode,
+} from './types';
 
 export interface DynamicStyleMeta {
   id: DynamicTransitionStyle;
@@ -29,19 +35,20 @@ export const VALID_DYNAMIC_STYLES: readonly DynamicTransitionStyle[] = DYNAMIC_S
   (s) => s.id,
 );
 
-/** Максимальная длительность одного шага (30 с) и полного круга «Весь RGB» (5..120 с) */
+/** Максимальная длительность одного шага (30 с) и витка «Весь RGB» (5..180 с) */
 export const MAX_DYNAMIC_STEP_SECONDS = 30;
 export const MIN_DYNAMIC_STEP_SECONDS = 0.3;
 export const MIN_SPECTRUM_CYCLE_SECONDS = 5;
-export const MAX_SPECTRUM_CYCLE_SECONDS = 120;
+export const MAX_SPECTRUM_CYCLE_SECONDS = 180;
 
 export const FULL_SPECTRUM_PRESET: CustomDynamicPreset = {
   id: 'full-rgb',
   name: 'Весь RGB',
   colors: ['#FF2E4D', '#FF9B26', '#E8F530', '#18E08A', '#18B8FF', '#8A48FF'],
   style: 'spectrum',
-  stepSeconds: 24,
-  depth: 94,
+  spectrumMode: 'gamut',
+  stepSeconds: 28,
+  depth: 85,
   brightness: 82,
   builtIn: true,
 };
@@ -162,6 +169,15 @@ function toRoundedRgb(f: FloatRgb): RgbColor {
  * — В `crossfade` (Перелив) на 3+ цветах использует замкнутый OKLab Catmull-Rom сплайн без изломов и пауз;
  * — Хранит дробную точность `colorFloat` и `brightnessFloat` до финального байта BLE-пакета.
  */
+/**
+ * Несоизмеримые частоты золотого сечения (φ ≈ 1.61803398875) для 2D/3D-спирали полного цветового охвата:
+ * траектория годами не повторяет одни и те же точки и проходит десятки тысяч уникальных RGB-триплетов!
+ * 1-к-1 синхронизировано с LedProtocolCodec.java.
+ */
+const GAMUT_SAT_FREQ = 0.38196601125; // 1 / φ²
+const GAMUT_HUE_MOD_FREQ = 0.2360679775; // 1 / φ³
+const GAMUT_VAL_MOD_FREQ = 0.14589803375; // 1 / φ⁴
+
 export function sampleCustomDynamicFrame(
   colors: readonly RgbColor[],
   style: DynamicTransitionStyle,
@@ -169,22 +185,47 @@ export function sampleCustomDynamicFrame(
   elapsedMs: number,
   baseBrightness: number,
   depthPct = 70,
+  spectrumMode: SpectrumSubMode = 'gamut',
 ): CustomDynamicSample {
   const safeBr = Math.max(1, Math.min(100, baseBrightness));
 
-  // Режим «Весь RGB» v1.8.0: непрерывный 360° бесшовный проход всего спектра (1-к-1 с LedProtocolCodec.java)
-  // stepSeconds = время полного круга (5..120 с), depthPct = насыщенность/мягкость (0..100 -> 25..100% sat)
+  // Режим «Весь RGB» v1.8.2 (1-к-1 с LedProtocolCodec.java):
+  // — `gamut` (Макс. цветов, по умолчанию): бесконечная 3-осевая золотая спираль полного охвата (сочный край + пастели + центр);
+  // — `ring`  (Чистый круг): плавный 360°-периметр с максимальным разрешением ШИМ.
   if (style === 'spectrum') {
     const cycleSec = Math.max(
       MIN_SPECTRUM_CYCLE_SECONDS,
       Math.min(MAX_SPECTRUM_CYCLE_SECONDS, stepSeconds),
     );
-    const cycleMs = cycleSec * 1000;
-    const rawPhase = (Math.max(0, elapsedMs) / cycleMs) % 1;
+    const t = Math.max(0, elapsedMs) / (cycleSec * 1000);
+    const rawPhase = t % 1;
     const phase01 = rawPhase < 0 ? rawPhase + 1 : rawPhase;
-    const hue = warpedAngleToHue(phase01 * 360);
-    const sat = 25 + (clampPercent(depthPct, 0, 100) / 100) * 75;
-    const colorFloat = hsvToFloatRgb(hue, sat, 100);
+    const safeDepth = clampPercent(depthPct, 0, 100);
+
+    let colorFloat: FloatRgb;
+    if (spectrumMode === 'ring') {
+      const hue = warpedAngleToHue(phase01 * 360);
+      const sat = 25 + (safeDepth / 100) * 75;
+      colorFloat = hsvToFloatRgb(hue, sat, 100);
+    } else {
+      // Ось 1: перцептивно выровненный оттенок 0..360° + плавный иррациональный микро-сдвиг
+      const twoPi = 2 * Math.PI;
+      const microHueWave = 7.5 * Math.sin(twoPi * t * GAMUT_HUE_MOD_FREQ + 0.7);
+      const angleDeg = (((t * 360 + microHueWave) % 360) + 360) % 360;
+      const hue = warpedAngleToHue(angleDeg);
+
+      // Ось 2: несоизмеримое дыхание насыщенности от 100% края к пастельному/белому центру
+      const satWave1 = 0.5 - 0.5 * Math.cos(twoPi * t * GAMUT_SAT_FREQ);
+      const satWave2 = 0.5 + 0.5 * Math.sin(twoPi * t * GAMUT_HUE_MOD_FREQ);
+      const pastelReach = (safeDepth / 100) * 0.88;
+      const satDrop = pastelReach * satWave1 * (0.58 + 0.42 * satWave2);
+      const sat = Math.max(10, Math.min(100, 100 * (1 - satDrop)));
+
+      // Ось 3: тонкий сдвиг теплоты/акцента V ∈ [90..100%] для ещё большего числа уникальных триплетов
+      const val = 95 + 5 * Math.cos(twoPi * t * GAMUT_VAL_MOD_FREQ);
+      colorFloat = hsvToFloatRgb(hue, sat, val);
+    }
+
     const stepIdx = Math.floor(phase01 * 12) % 12;
     return {
       color: toRoundedRgb(colorFloat),
@@ -389,10 +430,13 @@ export class CustomDynamicEngine {
   private colorHexes: string[] = [...BUILTIN_DYNAMIC_PRESETS[0].colors];
   private colors: RgbColor[] = BUILTIN_DYNAMIC_PRESETS[0].colors.map(hexToRgb);
   private style: DynamicTransitionStyle = BUILTIN_DYNAMIC_PRESETS[0].style;
+  private spectrumMode: SpectrumSubMode = 'gamut';
   private stepSeconds = BUILTIN_DYNAMIC_PRESETS[0].stepSeconds;
   private depth = BUILTIN_DYNAMIC_PRESETS[0].depth ?? 72;
   private baseBrightness = 82;
   private label = BUILTIN_DYNAMIC_PRESETS[0].name;
+  private lastColorName = '';
+  private lastNameCheckAtMs = 0;
 
   private snapshot: DynamicEngineSnapshot = {
     running: false,
@@ -426,6 +470,7 @@ export class CustomDynamicEngine {
   updateParams(params: {
     colors?: string[];
     style?: DynamicTransitionStyle;
+    spectrumMode?: SpectrumSubMode;
     stepSeconds?: number;
     depth?: number;
     baseBrightness?: number;
@@ -437,6 +482,7 @@ export class CustomDynamicEngine {
       this.colors = this.colorHexes.map(hexToRgb);
     }
     if (params.style !== undefined) this.style = params.style;
+    if (params.spectrumMode !== undefined) this.spectrumMode = params.spectrumMode;
     if (params.stepSeconds !== undefined) {
       this.stepSeconds = Math.max(
         MIN_DYNAMIC_STEP_SECONDS,
@@ -457,6 +503,7 @@ export class CustomDynamicEngine {
       void NativeLed.updateNativeDynamicParams({
         colors: this.colorHexes,
         style: this.style,
+        spectrumMode: this.spectrumMode,
         stepSeconds: this.stepSeconds,
         depth: this.depth,
         brightness: this.baseBrightness,
@@ -477,7 +524,9 @@ export class CustomDynamicEngine {
       0,
       this.baseBrightness,
       this.depth,
+      this.spectrumMode,
     );
+    this.lastColorName = describeRgbColor(first.color);
 
     this.snapshot = {
       running: true,
@@ -509,10 +558,19 @@ export class CustomDynamicEngine {
     try {
       this.nativeFrameHandle = await NativeLed.addListener('dynamicFrame', (ev) => {
         if (!this.snapshot.running) return;
-        this.snapshot.currentColor = { r: ev.r, g: ev.g, b: ev.b };
+        const nextColor = { r: ev.r, g: ev.g, b: ev.b };
+        this.snapshot.currentColor = nextColor;
         this.snapshot.currentBrightness = ev.brightness;
-        if (ev.activeIndex !== this.snapshot.activeIndex) {
-          this.snapshot = { ...this.snapshot, activeIndex: ev.activeIndex };
+        const nextName =
+          this.style === 'spectrum' ? describeRgbColor(nextColor) : this.lastColorName;
+        const nameChanged = this.style === 'spectrum' && nextName !== this.lastColorName;
+        if (ev.activeIndex !== this.snapshot.activeIndex || nameChanged) {
+          this.lastColorName = nextName;
+          this.snapshot = {
+            ...this.snapshot,
+            activeIndex: ev.activeIndex,
+            currentColor: nextColor,
+          };
           if (typeof document === 'undefined' || !document.hidden) {
             this.notify();
           }
@@ -522,6 +580,7 @@ export class CustomDynamicEngine {
       await NativeLed.startNativeDynamic({
         colors: this.colorHexes,
         style: this.style,
+        spectrumMode: this.spectrumMode,
         stepSeconds: this.stepSeconds,
         depth: this.depth,
         brightness: this.baseBrightness,
@@ -548,13 +607,27 @@ export class CustomDynamicEngine {
       nowMs - this.startedAtMs,
       this.baseBrightness,
       this.depth,
+      this.spectrumMode,
     );
     bleManager.sendStreamFrame(sample.colorFloat, sample.brightnessFloat, false);
 
     this.snapshot.currentColor = sample.color;
     this.snapshot.currentBrightness = sample.brightness;
-    if (sample.activeIndex !== this.snapshot.activeIndex) {
-      this.snapshot = { ...this.snapshot, activeIndex: sample.activeIndex };
+    // В «Весь RGB» проверяем смену русского названия не чаще раза в 180 мс (экономит CPU и убирает ре-рендерный спам)
+    let nameChanged = false;
+    let nextName = this.lastColorName;
+    if (this.style === 'spectrum' && nowMs - this.lastNameCheckAtMs >= 180) {
+      this.lastNameCheckAtMs = nowMs;
+      nextName = describeRgbColor(sample.color);
+      nameChanged = nextName !== this.lastColorName;
+    }
+    if (sample.activeIndex !== this.snapshot.activeIndex || nameChanged) {
+      this.lastColorName = nextName;
+      this.snapshot = {
+        ...this.snapshot,
+        activeIndex: sample.activeIndex,
+        currentColor: sample.color,
+      };
       if (typeof document === 'undefined' || !document.hidden) {
         this.notify();
       }

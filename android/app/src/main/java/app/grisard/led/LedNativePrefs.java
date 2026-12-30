@@ -25,6 +25,9 @@ public final class LedNativePrefs {
     private static final String KEY_CAL_B = "cal_b";
     private static final String KEY_STREAM_SMOOTHNESS = "stream_smoothness";
     private static final String KEY_STATIC_DIMMING = "static_dimming";
+    private static final String KEY_DIMMING_MIGRATED_182 = "dimming_migrated_182";
+    private static final String KEY_TURN_ON_FLOOR_G = "turn_on_floor_g";
+    private static final String KEY_TURN_ON_FLOOR_B = "turn_on_floor_b";
     private static final String KEY_MUSIC_BACKDROP_JSON = "music_backdrop_json";
     private static final String KEY_POWER = "power";
     private static final String KEY_COLOR_R = "color_r";
@@ -96,7 +99,23 @@ public final class LedNativePrefs {
     }
 
     public static String getStaticDimming(Context ctx) {
-        return prefs(ctx).getString(KEY_STATIC_DIMMING, "hardware");
+        SharedPreferences p = prefs(ctx);
+        if (!p.getBoolean(KEY_DIMMING_MIGRATED_182, false)) {
+            p.edit()
+                .putBoolean(KEY_DIMMING_MIGRATED_182, true)
+                .putString(KEY_STATIC_DIMMING, "software")
+                .apply();
+            return "software";
+        }
+        return p.getString(KEY_STATIC_DIMMING, "software");
+    }
+
+    public static int getTurnOnFloorG(Context ctx) {
+        return Math.max(0, Math.min(28, prefs(ctx).getInt(KEY_TURN_ON_FLOOR_G, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G)));
+    }
+
+    public static int getTurnOnFloorB(Context ctx) {
+        return Math.max(0, Math.min(28, prefs(ctx).getInt(KEY_TURN_ON_FLOOR_B, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B)));
     }
 
     public static void saveStreamSmoothness(Context ctx, String smoothness) {
@@ -121,12 +140,14 @@ public final class LedNativePrefs {
         int balG,
         int balB,
         String streamSmoothness,
-        String staticDimming
+        String staticDimming,
+        int turnOnFloorG,
+        int turnOnFloorB
     ) {
         String smooth = "standard".equals(streamSmoothness) || "adaptive".equals(streamSmoothness)
             ? streamSmoothness
             : "ultra";
-        String dimming = "software".equals(staticDimming) ? "software" : "hardware";
+        String dimming = "hardware".equals(staticDimming) ? "hardware" : "software";
         prefs(ctx)
             .edit()
             .putString(KEY_PROTOCOL_OVERRIDE, protocolOverride != null ? protocolOverride : "auto")
@@ -136,7 +157,10 @@ public final class LedNativePrefs {
             .putInt(KEY_CAL_G, Math.max(50, Math.min(100, balG)))
             .putInt(KEY_CAL_B, Math.max(50, Math.min(100, balB)))
             .putString(KEY_STREAM_SMOOTHNESS, smooth)
+            .putBoolean(KEY_DIMMING_MIGRATED_182, true)
             .putString(KEY_STATIC_DIMMING, dimming)
+            .putInt(KEY_TURN_ON_FLOOR_G, Math.max(0, Math.min(28, turnOnFloorG)))
+            .putInt(KEY_TURN_ON_FLOOR_B, Math.max(0, Math.min(28, turnOnFloorB)))
             .apply();
     }
 

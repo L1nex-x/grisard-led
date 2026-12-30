@@ -22,7 +22,7 @@ import {
   MIN_DYNAMIC_STEP_SECONDS,
   MIN_SPECTRUM_CYCLE_SECONDS,
 } from '../ble/dynamicEngine';
-import type { CustomDynamicPreset, DynamicTransitionStyle } from '../ble/types';
+import type { CustomDynamicPreset, DynamicTransitionStyle, SpectrumSubMode } from '../ble/types';
 import { ModalDialog } from '../design-system/ModalDialog';
 import { hexToRgb } from '../utils/colorMath';
 import { DynamicPreviewStrip } from './DynamicPreviewStrip';
@@ -48,6 +48,7 @@ interface DynamicStudioSheetProps {
   colors: string[];
   selectedIndex: number;
   style: DynamicTransitionStyle;
+  spectrumMode?: SpectrumSubMode;
   stepSeconds: number;
   depth: number;
   brightness: number;
@@ -85,6 +86,7 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
   colors,
   selectedIndex,
   style,
+  spectrumMode = 'gamut',
   stepSeconds,
   depth,
   brightness,
@@ -171,7 +173,9 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
       title={title}
       subtitle={
         isSpectrum
-          ? 'Весь RGB · полный 360° спектр'
+          ? spectrumMode === 'ring'
+            ? 'Весь RGB · чистый 360° круг'
+            : 'Весь RGB · макс. цветов (весь охват)'
           : `${activeStyleMeta.label} · ${colors.length} цв.`
       }
     >
@@ -181,6 +185,7 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
           <DynamicPreviewStrip
             colors={colors}
             style={style}
+            spectrumMode={spectrumMode}
             stepSeconds={stepSeconds}
             depth={depth}
             brightness={brightness}
@@ -404,11 +409,17 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
             </section>
           ) : null}
 
-          {/* 4. Регуляторы Темп (до 30 с или 5..120 с для «Весь RGB») / Глубина (волна 2) */}
+          {/* 4. Регуляторы Темп (до 30 с или 5..180 с для «Весь RGB») / Глубина (волна 2) */}
           {mountStage >= 2 ? (
             <section className="space-y-3" style={{ contain: 'layout style' }}>
               <PrecisionSlider
-                label={isSpectrum ? 'Полный круг 360°' : 'Темп эффекта'}
+                label={
+                  isSpectrum
+                    ? spectrumMode === 'ring'
+                      ? 'Полный круг 360°'
+                      : 'Темп витка'
+                    : 'Темп эффекта'
+                }
                 value={
                   isSpectrum
                     ? Math.max(
@@ -429,7 +440,13 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
                 onCommit={onCommitStepSeconds}
               />
               <PrecisionSlider
-                label={isSpectrum ? 'Насыщенность спектра' : 'Глубина и контраст'}
+                label={
+                  isSpectrum
+                    ? spectrumMode === 'ring'
+                      ? 'Насыщенность спектра'
+                      : 'Охват пастели'
+                    : 'Глубина и контраст'
+                }
                 value={depth}
                 min={0}
                 max={100}

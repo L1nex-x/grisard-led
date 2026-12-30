@@ -1,13 +1,14 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.8.1';
+export const APP_VERSION = '1.8.2';
 /**
- * Нативная схема Android v1.8.1 («Ореол» — единая аппаратная яркость 1–100% без свала на 27%,
- * выровненная красно-малиновая дуга без обрыва 17->0, усиленный программный димминг и точный словарь OKLab).
- * Для обновления с 1.8.0 -> 1.8.1 требуется установка подписанного APK; веб-релизы 1.8.x+ придут по OTA.
+ * Нативная схема Android v1.8.2 («Ореол» — физическая компенсация порога зажигания 20-метровой ленты
+ * Deadzone-Offset для G/B, 1-пакетный точный ШИМ + предкомпенсация регистра BR, и 3-осевой режим
+ * «Весь RGB · Макс. цветов» с золотым сечением в нативном Java-фоне).
+ * Для обновления с 1.8.1 -> 1.8.2 требуется установка подписанного APK; веб-релизы 1.8.2+ придут по OTA.
  */
-export const NATIVE_SCHEMA_VERSION = '1.8.1';
+export const NATIVE_SCHEMA_VERSION = '1.8.2';
 
 /** Прямой канал OTA на GitHub Pages (HTTP 200 без 302-редиректов и без rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';
