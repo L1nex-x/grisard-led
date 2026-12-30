@@ -32,11 +32,14 @@ export const CALIBRATION_PROFILES: readonly CalibrationProfileMeta[] = [
 export const DEFAULT_CALIBRATION_CONFIG: LedCalibrationConfig = {
   profile: 'grisard-rgb',
   balance: { r: 100, g: 100, b: 100 },
+  staticDimming: 'hardware',
 };
 
 /**
- * Порог яркости (%), ниже которого статика ELK-BLEDOM также переключается на атомарный
- * Chromaticity-Locked тракт, чтобы чип контроллера не обнулял G/B при целочисленном делении.
+ * Порог низкой программной яркости (%), ниже которого в потоковых режимах и программном димминге
+ * включается усиленная Chromaticity-Locked защита от гашения зелёного/синего диодов (Vf ~3.1В).
+ * В статике ELK-BLEDOM с аппаратной яркостью (`staticDimming: 'hardware'`) НЕ применяется —
+ * регистр 7E 00 01 BR работает непрерывно на всём диапазоне 1%..100%.
  */
 export const LOW_BRIGHTNESS_CHROMATIC_THRESHOLD = 28;
 
@@ -111,32 +114,22 @@ export function hsvToFloatRgb(h: number, s: number, v: number): FloatRgb {
 const PWM_DEADZONE_FLOOR = 14;
 
 /**
- * Статическая кривая для дискретных команд на высокой яркости (>= 28%).
- */
-function applyGammaAndPwmFloor(linear01: number, gamma: number, minPwm: number): number {
-  const clamped = Math.max(0, Math.min(1, linear01));
-  if (clamped <= 0.004) return 0;
-  const curved = clamped ** gamma;
-  if (curved < 0.012) return 0;
-  return minPwm + curved * (255 - minPwm);
-}
-
-/**
- * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve):
- * устраняет ступенчатый прыжок `0 -> 14` и работает в double до самого финального байта.
+ * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve v1.8.1):
+ * — Исключает резкий обрыв `17 -> 0` (причину мёртвой зоны 338°..360° на RGB-круге в v1.8.0);
+ * — Непрерывно и монотонно ведёт канал до 1 и 0 вплоть до самого края спектра.
  */
 export function applySmoothToeChannelFloat(linear01: number, gamma: number, toeKnee = 14): number {
   const clamped = Math.max(0, Math.min(1, linear01));
-  if (clamped <= 0.003) return 0;
+  if (clamped <= 0.002) return 0;
   const curved = clamped ** gamma;
-  if (curved <= 0.0015) return 0;
+  if (curved <= 0.0005) return 0;
 
   const kneeX = 0.065;
   const kneeY = toeKnee + kneeX * (255 - toeKnee);
   if (curved < kneeX) {
-    const u = (curved - 0.0015) / (kneeX - 0.0015);
+    const u = (curved - 0.0005) / (kneeX - 0.0005);
     const smooth = u * u * (3 - 2 * u);
-    return kneeY * (0.25 * u + 0.75 * smooth);
+    return Math.max(1, kneeY * (0.55 * u + 0.45 * smooth));
   }
   return toeKnee + curved * (255 - toeKnee);
 }
@@ -144,7 +137,14 @@ export function applySmoothToeChannelFloat(linear01: number, gamma: number, toeK
 function computeAdjustedNormalized(
   rgb: FloatRgb,
   config: LedCalibrationConfig,
-): { rAdj: number; gAdj: number; bAdj: number; isDiscrete: boolean; isRaw: boolean } {
+): {
+  rAdj: number;
+  gAdj: number;
+  bAdj: number;
+  roseWeight: number;
+  isDiscrete: boolean;
+  isRaw: boolean;
+} {
   const balR = Math.max(0.5, Math.min(1, config.balance.r / 100));
   const balG = Math.max(0.5, Math.min(1, config.balance.g / 100));
   const balB = Math.max(0.5, Math.min(1, config.balance.b / 100));
@@ -154,13 +154,34 @@ function computeAdjustedNormalized(
   const bn = Math.max(0, Math.min(255, rgb.b)) / 255;
 
   if (config.profile === 'raw') {
-    return { rAdj: rn * balR, gAdj: gn * balG, bAdj: bn * balB, isDiscrete: false, isRaw: true };
+    return {
+      rAdj: rn * balR,
+      gAdj: gn * balG,
+      bAdj: bn * balB,
+      roseWeight: 0,
+      isDiscrete: false,
+      isRaw: true,
+    };
   }
 
   const isDiscrete = config.profile === 'discrete-2835';
   const baseGainR = 1.0;
   let baseGainG = isDiscrete ? 0.68 : 0.74;
   let baseGainB = isDiscrete ? 0.64 : 0.72;
+
+  // Гладкий C∞-вес красно-малиново-розовой дуги (300°..360°):
+  // равен 1.0 при rn=1, gn=0 и плавно затухает к белому центру или оранжевому сектору (0 шва на 0°/360°)
+  const roseWeight =
+    rn > 0.35 && rn > gn
+      ? Math.max(0, Math.min(1, ((rn - gn) / Math.max(0.01, rn)) * Math.min(1, (rn - 0.35) / 0.35)))
+      : 0;
+
+  // На красно-розовой дуге синий диод (Vf ~3.1В) на фоне доминантного красного требует мягкой компенсации,
+  // чтобы малиновый, рубиновый и вишнёвый плавно доходили до самой точки 0° (без красного провала)
+  if (roseWeight > 0 && bn > 0.002) {
+    const roseTargetB = isDiscrete ? 0.8 : 0.88;
+    baseGainB += (roseTargetB - baseGainB) * roseWeight;
+  }
 
   const warmthFactor = rn > 0.45 && gn > 0.15 && rn >= gn ? Math.min(1, (rn - bn) * 1.15) : 0;
   if (warmthFactor > 0) {
@@ -186,16 +207,23 @@ function computeAdjustedNormalized(
     rAdj: rAdj * baseGainR * balR,
     gAdj: gAdj * baseGainG * balG,
     bAdj: bAdj * baseGainB * balB,
+    roseWeight,
     isDiscrete,
     isRaw: false,
   };
 }
 
 /**
- * Статическая аппаратная калибровка экранного цвета под 5050/2835 RGB (0..255).
+ * Статическая аппаратная калибровка экранного цвета под 5050/2835 RGB (0..255) v1.8.1:
+ * — Без обрыва `17 -> 0`: использует гладкую toe-кривую;
+ * — На красно-малиновой дуге (`roseWeight`) смягчает гамму синего канала (2.15 -> 1.43),
+ *   выравнивая физический переход маджента -> розовый -> малина -> рубин -> вишня -> красный.
  */
 export function calibrateRgbForLed(rgb: RgbColor, config: LedCalibrationConfig): RgbColor {
-  const { rAdj, gAdj, bAdj, isDiscrete, isRaw } = computeAdjustedNormalized(rgb, config);
+  const { rAdj, gAdj, bAdj, roseWeight, isDiscrete, isRaw } = computeAdjustedNormalized(
+    rgb,
+    config,
+  );
   if (isRaw) {
     return {
       r: clampByte(rAdj * 255),
@@ -203,21 +231,21 @@ export function calibrateRgbForLed(rgb: RgbColor, config: LedCalibrationConfig):
       b: clampByte(bAdj * 255),
     };
   }
-  const gamma = isDiscrete ? 2.3 : 2.15;
-  const floor = isDiscrete ? 16 : PWM_DEADZONE_FLOOR;
+  const baseGamma = isDiscrete ? 2.3 : 2.15;
+  const gammaB = baseGamma - roseWeight * 0.88;
+  const knee = isDiscrete ? 16 : PWM_DEADZONE_FLOOR;
   return {
-    r: clampByte(applyGammaAndPwmFloor(rAdj, gamma, floor)),
-    g: clampByte(applyGammaAndPwmFloor(gAdj, gamma, floor)),
-    b: clampByte(applyGammaAndPwmFloor(bAdj, gamma, floor)),
+    r: clampByte(applySmoothToeChannelFloat(rAdj, baseGamma, knee)),
+    g: clampByte(applySmoothToeChannelFloat(gAdj, baseGamma, knee)),
+    b: clampByte(applySmoothToeChannelFloat(bAdj, gammaB, knee)),
   };
 }
 
 /**
- * Дробный атомарный тракт v1.8.0 с Chromaticity-Locked Low-End Scaling (1-к-1 с LedProtocolCodec.java):
- * — На низкой яркости (< 30%) плавно смягчает эффективную гамму (до γ ≈ 1.32), чтобы G и B не проваливались;
- * — Удерживает активные каналы (>= 6% от доминантного) выше реального порога зажигания диодов 5050 RGB
- *   с пропорциональным масштабированием всего вектора R:G:B — розовый, малиновый, оранжевый, жёлтый,
- *   фиолетовый, бирюзовый и тёплый белый сохраняют свой оттенок даже на 1–18% яркости (0 вырождения в красный).
+ * Дробный программный тракт v1.8.1 (Динамика, Музыка, плавные переходы, Triones/Zengge и режим «Программная»):
+ * — На низкой яркости (< 30%) смягчает гамму (<= 1.32) и использует мягкую кривую `br^1.08`;
+ * — Учитывает физическую разницу прямого напряжения диодов на 20-метровой RGB-ленте
+ *   (R ~1.9В -> min 3, G/B ~3.1В -> min 10/11), пропорционально удерживая R:G:B выше порога гашения.
  */
 export function calibrateAtomicStreamBytes(
   rgbFloat: FloatRgb,
@@ -229,7 +257,10 @@ export function calibrateAtomicStreamBytes(
     return { r: 0, g: 0, b: 0 };
   }
 
-  const { rAdj, gAdj, bAdj, isDiscrete, isRaw } = computeAdjustedNormalized(rgbFloat, config);
+  const { rAdj, gAdj, bAdj, roseWeight, isDiscrete, isRaw } = computeAdjustedNormalized(
+    rgbFloat,
+    config,
+  );
   const maxAdj = Math.max(rAdj, gAdj, bAdj);
   if (maxAdj <= 0.003) {
     return { r: 0, g: 0, b: 0 };
@@ -245,23 +276,24 @@ export function calibrateAtomicStreamBytes(
     bf = bAdj * 255 * brFactor;
   } else {
     const baseGamma = isDiscrete ? 2.3 : 2.15;
-    const lowGamma = isDiscrete ? 1.42 : 1.32;
+    const lowGamma = isDiscrete ? 1.38 : 1.3;
     const knee = isDiscrete ? 16 : PWM_DEADZONE_FLOOR;
 
     // Плавное смягчение гаммы ниже 30% яркости — сохраняет точность вторичных каналов G и B
     const lowT = Math.max(0, Math.min(1, (30 - brightnessPct) / 29));
     const smoothLow = lowT * lowT * (3 - 2 * lowT);
     const effGamma = baseGamma - (baseGamma - lowGamma) * smoothLow;
+    const effGammaB = Math.max(1.22, effGamma - roseWeight * (0.88 * (1 - 0.55 * smoothLow)));
 
-    // Непрерывная перцептивная кривая яркости (без провала в ноль на 1..5%)
-    const perceptualBr = brFactor ** 1.32;
+    // Мягкая перцептивная кривая яркости (без провала G/B ниже порога зажигания на 5..27%)
+    const perceptualBr = brFactor ** 1.08;
     rf = applySmoothToeChannelFloat(rAdj, effGamma, knee) * perceptualBr;
     gf = applySmoothToeChannelFloat(gAdj, effGamma, knee) * perceptualBr;
-    bf = applySmoothToeChannelFloat(bAdj, effGamma, knee) * perceptualBr;
+    bf = applySmoothToeChannelFloat(bAdj, effGammaB, knee) * perceptualBr;
   }
 
-  // Chromaticity-Locked Low-End Protection: на низкой яркости (< 28%) активные каналы
-  // исходного цвета (доля >= 8% от ведущего экранного канала) не падают ниже порога зажигания диода!
+  // Chromaticity-Locked Low-End Protection: на низкой программной яркости (< 28%) активные каналы
+  // исходного цвета (доля >= 8% от ведущего) удерживаются выше реального порога зажигания 20м RGB-ленты!
   if (brightnessPct >= 1 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
     const maxIn = Math.max(rgbFloat.r, rgbFloat.g, rgbFloat.b);
     const activeCutoff = maxIn * 0.08;
@@ -269,19 +301,27 @@ export function calibrateAtomicStreamBytes(
     const gActive = rgbFloat.g >= activeCutoff;
     const bActive = rgbFloat.b >= activeCutoff;
 
-    // У зелёного и синего диодов 5050 выше прямое напряжение Vf (~3.1В против ~2.0В у красного)
-    const minR = isRaw ? 1.0 : 2.0;
-    const minG = isRaw ? 1.0 : 3.5;
-    const minB = isRaw ? 1.0 : 3.5;
+    // Неактивные примесные каналы (<8% от ведущего) обнуляем до пропорционального подъёма,
+    // чтобы паразитный R=1 не пачкал чистый бирюзовый/синий/зелёный на 1..5% яркости
+    if (!isRaw) {
+      if (!rActive) rf = 0;
+      if (!gActive) gf = 0;
+      if (!bActive) bf = 0;
+    }
 
-    // Вычисляем пропорциональный коэффициент подъёма всего вектора R:G:B для сохранения оттенка
+    // Реальный физический порог зажигания 20-метровой 5050 RGB-ленты: R (~1.9В) = 3, G/B (~3.1В) = 10/11
+    const minR = isRaw ? 1.0 : 3.0;
+    const minG = isRaw ? 1.0 : 10.0;
+    const minB = isRaw ? 1.0 : 11.0;
+
+    // Пропорциональный подъём всего вектора R:G:B для сохранения оттенка
     let neededScale = 1.0;
     if (rActive && rf > 0.0001 && rf < minR) neededScale = Math.max(neededScale, minR / rf);
     if (gActive && gf > 0.0001 && gf < minG) neededScale = Math.max(neededScale, minG / gf);
     if (bActive && bf > 0.0001 && bf < minB) neededScale = Math.max(neededScale, minB / bf);
 
     const curPeak = Math.max(rf, gf, bf);
-    const maxPeakBudget = Math.max(curPeak, 20.0 + brFactor * 145.0);
+    const maxPeakBudget = Math.max(curPeak, 38.0 + brFactor * 165.0);
     if (neededScale > 1.0 && curPeak > 0.0001) {
       const safeScale = Math.min(neededScale, maxPeakBudget / curPeak);
       rf *= safeScale;
@@ -289,7 +329,7 @@ export function calibrateAtomicStreamBytes(
       bf *= safeScale;
     }
 
-    // Финальный хроматический пол для активных каналов (ни один активный канал не схлопнется в 0..2)
+    // Финальный хроматический пол для активных каналов (G/B не гаснут на 20-метровой ленте)
     if (rActive && rf < minR) rf = minR;
     if (gActive && gf < minG) gf = minG;
     if (bActive && bf < minB) bf = minB;

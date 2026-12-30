@@ -427,7 +427,8 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("balR", 100),
             call.getInt("balG", 100),
             call.getInt("balB", 100),
-            call.getString("streamSmoothness", "ultra")
+            call.getString("streamSmoothness", "ultra"),
+            call.getString("staticDimming", "hardware")
         );
         call.resolve();
     }

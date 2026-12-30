@@ -24,6 +24,9 @@ export type StreamSmoothnessMode = 'standard' | 'ultra' | 'adaptive';
 
 export type LedCalibrationProfile = 'grisard-rgb' | 'discrete-2835' | 'raw';
 
+/** Режим регулировки яркости в статике ELK-BLEDOM: аппаратный регистр 7E 00 01 BR (по умолчанию) или программный RGB */
+export type StaticDimmingMode = 'hardware' | 'software';
+
 export interface LedRgbBalance {
   /** Множитель красного канала (50..100%) */
   r: number;
@@ -36,6 +39,8 @@ export interface LedRgbBalance {
 export interface LedCalibrationConfig {
   profile: LedCalibrationProfile;
   balance: LedRgbBalance;
+  /** Режим яркости в статике ELK-BLEDOM (по умолчанию 'hardware' — 1..100% без свала в красный) */
+  staticDimming?: StaticDimmingMode;
 }
 
 export type TransitionSpeedMode = 'smooth' | 'fast' | 'instant';

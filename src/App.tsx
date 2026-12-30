@@ -28,6 +28,7 @@ import type {
   LedRgbBalance,
   ProtocolSelection,
   RgbColor,
+  StaticDimmingMode,
   StreamSmoothnessMode,
   StripMode,
   TransitionSpeedMode,
@@ -1784,6 +1785,22 @@ export default function App() {
     bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
   }, []);
 
+  const handleChangeStaticDimming = useCallback(
+    (staticDimming: StaticDimmingMode) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      const nextCal = { ...stateRef.current.calibration, staticDimming };
+      bleManager.setConfig({ calibration: nextCal });
+      setState((prev) => ({ ...prev, calibration: nextCal }));
+      bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true, true);
+      showToast(
+        staticDimming === 'hardware'
+          ? 'Яркость: аппаратная (контроллер)'
+          : 'Яркость: программная (RGB)',
+      );
+    },
+    [showToast],
+  );
+
   const handleChangeTransitionSpeed = useCallback((transitionSpeed: TransitionSpeedMode) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     bleManager.setConfig({ transitionSpeed });
@@ -2211,6 +2228,7 @@ export default function App() {
             onChangeProtocol={handleChangeProtocol}
             onChangeCalibrationProfile={handleChangeCalibrationProfile}
             onChangeCalibrationBalance={handleChangeCalibrationBalance}
+            onChangeStaticDimming={handleChangeStaticDimming}
             onChangeTransitionSpeed={handleChangeTransitionSpeed}
             onChangeStreamSmoothness={handleChangeStreamSmoothness}
             onToggleHaptics={handleToggleHaptics}

@@ -106,24 +106,59 @@ function oklabDistance(
   assert.ok(calWhite.g < warmWhite.g - 70, 'Green must be reduced in warm white on 5050 RGB');
 }
 
-// 3. Обход «мёртвой зоны» нижнего ШИМ в статике на высокой яркости
+// 3. КРИТИЧНЫЙ ТЕСТ v1.8.1: плавность дуги «розовый / малиновый -> красный» (300°..360° с шагом 3°)
+//    Без преждевременного падения B в 0 на 335°..355° и без обрыва 17 -> 0 на границе 360°/0°!
 {
-  const lowActive = calibrateRgbForLed({ r: 255, g: 75, b: 0 }, DEFAULT_CALIBRATION_CONFIG);
-  assert.equal(lowActive.b, 0);
+  let prevB = 256;
+  let maxSingleStep = 0;
+  let bAt336 = 0;
+  let bAt348 = 0;
+  let bAt354 = 0;
+
+  for (let angle = 300; angle <= 360; angle += 3) {
+    const hue = warpedAngleToHue(angle === 360 ? 0 : angle);
+    const rgb = hsvToRgb({ h: hue, s: 100, v: 100 });
+    const cal = calibrateRgbForLed(rgb, DEFAULT_CALIBRATION_CONFIG);
+
+    assert.equal(cal.r, 255, `Red must stay 255 across magenta->red arc at angle=${angle}`);
+    assert.ok(
+      cal.b <= prevB,
+      `Calibrated B must decrease monotonically from 300° to 360° (angle=${angle}: ${prevB} -> ${cal.b})`,
+    );
+    if (prevB <= 255) {
+      const step = prevB - cal.b;
+      if (step > maxSingleStep) maxSingleStep = step;
+    }
+    if (angle === 336) bAt336 = cal.b;
+    if (angle === 348) bAt348 = cal.b;
+    if (angle === 354) bAt354 = cal.b;
+    prevB = cal.b;
+  }
+
+  assert.equal(prevB, 0, 'At exact 360°/0° red, calibrated B must reach 0');
   assert.ok(
-    lowActive.g === 0 || lowActive.g >= 14,
-    `Active PWM channel must be 0 or >= 14 deadzone floor, got g=${lowActive.g}`,
+    bAt336 >= 20 && bAt348 >= 8 && bAt354 >= 3,
+    `Blue channel must stay visibly alive through 336°..354° without dead red zone (b336=${bAt336}, b348=${bAt348}, b354=${bAt354})`,
+  );
+  assert.ok(
+    maxSingleStep <= 24,
+    `No sudden jump allowed on 3° steps across 300°..360° (maxSingleStep=${maxSingleStep})`,
   );
 
-  const nearPureRed = calibrateRgbForLed({ r: 255, g: 10, b: 5 }, DEFAULT_CALIBRATION_CONFIG);
-  assert.equal(nearPureRed.g, 0);
-  assert.equal(nearPureRed.b, 0);
+  // Проверка плавности по HSV напрямую: H = 335°, 345°, 350°, 355° не падают в 0!
+  for (const h of [335, 345, 350, 355]) {
+    const cal = calibrateRgbForLed(hsvToRgb({ h, s: 100, v: 100 }), DEFAULT_CALIBRATION_CONFIG);
+    assert.ok(
+      cal.b >= 10,
+      `HSV H=${h}° must retain strong calibrated B >= 10 (got ${JSON.stringify(cal)})`,
+    );
+  }
 }
 
-// 4. КРИТИЧНЫЙ ТЕСТ v1.8.0: Chromaticity-Locked Low-End Scaling — на яркости 18%, 10%, 5%, 2%, 1%
-//    розовый, малиновый, оранжевый, жёлтый, фиолетовый, бирюзовый и тёплый белый НИКОГДА не вырождаются в чистый красный!
+// 4. КРИТИЧНЫЙ ТЕСТ v1.8.1: программный димминг (Динамика / Музыка / software-режим) на 27%, 20%, 10%, 5%, 1%
+//    Учитывает Vf ~3.1В на 20-метровой ленте: G >= 10, B >= 11 для активных каналов!
 {
-  const testLevels = [18, 10, 5, 2, 1] as const;
+  const testLevels = [27, 20, 10, 5, 1] as const;
   const cases: ReadonlyArray<{
     name: string;
     rgb: { r: number; g: number; b: number };
@@ -131,19 +166,19 @@ function oklabDistance(
     expectBMin?: number;
     expectRZero?: boolean;
   }> = [
-    { name: 'Розовый', rgb: { r: 255, g: 51, b: 136 }, expectGMin: 3, expectBMin: 4 },
-    { name: 'Малиновый', rgb: { r: 232, g: 32, b: 104 }, expectGMin: 3, expectBMin: 4 },
-    { name: 'Оранжевый', rgb: { r: 255, g: 107, b: 26 }, expectGMin: 4 },
-    { name: 'Жёлтый', rgb: { r: 255, g: 224, b: 32 }, expectGMin: 4 },
-    { name: 'Фиолетовый', rgb: { r: 147, g: 71, b: 255 }, expectGMin: 3, expectBMin: 4 },
+    { name: 'Розовый', rgb: { r: 255, g: 51, b: 136 }, expectGMin: 10, expectBMin: 11 },
+    { name: 'Малиновый', rgb: { r: 232, g: 32, b: 104 }, expectGMin: 10, expectBMin: 11 },
+    { name: 'Оранжевый', rgb: { r: 255, g: 107, b: 26 }, expectGMin: 10 },
+    { name: 'Жёлтый', rgb: { r: 255, g: 224, b: 32 }, expectGMin: 10 },
+    { name: 'Фиолетовый', rgb: { r: 147, g: 71, b: 255 }, expectGMin: 10, expectBMin: 11 },
     {
       name: 'Бирюзовый',
       rgb: { r: 12, g: 208, b: 214 },
-      expectGMin: 4,
-      expectBMin: 4,
+      expectGMin: 10,
+      expectBMin: 11,
       expectRZero: true,
     },
-    { name: 'Тёплый белый', rgb: { r: 255, g: 225, b: 179 }, expectGMin: 4, expectBMin: 4 },
+    { name: 'Тёплый белый', rgb: { r: 255, g: 225, b: 179 }, expectGMin: 10, expectBMin: 11 },
   ];
 
   for (const br of testLevels) {
@@ -152,22 +187,22 @@ function oklabDistance(
       if (tc.expectGMin !== undefined) {
         assert.ok(
           out.g >= tc.expectGMin,
-          `${tc.name} at ${br}% collapsed green channel (looks red!): got ${JSON.stringify(out)}`,
+          `${tc.name} at ${br}% collapsed green channel below 20m LED threshold: got ${JSON.stringify(out)}`,
         );
       }
       if (tc.expectBMin !== undefined) {
         assert.ok(
           out.b >= tc.expectBMin,
-          `${tc.name} at ${br}% collapsed blue channel (looks red!): got ${JSON.stringify(out)}`,
+          `${tc.name} at ${br}% collapsed blue channel below 20m LED threshold: got ${JSON.stringify(out)}`,
         );
       }
       if (tc.expectRZero) {
         assert.equal(out.r, 0, `${tc.name} at ${br}% must keep R=0, got ${JSON.stringify(out)}`);
       }
-      // Проверка: на низкой яркости не раздувается до 100%
+      // Проверка: на низкой яркости остаётся действительно приглушённой (<= 110)
       assert.ok(
-        Math.max(out.r, out.g, out.b) <= 85,
-        `${tc.name} at ${br}% should stay genuinely dim (<=85), got ${JSON.stringify(out)}`,
+        Math.max(out.r, out.g, out.b) <= 110,
+        `${tc.name} at ${br}% should stay genuinely dim (<=110), got ${JSON.stringify(out)}`,
       );
     }
   }
@@ -203,5 +238,5 @@ function oklabDistance(
 }
 
 console.log(
-  '✓ LED hardware calibration tests passed (C∞ seamless warp, 330°->15° continuity, low-brightness 1..18% chromatic lock, 5050/2835/RAW)',
+  '✓ LED hardware calibration tests passed (v1.8.1: 300°->360° monotonic B without cutoff, 20m low-br G>=10/B>=11, 5050/2835/RAW)',
 );

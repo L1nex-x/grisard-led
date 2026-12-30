@@ -253,57 +253,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.8.0 («Ореол»):
-//    — для установленного APK v1.7.0 (nativeSchema = '1.7.0') релиз v1.8.0 (minNativeVersion = '1.8.0')
+// 8. OTA-логика v1.8.1 («Ореол»):
+//    — для установленного APK v1.8.0 (nativeSchema = '1.8.0') релиз v1.8.1 (minNativeVersion = '1.8.1')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.8.0 (1.8.0 -> 1.8.1) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.8.1 (1.8.1 -> 1.8.2) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.8.0');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.0');
-  assert.equal(cleanVersion('v1.8.0-rc1'), '1.8.0');
-  assert.equal(isNewerVersion('1.8.0', '1.7.0'), true);
-  assert.equal(isNewerVersion('1.8.0', '1.8.0'), false);
+  assert.equal(APP_VERSION, '1.8.1');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.1');
+  assert.equal(cleanVersion('v1.8.1-rc1'), '1.8.1');
+  assert.equal(isNewerVersion('1.8.1', '1.8.0'), true);
+  assert.equal(isNewerVersion('1.8.1', '1.8.1'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade180 = parsePagesManifest(
+  const nativeUpgrade181 = parsePagesManifest(
     {
-      version: '1.8.0',
+      version: '1.8.1',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.0',
+      minNativeVersion: '1.8.1',
     },
-    '1.7.0',
+    '1.8.0',
   );
-  assert.ok(nativeUpgrade180 !== null);
-  assert.equal(nativeUpgrade180.version, '1.8.0');
+  assert.ok(nativeUpgrade181 !== null);
+  assert.equal(nativeUpgrade181.version, '1.8.1');
   assert.equal(
-    nativeUpgrade180.requiresApkUpdate,
+    nativeUpgrade181.requiresApkUpdate,
     true,
-    '1.7.0 -> 1.8.0 MUST require APK install due to Oreol Adaptive Icon, low-brightness Java chromatic lock & native Full RGB',
+    '1.8.0 -> 1.8.1 MUST require APK install due to Java LedProtocolCodec & NativeBleController fixes',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade180, true),
+    canInstallOtaUpdate(nativeUpgrade181, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta181 = parsePagesManifest(
+  const futureOta182 = parsePagesManifest(
     {
-      version: '1.8.1',
+      version: '1.8.2',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.0',
+      minNativeVersion: '1.8.1',
     },
-    '1.8.0',
+    '1.8.1',
   );
-  assert.ok(futureOta181 !== null);
-  assert.equal(futureOta181.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta181, true), true);
+  assert.ok(futureOta182 !== null);
+  assert.equal(futureOta182.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta182, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta181, false),
+    canInstallOtaUpdate(futureOta182, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -908,10 +908,10 @@ import {
 
   // 14 контрольных точек по всему спектру и температурам белого
   assert.equal(describeRgbColor({ r: 255, g: 0, b: 0 }), 'Чистый красный');
-  assert.equal(describeRgbColor({ r: 238, g: 24, b: 98 }), 'Малиновый');
-  assert.equal(describeRgbColor({ r: 255, g: 0, b: 168 }), 'Фуксия');
-  assert.equal(describeRgbColor({ r: 255, g: 108, b: 88 }), 'Коралловый');
-  assert.equal(describeRgbColor({ r: 255, g: 102, b: 0 }), 'Оранжевый');
+  assert.equal(describeRgbColor({ r: 255, g: 0, b: 104 }), 'Малиновый');
+  assert.equal(describeRgbColor({ r: 255, g: 0, b: 212 }), 'Фуксия');
+  assert.equal(describeRgbColor({ r: 255, g: 102, b: 92 }), 'Коралловый');
+  assert.equal(describeRgbColor({ r: 255, g: 106, b: 0 }), 'Оранжевый');
   assert.equal(describeRgbColor({ r: 255, g: 168, b: 28 }), 'Янтарный');
   assert.equal(describeRgbColor({ r: 255, g: 204, b: 24 }), 'Золотой');
   assert.equal(describeRgbColor({ r: 152, g: 255, b: 20 }), 'Лаймовый');
@@ -922,14 +922,34 @@ import {
   assert.equal(describeRgbColor({ r: 255, g: 152, b: 46 }), 'Свечной 2200K');
   assert.equal(describeRgbColor({ r: 236, g: 245, b: 255 }), 'Дневной 5500K');
 
-  // При обходе спектра через каждые 10° должно появляться >= 22 разных живых названий
+  // КРИТИЧНЫЙ ТЕСТ v1.8.1: «Чистый красный» ТОЛЬКО при H ∈ [357°..3°] и S ≥ 85%
+  for (const h of [335, 342, 348, 353, 355, 7, 12]) {
+    const name = describeRgbColor(hsvToRgb({ h, s: 100, v: 100 }));
+    assert.notEqual(
+      name,
+      'Чистый красный',
+      `H=${h}° S=100% must NEVER be labelled «Чистый красный» (got ${name})`,
+    );
+  }
+  for (const h of [350, 358, 0, 2, 8]) {
+    const softName = describeRgbColor(hsvToRgb({ h, s: 50, v: 100 }));
+    assert.notEqual(
+      softName,
+      'Чистый красный',
+      `Soft H=${h}° S=50% must NEVER be labelled «Чистый красный» (got ${softName})`,
+    );
+  }
+  assert.equal(describeRgbColor(hsvToRgb({ h: 0, s: 100, v: 100 })), 'Чистый красный');
+  assert.equal(describeRgbColor(hsvToRgb({ h: 358, s: 95, v: 100 })), 'Чистый красный');
+
+  // При обходе спектра через каждые 10° должно появляться >= 24 разных живых названий
   const ringNames = new Set<string>();
   for (let h = 0; h < 360; h += 10) {
     ringNames.add(describeRgbColor(hsvToRgb({ h, s: 100, v: 100 })));
   }
   assert.ok(
-    ringNames.size >= 22,
-    `Expected >= 22 unique names around spectrum, got ${ringNames.size}`,
+    ringNames.size >= 24,
+    `Expected >= 24 unique names around spectrum, got ${ringNames.size}`,
   );
 }
 
@@ -989,5 +1009,5 @@ import {
 }
 
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 160-Color OKLab Dictionary, Full RGB 360°, Music Inheritance & OTA v1.8.0 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary (strict Pure Red), Full RGB 360° & OTA v1.8.1 tests passed',
 );

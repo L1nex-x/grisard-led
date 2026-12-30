@@ -66,11 +66,11 @@ jobs:
             }
             const manifest = {
               version: v,
-              minNativeVersion: "1.8.0",
+              minNativeVersion: "1.8.1",
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               bundleUrl: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Ореол v" + v + ": новый дизайн и иконка, симметричный 360° RGB-диск без шва малина-красный, защита оттенка на низкой яркости (<20% и <5%), словарь из 158 живых оттенков и режим «Весь RGB».",
+              notes: "Ореол v" + v + ": фикс свала в красный на 1–27% (единая аппаратная яркость + переключатель в настройках), плавный переход розовый/малиновый ↔ красный на RGB-круге без обрыва и точные названия оттенков (строгий «Чистый красный»).",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Oreol-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),

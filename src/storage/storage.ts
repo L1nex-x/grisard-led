@@ -113,6 +113,7 @@ export const DEFAULT_APP_STATE: PersistedAppState = {
   calibration: {
     profile: DEFAULT_CALIBRATION_CONFIG.profile,
     balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
+    staticDimming: 'hardware',
   },
   transitionSpeed: 'smooth',
   streamSmoothness: 'ultra',
@@ -304,6 +305,7 @@ export function loadPersistedState(): PersistedAppState {
     let calibration: LedCalibrationConfig = {
       profile: DEFAULT_CALIBRATION_CONFIG.profile,
       balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
+      staticDimming: 'hardware',
     };
     if (isRecord(parsed.calibration)) {
       const profile: LedCalibrationProfile = VALID_CAL_PROFILES.includes(
@@ -312,6 +314,8 @@ export function loadPersistedState(): PersistedAppState {
         ? (parsed.calibration.profile as LedCalibrationProfile)
         : 'grisard-rgb';
       const bal = isRecord(parsed.calibration.balance) ? parsed.calibration.balance : {};
+      const staticDimming =
+        parsed.calibration.staticDimming === 'software' ? 'software' : 'hardware';
       calibration = {
         profile,
         balance: {
@@ -319,6 +323,7 @@ export function loadPersistedState(): PersistedAppState {
           g: clampPercent(typeof bal.g === 'number' ? bal.g : 100, 50, 100),
           b: clampPercent(typeof bal.b === 'number' ? bal.b : 100, 50, 100),
         },
+        staticDimming,
       };
     }
 

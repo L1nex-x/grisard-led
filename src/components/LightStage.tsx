@@ -62,21 +62,26 @@ function buildArcPath(
 const FULL_ARC_PATH = buildArcPath(CX, CY, R_ARC, ARC_START_DEG, ARC_SWEEP_DEG);
 
 /**
- * Адаптивный бесшовный градиент диска (шаг 10° по кругу + уплотнение каждые 5° на дуге малина <-> красный 300°..360°..30°):
- * 100% математически синхронен с гладкой C∞-функцией warpedAngleToHue и сверхлёгок для GPU.
+ * Единая функция цвета по углу и радиусу диска (0°..360°, r ∈ [0..1]) — используется
+ * ОДНОВРЕМЕННО и для построения 120-стопного градиента (шаг 3°), и для `pointToColor`
+ * при касаниях пальца -> 0 расхождения между визуалом круга и отправляемым оттенком.
+ */
+function angleAndRadiusToSpectrumRgb(angleDeg: number, clampedR: number): RgbColor {
+  const hue = warpedAngleToHue(angleDeg >= 360 ? 0 : angleDeg);
+  const sat = Math.min(100, clampedR ** 0.85 * 100);
+  return hsvToRgb({ h: hue, s: sat, v: 100 });
+}
+
+/**
+ * Плотный бесшовный 3°-шаговый градиент диска (120 стопов, один расчёт при импорте модуля):
+ * абсолютно синхронизирован с `angleAndRadiusToSpectrumRgb` на всей дуге 0°..360°.
  */
 const SPECTRUM_BG_IMAGE = (() => {
-  const angles: number[] = [];
-  for (let deg = 0; deg <= 360; deg += 5) {
-    if (deg <= 30 || deg >= 300 || deg % 10 === 0) {
-      angles.push(deg);
-    }
+  const stops: string[] = [];
+  for (let deg = 0; deg <= 360; deg += 3) {
+    const hex = rgbToHex(angleAndRadiusToSpectrumRgb(deg, 1));
+    stops.push(`${hex} ${deg}deg`);
   }
-  const stops = angles.map((deg) => {
-    const hue = warpedAngleToHue(deg === 360 ? 0 : deg);
-    const hex = rgbToHex(hsvToRgb({ h: hue, s: 100, v: 100 }));
-    return `${hex} ${deg}deg`;
-  });
   return [
     'radial-gradient(circle, rgba(255,253,249,1) 0%, rgba(255,253,249,0.78) 17%, rgba(255,253,249,0.22) 52%, rgba(255,253,249,0) 90%)',
     `conic-gradient(from 0deg, ${stops.join(', ')})`,
@@ -137,10 +142,8 @@ function pointToColor(
     return { rgb: kelvinToRgb(kelvin, depth), kelvin, angleDeg };
   }
 
-  const hue = warpedAngleToHue(angleDeg);
-  const sat = Math.min(100, clampedR ** 0.85 * 100);
   return {
-    rgb: hsvToRgb({ h: hue, s: sat, v: 100 }),
+    rgb: angleAndRadiusToSpectrumRgb(angleDeg, clampedR),
     kelvin: 4200,
     angleDeg,
   };

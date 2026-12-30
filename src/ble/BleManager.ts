@@ -14,7 +14,6 @@ import {
   calibrateRgbForLed,
   DEFAULT_CALIBRATION_CONFIG,
   getStreamPacingBounds,
-  LOW_BRIGHTNESS_CHROMATIC_THRESHOLD,
 } from './ledCalibration';
 import {
   isNativeLedAvailable,
@@ -405,7 +404,7 @@ export class BleManager {
     if (this.getEffectiveProtocol() !== 'elk-bledom') return;
     this.elkHardwareFullScaleArmed = true;
     const bytes = buildBrightnessPacket('elk-bledom', this.lastSentUiColor, 100, this.channelOrder);
-    this.queue.flush({ command: 'brightness', bytes, protocol: 'elk-bledom', isFinal: false });
+    this.queue.flushArm({ command: 'brightness', bytes, protocol: 'elk-bledom', isFinal: false });
   }
 
   /** Возвращает аппаратную яркость ELK-BLEDOM обратно после завершения атомарного потока */
@@ -477,6 +476,7 @@ export class BleManager {
         balG: this.calibration.balance.g,
         balB: this.calibration.balance.b,
         streamSmoothness: this.streamSmoothness,
+        staticDimming: this.calibration.staticDimming ?? 'hardware',
       }).catch(() => {});
     }
   }
@@ -1308,23 +1308,33 @@ export class BleManager {
 
   // ==================== КОМАНДЫ УПРАВЛЕНИЯ ====================
 
-  private enqueueCalibratedColor(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+  private enqueueCalibratedColor(
+    rgb: RgbColor,
+    brightnessPct: number,
+    final: boolean,
+    forceAlsoBrightness = false,
+  ): void {
+    const safeBr = clampPercent(brightnessPct, 1, 100);
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       void NativeLed.sendColor({
         r: rgb.r,
         g: rgb.g,
         b: rgb.b,
-        brightness: clampPercent(brightnessPct, 1, 100),
+        brightness: safeBr,
       }).catch(() => {});
       return;
     }
     const protocol = this.getEffectiveProtocol();
+    const useSoftwareStatic =
+      protocol === 'elk-bledom' && this.calibration.staticDimming === 'software';
 
-    // На низкой яркости (< 28%) используем Chromaticity-Locked атомарный тракт, чтобы чип ELK-BLEDOM
-    // не обнулял G/B при целочисленном делении и розовый/оранжевый не превращались в красный.
-    if (brightnessPct > 0 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
-      this.armElkFullScaleForAtomicStream();
-      const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, brightnessPct);
+    // Программный режим статики (опционально) или протоколы без аппаратного регистра яркости (Triones/Zengge):
+    // использует Chromaticity-Locked масштабирование (min G=10, B=11 на <28%)
+    if (useSoftwareStatic || protocol !== 'elk-bledom') {
+      if (useSoftwareStatic) {
+        this.armElkFullScaleForAtomicStream();
+      }
+      const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, safeBr);
       const bytes = buildAtomicRgbPacket(protocol, atomicRgb, this.channelOrder);
       const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
       if (final) this.queue.flush(payload);
@@ -1332,37 +1342,50 @@ export class BleManager {
       return;
     }
 
+    // Аппаратный режим ELK-BLEDOM (по умолчанию на ВСЁМ диапазоне 1%..100%):
+    // полные 8-битные калиброванные RGB + аппаратный регистр яркости 7E 00 01 BR без порога 28%!
     const wasFullScale = this.elkHardwareFullScaleArmed;
     this.disarmElkFullScale();
     const calibrated = calibrateRgbForLed(rgb, this.calibration);
-    const bytes = buildColorPacket(protocol, calibrated, brightnessPct, this.channelOrder);
-    const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
-    if (final) {
-      this.queue.flush(payload);
+    const bytes = buildColorPacket(protocol, calibrated, safeBr, this.channelOrder);
+    const colorPayload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
+
+    if (wasFullScale || forceAlsoBrightness) {
+      const brBytes = buildBrightnessPacket(protocol, calibrated, safeBr, this.channelOrder);
+      const brPayload: QueuedCommand = {
+        command: 'brightness',
+        bytes: brBytes,
+        protocol,
+        isFinal: final,
+      };
+      this.queue.flushPair(colorPayload, brPayload);
+    } else if (final) {
+      this.queue.flush(colorPayload);
     } else {
-      this.queue.enqueue(payload);
-    }
-    if (wasFullScale && protocol === 'elk-bledom') {
-      const brBytes = buildBrightnessPacket(protocol, calibrated, brightnessPct, this.channelOrder);
-      this.queue.flush({ command: 'brightness', bytes: brBytes, protocol, isFinal: final });
+      this.queue.enqueue(colorPayload);
     }
   }
 
   private enqueueCalibratedBrightness(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+    const safeBr = clampPercent(brightnessPct, 0, 100);
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       void NativeLed.sendBrightness({
         r: rgb.r,
         g: rgb.g,
         b: rgb.b,
-        brightness: clampPercent(brightnessPct, 0, 100),
+        brightness: safeBr,
       }).catch(() => {});
       return;
     }
     const protocol = this.getEffectiveProtocol();
+    const useSoftwareStatic =
+      protocol === 'elk-bledom' && this.calibration.staticDimming === 'software';
 
-    if (brightnessPct > 0 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
-      this.armElkFullScaleForAtomicStream();
-      const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, brightnessPct);
+    if (useSoftwareStatic || protocol !== 'elk-bledom') {
+      if (useSoftwareStatic) {
+        this.armElkFullScaleForAtomicStream();
+      }
+      const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, safeBr);
       const bytes = buildAtomicRgbPacket(protocol, atomicRgb, this.channelOrder);
       const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
       if (final) this.queue.flush(payload);
@@ -1370,19 +1393,32 @@ export class BleManager {
       return;
     }
 
+    // Аппаратный регистр яркости ELK-BLEDOM (7E 00 01 BR, BR=1..100) без порога 28% и двойного затемнения!
+    const hwBr = clampPercent(safeBr, 1, 100);
     const wasFullScale = this.elkHardwareFullScaleArmed;
     this.disarmElkFullScale();
     const calibrated = calibrateRgbForLed(rgb, this.calibration);
-    if (wasFullScale && protocol === 'elk-bledom') {
-      const colorBytes = buildColorPacket(protocol, calibrated, brightnessPct, this.channelOrder);
-      this.queue.flush({ command: 'color', bytes: colorBytes, protocol, isFinal: false });
-    }
-    const bytes = buildBrightnessPacket(protocol, calibrated, brightnessPct, this.channelOrder);
-    const payload: QueuedCommand = { command: 'brightness', bytes, protocol, isFinal: final };
-    if (final) {
-      this.queue.flush(payload);
+    const brBytes = buildBrightnessPacket(protocol, calibrated, hwBr, this.channelOrder);
+    const brPayload: QueuedCommand = {
+      command: 'brightness',
+      bytes: brBytes,
+      protocol,
+      isFinal: final,
+    };
+
+    if (wasFullScale) {
+      const colorBytes = buildColorPacket(protocol, calibrated, hwBr, this.channelOrder);
+      const colorPayload: QueuedCommand = {
+        command: 'color',
+        bytes: colorBytes,
+        protocol,
+        isFinal: false,
+      };
+      this.queue.flushPair(colorPayload, brPayload);
+    } else if (final) {
+      this.queue.flush(brPayload);
     } else {
-      this.queue.enqueue(payload);
+      this.queue.enqueue(brPayload);
     }
   }
 
@@ -1433,11 +1469,7 @@ export class BleManager {
     this.transition.transitionTo(color, targetBrightness, duration, {
       onFrame: ({ colorFloat, brightnessFloat, isFinal }) => {
         if (isFinal) {
-          this.disarmElkFullScale();
-          this.enqueueCalibratedColor(color, targetBrightness, true);
-          if (protocol === 'elk-bledom') {
-            this.enqueueCalibratedBrightness(color, targetBrightness, true);
-          }
+          this.enqueueCalibratedColor(color, targetBrightness, true, protocol === 'elk-bledom');
           return;
         }
         this.enqueueAtomicFloatFrame(colorFloat, brightnessFloat, 1, false);
@@ -1459,11 +1491,12 @@ export class BleManager {
     this.transition.transitionTo(rgb, brightnessPct, duration, {
       onFrame: ({ color: c, colorFloat, brightness: br, brightnessFloat, isFinal }) => {
         if (isFinal) {
-          this.disarmElkFullScale();
-          this.enqueueCalibratedColor(c, br, true);
-          if (alsoUpdateBrightness || (duration > 0 && protocol === 'elk-bledom')) {
-            this.enqueueCalibratedBrightness(c, br, true);
-          }
+          this.enqueueCalibratedColor(
+            c,
+            br,
+            true,
+            alsoUpdateBrightness || (duration > 0 && protocol === 'elk-bledom'),
+          );
           return;
         }
         this.enqueueAtomicFloatFrame(colorFloat, brightnessFloat, 1, false);
@@ -1471,19 +1504,22 @@ export class BleManager {
     });
   }
 
-  sendColor(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+  sendColor(
+    rgb: RgbColor,
+    brightnessPct: number,
+    final: boolean,
+    alsoSendBrightness = false,
+  ): void {
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
     this.transition.snap(rgb, brightnessPct);
-    this.disarmElkFullScale();
-    this.enqueueCalibratedColor(rgb, brightnessPct, final);
+    this.enqueueCalibratedColor(rgb, brightnessPct, final, alsoSendBrightness);
   }
 
   sendBrightness(rgb: RgbColor, brightnessPct: number, final: boolean): void {
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
     this.transition.snap(rgb, brightnessPct);
-    this.disarmElkFullScale();
     this.enqueueCalibratedBrightness(rgb, brightnessPct, final);
   }
 

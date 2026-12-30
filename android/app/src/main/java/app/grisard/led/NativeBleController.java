@@ -166,6 +166,7 @@ public final class NativeBleController {
     private volatile int calBalG = 100;
     private volatile int calBalB = 100;
     private volatile String streamSmoothness = "ultra"; // standard | ultra | adaptive
+    private volatile String staticDimming = "hardware"; // hardware | software
 
     // Adaptive Frame Pacing (28..54 мс в зависимости от профиля и реального RTT записей GATT)
     private volatile long minThrottleMs = 32L;
@@ -231,6 +232,7 @@ public final class NativeBleController {
         calBalB = LedNativePrefs.getCalBalB(appCtx);
         detectedProtocol = LedNativePrefs.getLastProtocol(appCtx);
         applySmoothnessMode(LedNativePrefs.getStreamSmoothness(appCtx));
+        staticDimming = LedNativePrefs.getStaticDimming(appCtx);
     }
 
     private void applySmoothnessMode(@Nullable String mode) {
@@ -269,7 +271,8 @@ public final class NativeBleController {
         int balR,
         int balG,
         int balB,
-        @Nullable String streamSmoothness
+        @Nullable String streamSmoothness,
+        @Nullable String staticDimming
     ) {
         this.protocolOverride = protocolOverride != null ? protocolOverride : "auto";
         this.channelOrder = channelOrder != null ? channelOrder : "RGB";
@@ -280,6 +283,9 @@ public final class NativeBleController {
         if (streamSmoothness != null && !streamSmoothness.isEmpty()) {
             applySmoothnessMode(streamSmoothness);
         }
+        if (staticDimming != null && !staticDimming.isEmpty()) {
+            this.staticDimming = "software".equals(staticDimming) ? "software" : "hardware";
+        }
         LedNativePrefs.saveConfig(
             appCtx,
             this.protocolOverride,
@@ -288,7 +294,8 @@ public final class NativeBleController {
             this.calBalR,
             this.calBalG,
             this.calBalB,
-            this.streamSmoothness
+            this.streamSmoothness,
+            this.staticDimming
         );
         emitState();
     }
@@ -909,20 +916,21 @@ public final class NativeBleController {
 
     /** Приоритетная отправка цвета (из RGB-круга / свотча) — НИКОГДА не перетирается стримом! */
     public void sendColorPriority(int r, int g, int b, int brightnessPct) {
-        int safeBr = Math.max(0, Math.min(100, brightnessPct));
-        // На низкой яркости (< 28%) используем Chromaticity-Locked атомарный тракт (защита от красного на ELK-BLEDOM)
-        if (safeBr > 0 && safeBr < (int) LedProtocolCodec.LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+        int safeBr = Math.max(1, Math.min(100, brightnessPct));
+        String proto = getEffectiveProtocol();
+        boolean useSoftwareStatic = "software".equals(staticDimming) && "elk-bledom".equals(proto);
+        if (useSoftwareStatic || !"elk-bledom".equals(proto)) {
             sendAtomicColorPriority(r, g, b, safeBr);
             return;
         }
+        // Аппаратный режим ELK-BLEDOM (по умолчанию на всём диапазоне 1%..100%): полные RGB + регистр 7E 00 01 BR
         boolean wasFullScale = elkFullScaleArmed;
         elkFullScaleArmed = false;
-        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, safeBr));
+        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, safeBr);
         int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
-        String proto = getEffectiveProtocol();
         byte[] pkt = LedProtocolCodec.buildColorPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
         resetStreamDeadband();
-        if (wasFullScale && "elk-bledom".equals(proto)) {
+        if (wasFullScale) {
             byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
             enqueuePacketPair(pkt, brPkt);
         } else {
@@ -965,19 +973,22 @@ public final class NativeBleController {
 
     public void sendBrightnessPriority(int r, int g, int b, int brightnessPct) {
         int safeBr = Math.max(0, Math.min(100, brightnessPct));
-        if (safeBr > 0 && safeBr < (int) LedProtocolCodec.LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
+        String proto = getEffectiveProtocol();
+        boolean useSoftwareStatic = "software".equals(staticDimming) && "elk-bledom".equals(proto);
+        if (useSoftwareStatic || !"elk-bledom".equals(proto)) {
             sendAtomicColorPriority(r, g, b, safeBr);
             return;
         }
+        // Аппаратный регистр яркости ELK-BLEDOM (7E 00 01 BR, BR=1..100) без порога 28% и двойного затемнения!
+        int hwBr = Math.max(1, safeBr);
         boolean wasFullScale = elkFullScaleArmed;
         elkFullScaleArmed = false;
-        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, Math.max(1, safeBr));
+        LedNativePrefs.saveColorAndBrightness(appCtx, r, g, b, hwBr);
         int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
-        String proto = getEffectiveProtocol();
-        byte[] pkt = LedProtocolCodec.buildBrightnessPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
+        byte[] pkt = LedProtocolCodec.buildBrightnessPacket(proto, cal[0], cal[1], cal[2], hwBr, channelOrder);
         resetStreamDeadband();
-        if (wasFullScale && "elk-bledom".equals(proto)) {
-            byte[] colorPkt = LedProtocolCodec.buildColorPacket(proto, cal[0], cal[1], cal[2], safeBr, channelOrder);
+        if (wasFullScale) {
+            byte[] colorPkt = LedProtocolCodec.buildColorPacket(proto, cal[0], cal[1], cal[2], hwBr, channelOrder);
             enqueuePacketPair(colorPkt, pkt);
         } else {
             enqueuePacket(pkt, true);

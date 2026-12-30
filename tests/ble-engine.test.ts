@@ -324,23 +324,116 @@ assert.equal(
   );
 }
 
-// 15. Статическая защита от вырождения в красный на низкой яркости (< 28%) для ELK-BLEDOM
+// 15. КРИТИЧНЫЙ ТЕСТ v1.8.1: граница 28% -> 27% -> 20% -> 10% -> 5% -> 1% на ELK-BLEDOM
+//     — В аппаратном режиме (по умолчанию) НЕТ порога 28% и НЕТ двойного затемнения:
+//       RGB-пакет несёт полные 8-битные каналы (R:G:B не схлопываются), а BR идёт ровно 28->27->20->10->5->1!
+//     — В программном режиме G/B удерживаются выше порога зажигания (G>=10, B>=11) с гарантированным arm 100%!
 {
   bleManager.enableDemoMode();
+  bleManager.setConfig({
+    protocolOverride: 'elk-bledom',
+    calibration: {
+      profile: 'grisard-rgb',
+      balance: { r: 100, g: 100, b: 100 },
+      staticDimming: 'hardware',
+    },
+  });
   await new Promise((r) => setTimeout(r, 30));
+
+  const pink = { r: 255, g: 51, b: 136 };
   bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor({ r: 255, g: 51, b: 136 }, 10, true);
-  await new Promise((r) => setTimeout(r, 30));
-  const pkts = bleManager.getSnapshot().packetHistory;
-  const lastColor = pkts.filter((p) => p.command === 'color').pop();
-  assert.ok(lastColor, 'Low-brightness static sendColor must emit atomic RGB packet');
-  // ELK-BLEDOM: 7E 00 05 03 R G B 00 EF -> bytes[4]=R, bytes[5]=G, bytes[6]=B
+  bleManager.sendColor(pink, 28, true, true);
+  await new Promise((r) => setTimeout(r, 40));
+
+  const initialColorPkt = bleManager
+    .getSnapshot()
+    .packetHistory.filter((p) => p.command === 'color')
+    .pop();
+  assert.ok(initialColorPkt, 'Hardware static must send full 8-bit calibrated color');
+  assert.equal(initialColorPkt.bytes[4], 255, 'Hardware static red must stay full 255');
   assert.ok(
-    lastColor.bytes[6] >= 4,
-    `Pink at 10% brightness on ELK-BLEDOM must keep blue channel >= 4 (got ${lastColor.hex})`,
+    initialColorPkt.bytes[6] >= 75,
+    `Hardware static pink must send full 8-bit blue >= 75 (got ${initialColorPkt.hex})`,
   );
+
+  // Спускаем яркость 28 -> 27 -> 20 -> 10 -> 5 -> 1: должен идти ТОЛЬКО чистый 7E 00 01 BR!
+  for (const br of [28, 27, 20, 10, 5, 1]) {
+    bleManager.getSnapshot().packetHistory = [];
+    bleManager.sendBrightness(pink, br, true);
+    await new Promise((r) => setTimeout(r, 25));
+    const pkts = bleManager.getSnapshot().packetHistory;
+    assert.equal(
+      pkts.length,
+      1,
+      `Hardware dimming at ${br}% must emit exactly 1 brightness packet (no 28% switch!), got ${JSON.stringify(pkts)}`,
+    );
+    assert.equal(pkts[0].command, 'brightness');
+    assert.equal(pkts[0].bytes[2], 0x01, 'Must be ELK hardware brightness command 7E 00 01');
+    assert.equal(
+      pkts[0].bytes[3],
+      br,
+      `Hardware BR byte must be exactly ${br} (got ${pkts[0].bytes[3]})`,
+    );
+  }
+
+  // Также sendColor при 10% в аппаратном режиме НЕ подменяет полные RGB на урезанные
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.sendColor(pink, 10, true);
+  await new Promise((r) => setTimeout(r, 25));
+  const colorAt10 = bleManager.getSnapshot().packetHistory.find((p) => p.command === 'color');
+  assert.ok(colorAt10, 'sendColor at 10% hardware mode must send full calibrated RGB');
+  assert.equal(colorAt10.bytes[4], 255);
+  assert.ok(
+    colorAt10.bytes[6] >= 75,
+    `Full 8-bit blue kept at 10% hardware BR (got ${colorAt10.hex})`,
+  );
+
+  // Проверяем программный режим статики: arm 100% (7E 00 01 64) + Chromaticity-Locked G>=10, B>=11!
+  bleManager.setConfig({
+    calibration: {
+      profile: 'grisard-rgb',
+      balance: { r: 100, g: 100, b: 100 },
+      staticDimming: 'software',
+    },
+  });
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.sendColor(pink, 10, true);
+  await new Promise((r) => setTimeout(r, 40));
+  const swPkts = bleManager.getSnapshot().packetHistory;
+  const armPkt = swPkts.find((p) => p.command === 'brightness');
+  const swColor = swPkts.filter((p) => p.command === 'color').pop();
+  assert.ok(
+    armPkt && armPkt.bytes[3] === 100,
+    'Software mode must arm ELK hardware BR to 100% first',
+  );
+  assert.ok(swColor, 'Software mode must send atomic RGB packet');
+  assert.ok(
+    swColor.bytes[5] >= 10 && swColor.bytes[6] >= 11,
+    `Software mode pink at 10% must keep G>=10 & B>=11 (got ${swColor.hex})`,
+  );
+
+  // Возвращаем конфиг обратно в hardware и проверяем парную доставку flushPair (RGB + BR)
+  bleManager.setConfig({
+    calibration: {
+      profile: 'grisard-rgb',
+      balance: { r: 100, g: 100, b: 100 },
+      staticDimming: 'hardware',
+    },
+  });
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.sendColor(pink, 20, true, true);
+  await new Promise((r) => setTimeout(r, 45));
+  const restored = bleManager.getSnapshot().packetHistory;
+  assert.equal(
+    restored.length,
+    2,
+    `Exit software -> hardware must deliver RGB + BR pair (got ${restored.length})`,
+  );
+  assert.equal(restored[0].command, 'color');
+  assert.equal(restored[1].command, 'brightness');
+  assert.equal(restored[1].bytes[3], 20);
 }
 
 console.log(
-  '✓ BLE engine tests passed (protocols, atomic 1-packet stream, low-brightness static protection, smooth toe, deadband=1, adaptive pacing & priority queue)',
+  '✓ BLE engine tests passed (v1.8.1: hardware 1..100% without 28% cliff, software G>=10/B>=11, flushPair, smooth toe & adaptive pacing)',
 );

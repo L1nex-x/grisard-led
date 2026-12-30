@@ -98,6 +98,7 @@ export interface NativeLedPluginInterface {
     balG: number;
     balB: number;
     streamSmoothness?: StreamSmoothnessMode;
+    staticDimming?: 'hardware' | 'software';
   }): Promise<void>;
   startScan(opts?: { durationMs?: number }): Promise<void>;
   stopScan(): Promise<void>;

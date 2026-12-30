@@ -35,6 +35,7 @@ import type {
   LedRgbBalance,
   ProtocolSelection,
   RgbColor,
+  StaticDimmingMode,
   StreamSmoothnessMode,
   TransitionSpeedMode,
 } from '../ble/types';
@@ -71,6 +72,7 @@ interface DeviceSheetProps {
   onChangeProtocol: (protocol: ProtocolSelection) => void;
   onChangeCalibrationProfile: (profile: LedCalibrationProfile) => void;
   onChangeCalibrationBalance: (balance: LedRgbBalance) => void;
+  onChangeStaticDimming: (mode: StaticDimmingMode) => void;
   onChangeTransitionSpeed: (speed: TransitionSpeedMode) => void;
   onChangeStreamSmoothness: (mode: StreamSmoothnessMode) => void;
   onToggleHaptics: () => void;
@@ -78,6 +80,23 @@ interface DeviceSheetProps {
   onRequestIgnoreBatteryOpt: () => void;
   onRequestExactAlarms: () => void;
 }
+
+const STATIC_DIMMING_OPTIONS: readonly {
+  id: StaticDimmingMode;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    id: 'hardware',
+    label: 'Аппаратная',
+    hint: 'Рекомендуется · регистр контроллера 1–100% без свала оттенка в красный',
+  },
+  {
+    id: 'software',
+    label: 'Программная',
+    hint: 'Масштабирование RGB с хроматическим полом G/B для длинной ленты',
+  },
+] as const;
 
 const TRANSITION_OPTIONS: readonly { id: TransitionSpeedMode; label: string }[] = [
   { id: 'smooth', label: 'Мягко' },
@@ -141,6 +160,7 @@ export const DeviceSheet = memo(function DeviceSheet({
   onChangeProtocol,
   onChangeCalibrationProfile,
   onChangeCalibrationBalance,
+  onChangeStaticDimming,
   onChangeTransitionSpeed,
   onChangeStreamSmoothness,
   onToggleHaptics,
@@ -515,9 +535,47 @@ export const DeviceSheet = memo(function DeviceSheet({
                 </div>
               ) : null}
 
-              {/* Волна 4: Плавность потока и скорость смены цвета (монтируется строго ниже слайдеров — 0 shift) */}
+              {/* Волна 4: Яркость в статике, плавность потока и скорость смены цвета */}
               {mountStage >= 4 ? (
                 <div className="space-y-3" style={{ contain: 'layout style' }}>
+                  <div className="space-y-1.5">
+                    <p className="text-[13.5px] font-medium text-ink">Яркость в статике</p>
+                    <div
+                      role="tablist"
+                      aria-label="Режим яркости в статике"
+                      data-testid="static-dimming-switch"
+                      className="grid grid-cols-2 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
+                    >
+                      {STATIC_DIMMING_OPTIONS.map((opt) => {
+                        const active = (calibration.staticDimming ?? 'hardware') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            data-testid={`static-dimming-${opt.id}`}
+                            onClick={() => onChangeStaticDimming(opt.id)}
+                            className={`pressable flex h-9 cursor-pointer items-center justify-center text-[13px] ${
+                              active
+                                ? 'bg-accent-soft font-semibold text-accent-bright'
+                                : 'font-normal text-ink'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[12px] leading-snug text-ink-muted">
+                      {
+                        STATIC_DIMMING_OPTIONS.find(
+                          (o) => o.id === (calibration.staticDimming ?? 'hardware'),
+                        )?.hint
+                      }
+                    </p>
+                  </div>
+
                   <div className="space-y-1.5">
                     <div className="flex items-baseline justify-between gap-2">
                       <p className="text-[13.5px] font-medium text-ink">Плавность потока</p>

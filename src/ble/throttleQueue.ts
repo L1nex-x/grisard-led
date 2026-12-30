@@ -34,7 +34,9 @@ export class BleThrottleQueue<T> {
   private readonly onPacingChange?: (intervalMs: number) => void;
   private readonly sender: (payload: T) => Promise<void>;
 
+  private pendingArm: T | null = null;
   private pendingPriority: T | null = null;
+  private pendingPriorityFollowUp: T | null = null;
   private pending: T | null = null;
   private inFlight = false;
   private inFlightGen = 0;
@@ -94,10 +96,21 @@ export class BleThrottleQueue<T> {
     this.schedule();
   }
 
+  /** Ставит служебный пакет подготовки (например ELK BR=100%) с наивысшим приоритетом ДО pendingPriority */
+  flushArm(payload: T): void {
+    this.pendingArm = payload;
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.drain();
+  }
+
   /** Гарантированно отправляет приоритетное значение поверх стрима без ожидания троттлинга */
   flush(payload?: T): void {
     if (payload !== undefined) {
       this.pendingPriority = payload;
+      this.pendingPriorityFollowUp = null;
     } else if (this.pending !== null && this.pendingPriority === null) {
       this.pendingPriority = this.pending;
       this.pending = null;
@@ -109,8 +122,21 @@ export class BleThrottleQueue<T> {
     this.drain();
   }
 
+  /** Гарантированно отправляет пару приоритетных пакетов строго по порядку (например RGB + BR) */
+  flushPair(first: T, second: T): void {
+    this.pendingPriority = first;
+    this.pendingPriorityFollowUp = second;
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.drain();
+  }
+
   clear(): void {
+    this.pendingArm = null;
     this.pendingPriority = null;
+    this.pendingPriorityFollowUp = null;
     this.pending = null;
     this.inFlight = false;
     this.inFlightGen += 1;
@@ -131,7 +157,12 @@ export class BleThrottleQueue<T> {
   }
 
   private hasPending(): boolean {
-    return this.pendingPriority !== null || this.pending !== null;
+    return (
+      this.pendingArm !== null ||
+      this.pendingPriority !== null ||
+      this.pendingPriorityFollowUp !== null ||
+      this.pending !== null
+    );
   }
 
   private adjustPacingOnWrite(rttMs: number, ok: boolean): void {
@@ -173,7 +204,11 @@ export class BleThrottleQueue<T> {
 
   private schedule(): void {
     if (this.inFlight || !this.hasPending()) return;
-    if (this.pendingPriority !== null) {
+    if (
+      this.pendingArm !== null ||
+      this.pendingPriority !== null ||
+      this.pendingPriorityFollowUp !== null
+    ) {
       this.drain();
       return;
     }
@@ -195,9 +230,15 @@ export class BleThrottleQueue<T> {
     if (this.inFlight || !this.hasPending()) return;
 
     let payload: T;
-    if (this.pendingPriority !== null) {
+    if (this.pendingArm !== null) {
+      payload = this.pendingArm;
+      this.pendingArm = null;
+    } else if (this.pendingPriority !== null) {
       payload = this.pendingPriority;
       this.pendingPriority = null;
+    } else if (this.pendingPriorityFollowUp !== null) {
+      payload = this.pendingPriorityFollowUp;
+      this.pendingPriorityFollowUp = null;
     } else if (this.pending !== null) {
       payload = this.pending;
       this.pending = null;

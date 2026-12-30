@@ -24,6 +24,7 @@ public final class LedNativePrefs {
     private static final String KEY_CAL_G = "cal_g";
     private static final String KEY_CAL_B = "cal_b";
     private static final String KEY_STREAM_SMOOTHNESS = "stream_smoothness";
+    private static final String KEY_STATIC_DIMMING = "static_dimming";
     private static final String KEY_MUSIC_BACKDROP_JSON = "music_backdrop_json";
     private static final String KEY_POWER = "power";
     private static final String KEY_COLOR_R = "color_r";
@@ -94,6 +95,10 @@ public final class LedNativePrefs {
         return prefs(ctx).getString(KEY_STREAM_SMOOTHNESS, "ultra");
     }
 
+    public static String getStaticDimming(Context ctx) {
+        return prefs(ctx).getString(KEY_STATIC_DIMMING, "hardware");
+    }
+
     public static void saveStreamSmoothness(Context ctx, String smoothness) {
         String s = "standard".equals(smoothness) || "adaptive".equals(smoothness) ? smoothness : "ultra";
         prefs(ctx).edit().putString(KEY_STREAM_SMOOTHNESS, s).apply();
@@ -115,11 +120,13 @@ public final class LedNativePrefs {
         int balR,
         int balG,
         int balB,
-        String streamSmoothness
+        String streamSmoothness,
+        String staticDimming
     ) {
         String smooth = "standard".equals(streamSmoothness) || "adaptive".equals(streamSmoothness)
             ? streamSmoothness
             : "ultra";
+        String dimming = "software".equals(staticDimming) ? "software" : "hardware";
         prefs(ctx)
             .edit()
             .putString(KEY_PROTOCOL_OVERRIDE, protocolOverride != null ? protocolOverride : "auto")
@@ -129,6 +136,7 @@ public final class LedNativePrefs {
             .putInt(KEY_CAL_G, Math.max(50, Math.min(100, balG)))
             .putInt(KEY_CAL_B, Math.max(50, Math.min(100, balB)))
             .putString(KEY_STREAM_SMOOTHNESS, smooth)
+            .putString(KEY_STATIC_DIMMING, dimming)
             .apply();
     }
 

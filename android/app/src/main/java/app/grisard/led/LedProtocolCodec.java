@@ -49,13 +49,22 @@ public final class LedProtocolCodec {
         double bn = Math.max(0.0, Math.min(255.0, bIn)) / 255.0;
 
         if ("raw".equals(profile)) {
-            return new double[] { rn * br, gn * bg, bn * bb };
+            return new double[] { rn * br, gn * bg, bn * bb, 0.0 };
         }
 
         boolean isDiscrete = "discrete-2835".equals(profile);
         double gainR = 1.0;
         double gainG = isDiscrete ? 0.68 : 0.74;
         double gainB = isDiscrete ? 0.64 : 0.72;
+
+        // Гладкий C∞-вес красно-малиново-розовой дуги (300°..360°), 1-к-1 с ledCalibration.ts
+        double roseWeight = (rn > 0.35 && rn > gn)
+            ? Math.max(0.0, Math.min(1.0, ((rn - gn) / Math.max(0.01, rn)) * Math.min(1.0, (rn - 0.35) / 0.35)))
+            : 0.0;
+        if (roseWeight > 0.0 && bn > 0.002) {
+            double roseTargetB = isDiscrete ? 0.80 : 0.88;
+            gainB += (roseTargetB - gainB) * roseWeight;
+        }
 
         double warmthFactor = (rn > 0.45 && gn > 0.15 && rn >= gn)
             ? Math.min(1.0, (rn - bn) * 1.15)
@@ -79,38 +88,30 @@ public final class LedProtocolCodec {
             }
         }
 
-        return new double[] { rAdj * gainR * br, gAdj * gainG * bg, bAdj * gainB * bb };
-    }
-
-    private static double applyStaticCurve(double linear01, double gamma, double minPwm) {
-        double clamped = Math.max(0.0, Math.min(1.0, linear01));
-        if (clamped <= 0.004) return 0.0;
-        double curved = Math.pow(clamped, gamma);
-        if (curved < 0.012) return 0.0;
-        return minPwm + curved * (255.0 - minPwm);
+        return new double[] { rAdj * gainR * br, gAdj * gainG * bg, bAdj * gainB * bb, roseWeight };
     }
 
     /**
-     * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve v1.7.0):
-     * исключает резкий скачок `0 -> 14` на медленных затуханиях и тёмных градиентах.
+     * Гладкая нижняя кривая выхода из ШИМ (smooth toe curve v1.8.1):
+     * исключает резкий обрыв `17 -> 0` и непрерывно ведёт канал до 1 и 0 по всей дуге круга.
      */
     public static double applySmoothToeFloat(double linear01, double gamma, double toeKnee) {
         double clamped = Math.max(0.0, Math.min(1.0, linear01));
-        if (clamped <= 0.003) return 0.0;
+        if (clamped <= 0.002) return 0.0;
         double curved = Math.pow(clamped, gamma);
-        if (curved <= 0.0015) return 0.0;
+        if (curved <= 0.0005) return 0.0;
 
         double kneeX = 0.065;
         double kneeY = toeKnee + kneeX * (255.0 - toeKnee);
         if (curved < kneeX) {
-            double u = (curved - 0.0015) / (kneeX - 0.0015);
+            double u = (curved - 0.0005) / (kneeX - 0.0005);
             double smooth = u * u * (3.0 - 2.0 * u);
-            return kneeY * (0.25 * u + 0.75 * smooth);
+            return Math.max(1.0, kneeY * (0.55 * u + 0.45 * smooth));
         }
         return toeKnee + curved * (255.0 - toeKnee);
     }
 
-    /** Статическая калибровка RGB (для дискретных команд цвета) */
+    /** Статическая калибровка RGB v1.8.1 (без обрыва `17 -> 0`, с выровненной красно-розовой дугой) */
     public static int[] calibrateRgb(
         int rIn,
         int gIn,
@@ -129,12 +130,13 @@ public final class LedProtocolCodec {
             };
         }
         boolean isDiscrete = "discrete-2835".equals(profile);
-        double gamma = isDiscrete ? 2.30 : 2.15;
-        double floor = isDiscrete ? 16.0 : 14.0;
+        double baseGamma = isDiscrete ? 2.30 : 2.15;
+        double gammaB = baseGamma - adj[3] * 0.88;
+        double knee = isDiscrete ? 16.0 : 14.0;
         return new int[] {
-            clampByte(applyStaticCurve(adj[0], gamma, floor)),
-            clampByte(applyStaticCurve(adj[1], gamma, floor)),
-            clampByte(applyStaticCurve(adj[2], gamma, floor)),
+            clampByte(applySmoothToeFloat(adj[0], baseGamma, knee)),
+            clampByte(applySmoothToeFloat(adj[1], baseGamma, knee)),
+            clampByte(applySmoothToeFloat(adj[2], gammaB, knee)),
         };
     }
 
@@ -223,20 +225,22 @@ public final class LedProtocolCodec {
         } else {
             boolean isDiscrete = "discrete-2835".equals(profile);
             double baseGamma = isDiscrete ? 2.30 : 2.15;
-            double lowGamma = isDiscrete ? 1.42 : 1.32;
+            double lowGamma = isDiscrete ? 1.38 : 1.30;
             double knee = isDiscrete ? 16.0 : 14.0;
+            double roseWeight = adj[3];
 
             double lowT = Math.max(0.0, Math.min(1.0, (30.0 - brightnessPct) / 29.0));
             double smoothLow = lowT * lowT * (3.0 - 2.0 * lowT);
             double effGamma = baseGamma - (baseGamma - lowGamma) * smoothLow;
+            double effGammaB = Math.max(1.22, effGamma - roseWeight * (0.88 * (1.0 - 0.55 * smoothLow)));
 
-            double perceptualBr = Math.pow(brFactor, 1.32);
+            double perceptualBr = Math.pow(brFactor, 1.08);
             rf = applySmoothToeFloat(adj[0], effGamma, knee) * perceptualBr;
             gf = applySmoothToeFloat(adj[1], effGamma, knee) * perceptualBr;
-            bf = applySmoothToeFloat(adj[2], effGamma, knee) * perceptualBr;
+            bf = applySmoothToeFloat(adj[2], effGammaB, knee) * perceptualBr;
         }
 
-        // Chromaticity-Locked Low-End Protection на яркости 1..27% (порог 8% от ведущего исходного канала)
+        // Chromaticity-Locked Low-End Protection на программной яркости 1..27% (порог зажигания 20м ленты: R=3, G=10, B=11)
         if (brightnessPct >= 1.0 && brightnessPct < LOW_BRIGHTNESS_CHROMATIC_THRESHOLD) {
             double maxIn = Math.max(rFloat, Math.max(gFloat, bFloat));
             double activeCutoff = maxIn * 0.08;
@@ -244,9 +248,15 @@ public final class LedProtocolCodec {
             boolean gActive = gFloat >= activeCutoff;
             boolean bActive = bFloat >= activeCutoff;
 
-            double minR = isRaw ? 1.0 : 2.0;
-            double minG = isRaw ? 1.0 : 3.5;
-            double minB = isRaw ? 1.0 : 3.5;
+            if (!isRaw) {
+                if (!rActive) rf = 0.0;
+                if (!gActive) gf = 0.0;
+                if (!bActive) bf = 0.0;
+            }
+
+            double minR = isRaw ? 1.0 : 3.0;
+            double minG = isRaw ? 1.0 : 10.0;
+            double minB = isRaw ? 1.0 : 11.0;
 
             double neededScale = 1.0;
             if (rActive && rf > 0.0001 && rf < minR) neededScale = Math.max(neededScale, minR / rf);
@@ -254,7 +264,7 @@ public final class LedProtocolCodec {
             if (bActive && bf > 0.0001 && bf < minB) neededScale = Math.max(neededScale, minB / bf);
 
             double curPeak = Math.max(rf, Math.max(gf, bf));
-            double maxPeakBudget = Math.max(curPeak, 20.0 + brFactor * 145.0);
+            double maxPeakBudget = Math.max(curPeak, 38.0 + brFactor * 165.0);
             if (neededScale > 1.0 && curPeak > 0.0001) {
                 double safeScale = Math.min(neededScale, maxPeakBudget / curPeak);
                 rf *= safeScale;
