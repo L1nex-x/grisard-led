@@ -28,7 +28,7 @@
         android:name="android.permission.ACCESS_COARSE_LOCATION"
         android:maxSdkVersion="30" />
 
-    <!-- Фоновый захват звука устройства (Visualizer / AudioPlaybackCapture), микрофона/голоса и BLE -->
+    <!-- Автономный фоновый BLE, звук устройства, микрофон/голос, точные будильники и расписания -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -38,6 +38,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Тактильный отклик -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -72,11 +74,39 @@
 
         </activity>
 
-        <!-- Единый Foreground Service для фоновой музыки (Устройство / Микрофон), динамики и таймера -->
+        <!-- Единый автономный Foreground Service: нативный BluetoothGatt + Музыка + Динамика + Таймер -->
         <service
             android:name=".LedBackgroundService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone|mediaProjection" />
+
+        <!-- Плитка быстрых настроек Android (Вкл/Выкл ленты в 1 тап прямо из шторки) -->
+        <service
+            android:name=".LedQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_led"
+            android:label="Grisard LED"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Железобетонный ночной таймер и расписания (AlarmManager.setAlarmClock пробивает Doze) -->
+        <receiver
+            android:name=".LedAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Восстановление расписаний и таймера после перезагрузки или выдачи права Exact Alarms -->
+        <receiver
+            android:name=".LedBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

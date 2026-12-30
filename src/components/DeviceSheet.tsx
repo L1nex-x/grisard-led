@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   ArrowUpCircle,
   BatteryCharging,
   Bluetooth,
@@ -15,7 +16,7 @@ import {
   Unplug,
   Vibrate,
 } from 'lucide-react';
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { AudioEngineSnapshot, AudioStreamHealth } from '../audio/types';
 import { CHANNEL_ORDERS } from '../ble/channelOrder';
 import {
@@ -23,6 +24,7 @@ import {
   calibrateRgbForLed,
   DEFAULT_CALIBRATION_CONFIG,
 } from '../ble/ledCalibration';
+import { isNativeLedAvailable } from '../ble/nativeLed';
 import { buildColorPacket, bytesToHex, PROTOCOL_LIST } from '../ble/protocols';
 import type {
   BleDeviceInfo,
@@ -53,6 +55,7 @@ interface DeviceSheetProps {
   hapticsEnabled: boolean;
   backgroundModeEnabled: boolean;
   ignoringBatteryOpt: boolean | null;
+  canScheduleExactAlarms: boolean | null;
   runningVersion: string;
   availableUpdate: AppUpdateInfo | null;
   onUpdateFound: (info: AppUpdateInfo, currentVersion: string) => void;
@@ -70,6 +73,7 @@ interface DeviceSheetProps {
   onToggleHaptics: () => void;
   onToggleBackgroundMode: () => void;
   onRequestIgnoreBatteryOpt: () => void;
+  onRequestExactAlarms: () => void;
 }
 
 const TRANSITION_OPTIONS: readonly { id: TransitionSpeedMode; label: string }[] = [
@@ -92,8 +96,8 @@ const STREAM_STATUS_LABELS: Record<AudioStreamHealth, string> = {
 };
 
 /**
- * Архитектурная шторка ленты и настроек v1.5.0 (Monolith Dial):
- * — Единый язык 1px hairline-секций, чёткая иерархия без вложенных карточек.
+ * Архитектурная шторка ленты и настроек v1.6.0 (Monolith Dial):
+ * — Единый язык 1px hairline-секций, нативное ядро Android + точные будильники Doze + OTA.
  */
 export const DeviceSheet = memo(function DeviceSheet({
   open,
@@ -109,6 +113,7 @@ export const DeviceSheet = memo(function DeviceSheet({
   hapticsEnabled,
   backgroundModeEnabled,
   ignoringBatteryOpt,
+  canScheduleExactAlarms,
   runningVersion,
   availableUpdate,
   onUpdateFound,
@@ -126,10 +131,32 @@ export const DeviceSheet = memo(function DeviceSheet({
   onToggleHaptics,
   onToggleBackgroundMode,
   onRequestIgnoreBatteryOpt,
+  onRequestExactAlarms,
 }: DeviceSheetProps) {
   const [showAllBle, setShowAllBle] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
+  const [mountStage, setMountStage] = useState<0 | 1 | 2 | 3 | 4 | 5>(0);
+
+  // Поэтапное монтирование нижних секций ПОСЛЕ showModal() во время выезда шторки (0 Long Tasks при 4× CPU)
+  useEffect(() => {
+    if (!open) {
+      const reset = window.setTimeout(() => setMountStage(0), 260);
+      return () => window.clearTimeout(reset);
+    }
+    const t1 = window.setTimeout(() => setMountStage(1), 55);
+    const t2 = window.setTimeout(() => setMountStage(2), 115);
+    const t3 = window.setTimeout(() => setMountStage(3), 175);
+    const t4 = window.setTimeout(() => setMountStage(4), 235);
+    const t5 = window.setTimeout(() => setMountStage(5), 295);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+      window.clearTimeout(t4);
+      window.clearTimeout(t5);
+    };
+  }, [open]);
 
   const handleCheckUpdates = async () => {
     if (availableUpdate) {
@@ -158,6 +185,7 @@ export const DeviceSheet = memo(function DeviceSheet({
     CALIBRATION_PROFILES.find((p) => p.id === calibration.profile) ?? CALIBRATION_PROFILES[0];
   const balanceModified =
     calibration.balance.r !== 100 || calibration.balance.g !== 100 || calibration.balance.b !== 100;
+  const nativeCore = isNativeLedAvailable();
 
   return (
     <ModalDialog
@@ -183,7 +211,9 @@ export const DeviceSheet = memo(function DeviceSheet({
                 <span className="truncate text-[14px] font-medium text-ink">
                   {ble.status === 'reconnecting'
                     ? `Переподключение (${ble.reconnectAttempt})…`
-                    : 'Автоподключение активно'}
+                    : nativeCore
+                      ? 'Нативное BLE-ядро активно'
+                      : 'Автоподключение активно'}
                 </span>
               </div>
               {typeof ble.rssi === 'number' ? (
@@ -196,8 +226,8 @@ export const DeviceSheet = memo(function DeviceSheet({
               ) : null}
             </div>
             <p className="text-[12.5px] leading-snug text-ink-muted">
-              Связь удерживается фоновым пингом каждые 18 секунд и автоматически восстанавливается
-              при возврате в комнату.
+              Музыка, динамика и ночные таймеры работают автономно в фоне без зависимости от
+              открытого экрана.
             </p>
           </section>
 
@@ -337,363 +367,428 @@ export const DeviceSheet = memo(function DeviceSheet({
             ) : null}
           </section>
 
-          {/* Калибровка ленты Grisard Electric 20 м RGB */}
-          <section
-            data-testid="grisard-calibration-section"
-            className="space-y-3 border-t border-line pt-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-                <h3 className="text-[14.5px] font-semibold text-ink">Калибровка ленты Grisard</h3>
-              </div>
-              {balanceModified ? (
-                <button
-                  type="button"
-                  data-testid="reset-rgb-balance"
-                  onClick={() =>
-                    onChangeCalibrationBalance({ ...DEFAULT_CALIBRATION_CONFIG.balance })
-                  }
-                  className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-accent-bright"
-                >
-                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  Сброс
-                </button>
-              ) : null}
-            </div>
-
-            <div
-              role="tablist"
-              aria-label="Профиль диодов ленты"
-              className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
+          {/* Волна 1: Калибровка профилей и плавности */}
+          {mountStage >= 1 ? (
+            <section
+              data-testid="grisard-calibration-section"
+              className="space-y-3 border-t border-line pt-4"
+              style={{ contain: 'layout style' }}
             >
-              {CALIBRATION_PROFILES.map((prof) => {
-                const active = calibration.profile === prof.id;
-                return (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+                  <h3 className="text-[14.5px] font-semibold text-ink">Калибровка ленты Grisard</h3>
+                </div>
+                {balanceModified ? (
                   <button
-                    key={prof.id}
                     type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid={`calibration-profile-${prof.id}`}
-                    onClick={() => onChangeCalibrationProfile(prof.id)}
-                    className={`pressable flex h-10 cursor-pointer items-center justify-center px-2 text-[13.5px] ${
-                      active
-                        ? 'bg-accent-soft font-semibold text-accent-bright'
-                        : 'font-normal text-ink'
-                    }`}
+                    data-testid="reset-rgb-balance"
+                    onClick={() =>
+                      onChangeCalibrationBalance({ ...DEFAULT_CALIBRATION_CONFIG.balance })
+                    }
+                    className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-accent-bright"
                   >
-                    {prof.shortLabel}
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    Сброс
                   </button>
-                );
-              })}
-            </div>
+                ) : null}
+              </div>
 
-            <p className="text-[12.5px] leading-snug text-ink-muted">
-              {activeProfileMeta.description}
-            </p>
-
-            {/* Тонкий баланс R / G / B под цвет стен */}
-            <div className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5">
-              {BALANCE_CHANNELS.map((ch) => {
-                const val = calibration.balance[ch.key];
-                return (
-                  <div key={ch.key} className="flex items-center gap-3">
-                    <span
-                      aria-hidden="true"
-                      className="h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: ch.dot }}
-                    />
-                    <label
-                      htmlFor={`balance-${ch.key}`}
-                      className="w-[74px] shrink-0 text-[13px] font-medium text-ink"
-                    >
-                      {ch.label}
-                    </label>
-                    <input
-                      id={`balance-${ch.key}`}
-                      data-testid={`balance-slider-${ch.key}`}
-                      type="range"
-                      min={50}
-                      max={100}
-                      step={1}
-                      value={val}
-                      onChange={(e) =>
-                        onChangeCalibrationBalance({
-                          ...calibration.balance,
-                          [ch.key]: Number(e.target.value),
-                        })
-                      }
-                      className="h-1.5 flex-1 cursor-pointer accent-accent"
-                    />
-                    <span className="tabular-nums w-10 shrink-0 text-right text-[13px] font-medium text-ink-muted">
-                      {val}%
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Скорость плавной смены цвета */}
-            <div className="space-y-1.5">
-              <p className="text-[13.5px] font-medium text-ink">Плавная смена цвета</p>
               <div
                 role="tablist"
-                aria-label="Скорость плавной смены цвета"
+                aria-label="Профиль диодов ленты"
                 className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
               >
-                {TRANSITION_OPTIONS.map((opt) => {
-                  const active = transitionSpeed === opt.id;
+                {CALIBRATION_PROFILES.map((prof) => {
+                  const active = calibration.profile === prof.id;
                   return (
                     <button
-                      key={opt.id}
+                      key={prof.id}
                       type="button"
                       role="tab"
                       aria-selected={active}
-                      data-testid={`transition-speed-${opt.id}`}
-                      onClick={() => onChangeTransitionSpeed(opt.id)}
-                      className={`pressable flex h-9 cursor-pointer items-center justify-center text-[13px] ${
+                      data-testid={`calibration-profile-${prof.id}`}
+                      onClick={() => onChangeCalibrationProfile(prof.id)}
+                      className={`pressable flex h-10 cursor-pointer items-center justify-center px-2 text-[13.5px] ${
                         active
                           ? 'bg-accent-soft font-semibold text-accent-bright'
                           : 'font-normal text-ink'
                       }`}
                     >
-                      {opt.label}
+                      {prof.shortLabel}
                     </button>
                   );
                 })}
               </div>
-            </div>
-          </section>
 
-          {/* Порядок каналов RGB */}
-          <section className="space-y-2.5 border-t border-line pt-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-                <h3 className="text-[14.5px] font-semibold text-ink">Порядок каналов</h3>
-              </div>
-              <span className="font-display tabular-nums text-[13px] font-medium text-accent-bright">
-                {channelOrder}
-              </span>
-            </div>
+              <p className="text-[12.5px] leading-snug text-ink-muted">
+                {activeProfileMeta.description}
+              </p>
 
-            <div
-              role="tablist"
-              aria-label="Калибровка порядка каналов RGB"
-              className="grid grid-cols-3 gap-px overflow-hidden rounded-[10px] border border-line bg-line"
-            >
-              {CHANNEL_ORDERS.map((order) => {
-                const active = channelOrder === order;
-                return (
-                  <button
-                    key={order}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid={`channel-order-${order}`}
-                    onClick={() => onChangeChannelOrder(order)}
-                    className={`pressable tabular-nums flex h-10 cursor-pointer items-center justify-center text-[13.5px] ${
-                      active
-                        ? 'bg-accent-soft font-semibold text-accent-bright'
-                        : 'bg-surface-2 font-normal text-ink'
-                    }`}
-                  >
-                    {order}
-                  </button>
-                );
-              })}
-            </div>
+              {/* Волна 2: 3 нативных range-слайдера R/G/B (выделено в отдельную волну для 0 Long Tasks) */}
+              {mountStage >= 2 ? (
+                <div
+                  className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5"
+                  style={{ contain: 'layout style' }}
+                >
+                  {BALANCE_CHANNELS.map((ch) => {
+                    const val = calibration.balance[ch.key];
+                    return (
+                      <div key={ch.key} className="flex items-center gap-3">
+                        <span
+                          aria-hidden="true"
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: ch.dot }}
+                        />
+                        <label
+                          htmlFor={`balance-${ch.key}`}
+                          className="w-[74px] shrink-0 text-[13px] font-medium text-ink"
+                        >
+                          {ch.label}
+                        </label>
+                        <input
+                          id={`balance-${ch.key}`}
+                          data-testid={`balance-slider-${ch.key}`}
+                          type="range"
+                          min={50}
+                          max={100}
+                          step={1}
+                          value={val}
+                          onChange={(e) =>
+                            onChangeCalibrationBalance({
+                              ...calibration.balance,
+                              [ch.key]: Number(e.target.value),
+                            })
+                          }
+                          className="h-1.5 flex-1 cursor-pointer accent-accent"
+                        />
+                        <span className="tabular-nums w-10 shrink-0 text-right text-[13px] font-medium text-ink-muted">
+                          {val}%
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
 
-            <details className="disclosure rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
-              <summary className="flex items-center justify-between gap-2 font-medium text-ink-muted">
-                <span>Протокол и диагностика пакетов</span>
-                <Info className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
-              </summary>
-              <div className="mt-3 space-y-2.5">
+              <div className="space-y-1.5">
+                <p className="text-[13.5px] font-medium text-ink">Плавная смена цвета</p>
                 <div
                   role="tablist"
-                  aria-label="Протокол контроллера"
-                  className="grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border border-line bg-line"
+                  aria-label="Скорость плавной смены цвета"
+                  className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-[10px] border border-line bg-surface-2"
                 >
-                  {(
-                    [
-                      { id: 'auto' as const, label: 'Авто' },
-                      ...PROTOCOL_LIST.map((p) => ({ id: p.id, label: p.shortLabel })),
-                    ] as const
-                  ).map((item) => {
-                    const active = protocolOverride === item.id;
+                  {TRANSITION_OPTIONS.map((opt) => {
+                    const active = transitionSpeed === opt.id;
                     return (
                       <button
-                        key={item.id}
+                        key={opt.id}
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        data-testid={`protocol-${item.id}`}
-                        onClick={() => onChangeProtocol(item.id)}
-                        className={`pressable flex h-9 cursor-pointer items-center justify-center px-2.5 text-[13px] ${
+                        data-testid={`transition-speed-${opt.id}`}
+                        onClick={() => onChangeTransitionSpeed(opt.id)}
+                        className={`pressable flex h-9 cursor-pointer items-center justify-center text-[13px] ${
                           active
                             ? 'bg-accent-soft font-semibold text-accent-bright'
-                            : 'bg-canvas font-normal text-ink'
+                            : 'font-normal text-ink'
                         }`}
                       >
-                        {item.label}
+                        {opt.label}
                       </button>
                     );
                   })}
                 </div>
-                <p
-                  data-testid="packet-preview-hex"
-                  className="tabular-nums rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12.5px] text-ink-muted"
-                >
-                  Пакет ({ble.protocol}):{' '}
-                  <span className="font-medium text-ink">{previewPacketHex}</span>
-                </p>
               </div>
-            </details>
-          </section>
+            </section>
+          ) : null}
 
-          {/* Фоновая работа (Музыка, Микрофон, Динамика, Таймер при сворачивании и выключенном экране) */}
-          <section
-            data-testid="background-mode-section"
-            className="space-y-2.5 border-t border-line pt-4"
-          >
-            <div className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-              <h3 className="text-[14.5px] font-semibold text-ink">Фоновая работа</h3>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
-              <div className="min-w-0">
-                <p className="text-[14px] font-medium text-ink">Работать при сворачивании</p>
-                <p className="mt-0.5 text-[12.5px] leading-snug text-ink-muted">
-                  Музыка, микрофон, динамика и таймер не останавливаются с погашенным экраном
-                </p>
-              </div>
-              <ToggleSwitch
-                checked={backgroundModeEnabled}
-                onChange={onToggleBackgroundMode}
-                label="Работать при сворачивании"
-                testId="background-mode-toggle"
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <BatteryCharging
-                  className={`h-4 w-4 shrink-0 ${
-                    ignoringBatteryOpt === true ? 'text-sage-bright' : 'text-accent-bright'
-                  }`}
-                  aria-hidden="true"
-                />
-                <div className="min-w-0">
-                  <p className="text-[13.5px] font-medium text-ink">
-                    {ignoringBatteryOpt === true
-                      ? 'Ограничения батареи сняты'
-                      : 'Оптимизация батареи Android'}
-                  </p>
-                  <p className="text-[12px] leading-snug text-ink-muted">
-                    {ignoringBatteryOpt === true
-                      ? 'Система не будет останавливать фоновый сервис'
-                      : 'Защищает фоновую музыку от остановки системой'}
-                  </p>
-                </div>
-              </div>
-              {ignoringBatteryOpt === true ? (
-                <span
-                  data-testid="battery-optimization-ok"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-sage-soft text-sage-bright"
-                >
-                  <Check className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="battery-optimization-button"
-                  onClick={onRequestIgnoreBatteryOpt}
-                  className="btn-tonal inline-flex h-9 shrink-0 items-center justify-center rounded-[8px] bg-surface px-3 text-[12.5px] font-semibold text-ink"
-                >
-                  Снять ограничения
-                </button>
-              )}
-            </div>
-
-            {/* Компактная 1-строчная диагностика живого аудиопотока и восстановлений BLE */}
-            <div
-              data-testid="stream-diagnostics-line"
-              className="tabular-nums flex items-center justify-between gap-2 rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12px] text-ink-muted"
+          {/* Волна 3: Порядок каналов RGB */}
+          {mountStage >= 3 ? (
+            <section
+              className="space-y-2.5 border-t border-line pt-4"
+              style={{ contain: 'layout style' }}
             >
-              <span className="truncate">
-                Поток:{' '}
-                <span className="font-medium text-ink">
-                  {STREAM_STATUS_LABELS[audio.streamStatus]}
-                </span>
-                {audio.audioRestarts > 0 ? ` (${audio.audioRestarts})` : ''}
-              </span>
-              <span className="shrink-0">
-                BLE восст.: <span className="font-medium text-ink">{ble.recoveriesCount}</span>
-              </span>
-            </div>
-          </section>
-
-          {/* Виброотклик */}
-          <section className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
-            <div className="flex items-center gap-2.5">
-              <Vibrate className="h-4 w-4 text-accent-bright" aria-hidden="true" />
-              <span className="text-[14px] font-medium text-ink">Тактильный отклик</span>
-            </div>
-            <ToggleSwitch
-              checked={hapticsEnabled}
-              onChange={onToggleHaptics}
-              label="Тактильный отклик"
-            />
-          </section>
-
-          {/* Обновления внутри приложения (OTA) */}
-          <section
-            data-testid="ota-update-section"
-            className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5"
-          >
-            <div className="flex items-center justify-between gap-2.5">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-accent-soft text-accent-bright">
-                  <ArrowUpCircle className="h-5 w-5" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <p className="truncate text-[14px] font-medium text-ink tabular-nums">
-                    {availableUpdate
-                      ? `Доступна v${availableUpdate.version}`
-                      : `Grisard LED v${runningVersion}`}
-                  </p>
-                  <p className="text-[12.5px] text-ink-muted">Обновление прямо в приложении</p>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+                  <h3 className="text-[14.5px] font-semibold text-ink">Порядок каналов</h3>
                 </div>
+                <span className="font-display tabular-nums text-[13px] font-medium text-accent-bright">
+                  {channelOrder}
+                </span>
               </div>
-              <button
-                type="button"
-                data-testid="check-updates-button"
-                disabled={checkingUpdate}
-                onClick={() => void handleCheckUpdates()}
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[8px] px-3 text-[13px] font-semibold disabled:opacity-60 ${
-                  availableUpdate ? 'btn-primary' : 'btn-tonal bg-surface'
-                }`}
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                {availableUpdate ? 'Обновить' : 'Проверить'}
-              </button>
-            </div>
 
-            {updateNote ? (
-              <p
-                data-testid="update-note"
-                className="rounded-[8px] border border-line bg-canvas px-3 py-2 text-[13px] text-ink-muted"
+              <div
+                role="tablist"
+                aria-label="Калибровка порядка каналов RGB"
+                className="grid grid-cols-3 gap-px overflow-hidden rounded-[10px] border border-line bg-line"
               >
-                {updateNote}
-              </p>
-            ) : null}
-          </section>
+                {CHANNEL_ORDERS.map((order) => {
+                  const active = channelOrder === order;
+                  return (
+                    <button
+                      key={order}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`channel-order-${order}`}
+                      onClick={() => onChangeChannelOrder(order)}
+                      className={`pressable tabular-nums flex h-10 cursor-pointer items-center justify-center text-[13.5px] ${
+                        active
+                          ? 'bg-accent-soft font-semibold text-accent-bright'
+                          : 'bg-surface-2 font-normal text-ink'
+                      }`}
+                    >
+                      {order}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <details className="disclosure rounded-[10px] border border-line bg-surface-2 px-3.5 py-2.5 text-[13px] text-ink-muted">
+                <summary className="flex items-center justify-between gap-2 font-medium text-ink-muted">
+                  <span>Протокол и диагностика пакетов</span>
+                  <Info className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
+                </summary>
+                <div className="mt-3 space-y-2.5">
+                  <div
+                    role="tablist"
+                    aria-label="Протокол контроллера"
+                    className="grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border border-line bg-line"
+                  >
+                    {(
+                      [
+                        { id: 'auto' as const, label: 'Авто' },
+                        ...PROTOCOL_LIST.map((p) => ({ id: p.id, label: p.shortLabel })),
+                      ] as const
+                    ).map((item) => {
+                      const active = protocolOverride === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          data-testid={`protocol-${item.id}`}
+                          onClick={() => onChangeProtocol(item.id)}
+                          className={`pressable flex h-9 cursor-pointer items-center justify-center px-2.5 text-[13px] ${
+                            active
+                              ? 'bg-accent-soft font-semibold text-accent-bright'
+                              : 'bg-canvas font-normal text-ink'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p
+                    data-testid="packet-preview-hex"
+                    className="tabular-nums rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12.5px] text-ink-muted"
+                  >
+                    Пакет ({ble.protocol}):{' '}
+                    <span className="font-medium text-ink">{previewPacketHex}</span>
+                  </p>
+                </div>
+              </details>
+            </section>
+          ) : null}
+
+          {/* Волна 4: Фоновая работа и Doze-таймеры */}
+          {mountStage >= 4 ? (
+            <section
+              data-testid="background-mode-section"
+              className="space-y-2.5 border-t border-line pt-4"
+              style={{ contain: 'layout style' }}
+            >
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+                <h3 className="text-[14.5px] font-semibold text-ink">Фоновая работа и Doze</h3>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
+                <div className="min-w-0">
+                  <p className="text-[14px] font-medium text-ink">Работать при сворачивании</p>
+                  <p className="mt-0.5 text-[12.5px] leading-snug text-ink-muted">
+                    Автономный Java-сервис для музыки, динамики и таймеров с погашенным экраном
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={backgroundModeEnabled}
+                  onChange={onToggleBackgroundMode}
+                  label="Работать при сворачивании"
+                  testId="background-mode-toggle"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <BatteryCharging
+                    className={`h-4 w-4 shrink-0 ${
+                      ignoringBatteryOpt === true ? 'text-sage-bright' : 'text-accent-bright'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-medium text-ink">
+                      {ignoringBatteryOpt === true
+                        ? 'Ограничения батареи сняты'
+                        : 'Оптимизация батареи Android'}
+                    </p>
+                    <p className="text-[12px] leading-snug text-ink-muted">
+                      {ignoringBatteryOpt === true
+                        ? 'Система не остановит фоновый сервис'
+                        : 'Защищает фоновую музыку от сна системы'}
+                    </p>
+                  </div>
+                </div>
+                {ignoringBatteryOpt === true ? (
+                  <span
+                    data-testid="battery-optimization-ok"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-sage-soft text-sage-bright"
+                  >
+                    <Check className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="battery-optimization-button"
+                    onClick={onRequestIgnoreBatteryOpt}
+                    className="btn-tonal inline-flex h-9 shrink-0 items-center justify-center rounded-[8px] bg-surface px-3 text-[12.5px] font-semibold text-ink"
+                  >
+                    Снять ограничения
+                  </button>
+                )}
+              </div>
+
+              {/* Точные ночные будильники (Android 12–16 SCHEDULE_EXACT_ALARM) */}
+              <div className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <AlarmClock
+                    className={`h-4 w-4 shrink-0 ${
+                      canScheduleExactAlarms === true ? 'text-sage-bright' : 'text-accent-bright'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[13.5px] font-medium text-ink">
+                      {canScheduleExactAlarms === true
+                        ? 'Точные таймеры разрешены'
+                        : 'Точные ночные таймеры'}
+                    </p>
+                    <p className="text-[12px] leading-snug text-ink-muted">
+                      {canScheduleExactAlarms === true
+                        ? 'Таймер и расписание пробивают Doze Mode'
+                        : 'Для гарантированного выключения ночью'}
+                    </p>
+                  </div>
+                </div>
+                {canScheduleExactAlarms === true ? (
+                  <span
+                    data-testid="exact-alarms-ok"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-sage-soft text-sage-bright"
+                  >
+                    <Check className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="exact-alarms-button"
+                    onClick={onRequestExactAlarms}
+                    className="btn-tonal inline-flex h-9 shrink-0 items-center justify-center rounded-[8px] bg-surface px-3 text-[12.5px] font-semibold text-ink"
+                  >
+                    Разрешить
+                  </button>
+                )}
+              </div>
+
+              {/* Компактная 1-строчная диагностика живого ядра, потока и BLE */}
+              <div
+                data-testid="stream-diagnostics-line"
+                className="tabular-nums flex items-center justify-between gap-2 rounded-[8px] border border-line bg-canvas px-3 py-2 text-[12px] text-ink-muted"
+              >
+                <span className="truncate">
+                  Поток:{' '}
+                  <span className="font-medium text-ink">
+                    {STREAM_STATUS_LABELS[audio.streamStatus]}
+                  </span>
+                  {audio.audioRestarts > 0 ? ` (${audio.audioRestarts})` : ''}
+                </span>
+                <span className="shrink-0">
+                  BLE: <span className="font-medium text-ink">{ble.recoveriesCount}</span>
+                  {ble.writeTimeouts > 0 ? ` · t/o ${ble.writeTimeouts}` : ''}
+                </span>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Волна 5: Виброотклик и OTA-обновления */}
+          {mountStage >= 5 ? (
+            <>
+              {/* Виброотклик */}
+              <section
+                className="flex items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3.5 py-3"
+                style={{ contain: 'layout style' }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Vibrate className="h-4 w-4 text-accent-bright" aria-hidden="true" />
+                  <span className="text-[14px] font-medium text-ink">Тактильный отклик</span>
+                </div>
+                <ToggleSwitch
+                  checked={hapticsEnabled}
+                  onChange={onToggleHaptics}
+                  label="Тактильный отклик"
+                />
+              </section>
+
+              {/* Обновления внутри приложения (OTA) */}
+              <section
+                data-testid="ota-update-section"
+                className="space-y-2.5 rounded-[10px] border border-line bg-surface-2 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-accent-soft text-accent-bright">
+                      <ArrowUpCircle className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[14px] font-medium text-ink tabular-nums">
+                        {availableUpdate
+                          ? `Доступна v${availableUpdate.version}`
+                          : `Grisard LED v${runningVersion}`}
+                      </p>
+                      <p className="text-[12.5px] text-ink-muted">Обновление прямо в приложении</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="check-updates-button"
+                    disabled={checkingUpdate}
+                    onClick={() => void handleCheckUpdates()}
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[8px] px-3 text-[13px] font-semibold disabled:opacity-60 ${
+                      availableUpdate ? 'btn-primary' : 'btn-tonal bg-surface'
+                    }`}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    {availableUpdate ? 'Обновить' : 'Проверить'}
+                  </button>
+                </div>
+
+                {updateNote ? (
+                  <p
+                    data-testid="update-note"
+                    className="rounded-[8px] border border-line bg-canvas px-3 py-2 text-[13px] text-ink-muted"
+                  >
+                    {updateNote}
+                  </p>
+                ) : null}
+              </section>
+            </>
+          ) : null}
         </div>
       )}
     </ModalDialog>

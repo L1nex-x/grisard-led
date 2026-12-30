@@ -1,5 +1,5 @@
 import { App as CapApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import {
   BleClient,
   ConnectionPriority,
@@ -10,6 +10,12 @@ import { clampPercent } from './channelOrder';
 import { ColorTransitionEngine, getTransitionDurationMs } from './colorTransition';
 import { BleDeadbandFilter } from './deadband';
 import { calibrateRgbForLed, DEFAULT_CALIBRATION_CONFIG } from './ledCalibration';
+import {
+  isNativeLedAvailable,
+  type NativeBleStateEvent,
+  NativeLed,
+  type NativeScanDeviceEvent,
+} from './nativeLed';
 import {
   ALL_KNOWN_SERVICE_UUIDS,
   buildBrightnessPacket,
@@ -124,17 +130,11 @@ const KEEP_ALIVE_IDLE_MIN_MS = 15_000;
 const MAX_SILENT_RECONNECT_ATTEMPTS = 6;
 export const RECONNECT_BACKOFF_MS: readonly number[] = [1000, 2000, 4000, 8000, 8000, 8000];
 
-/** Возвращает задержку экспоненциального автопереподключения (1с -> 2с -> 4с -> 8с) */
 export function getReconnectDelayMs(attemptIndex: number): number {
   const idx = Math.max(0, Math.min(RECONNECT_BACKOFF_MS.length - 1, Math.floor(attemptIndex)));
   return RECONNECT_BACKOFF_MS[idx];
 }
 
-/**
- * Разрешает запуск keep-alive `readRssi` ТОЛЬКО в спокойной статике:
- * во время активного стрима музыки/динамики `readRssi` строго запрещён, чтобы на Android
- * не вызывать коллизию GATT_BUSY поверх 20 Гц потока пакетов.
- */
 export function shouldRunKeepAlivePing(
   streamActive: boolean,
   lastWriteAtMs: number,
@@ -164,16 +164,19 @@ declare global {
 }
 
 /**
- * Профессиональный BLE-движок v1.2.0 для RGB-лент Grisard Electric 20 м:
- * — Аппаратная калибровка диодов (ledCalibration.ts: гамма 2.2, баланс R/G/B, защита нижнего ШИМ);
- * — Плавная интерполяция переходов в OKLab (ColorTransitionEngine + мягкое вкл/выкл);
- * — Мгновенное автоподключение (прямой connect + 3-сек точечный скан при сбросе кэша Android);
- * — Постоянная связь: appStateChange/visibilitychange + onDisconnect watchdog (1→2→4→8с) +
- *   18-секундный keep-alive readRssi + переключение ConnectionPriority HIGH/BALANCED.
+ * Профессиональный BLE-движок v1.6.0 для RGB-лент Grisard Electric 20 м:
+ * — На Android делегирует единственному нативному владельцу BluetoothGatt внутри LedBackgroundService
+ *   через NativeLedPlugin (0 конфликтов GATT, 100% автономная работа в фоне и Doze);
+ * — На ПК / в Demo / в тестах использует двухслотовую BleThrottleQueue (приоритетный слот цвета
+ *   отделён от стрима яркости — музыка больше никогда не затирает тапы по RGB-кругу);
+ * — Калибровка Grisard/2835/RAW, плавные OKLab-переходы и мгновенная `sendMusicColorImmediate`.
  */
 export class BleManager {
   private listeners = new Set<() => void>();
   private nativeInitialized = false;
+  private nativeHandles: PluginListenerHandle[] = [];
+  private nativeScanMap = new Map<string, BleDeviceInfo>();
+
   private scanTimer: ReturnType<typeof setTimeout> | null = null;
   private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -250,7 +253,96 @@ export class BleManager {
       };
     }
 
-    this.bindLifecycleWatchdog();
+    if (isNativeLedAvailable()) {
+      void this.initNativeAndroidBridge();
+    } else {
+      this.bindLifecycleWatchdog();
+    }
+  }
+
+  private async initNativeAndroidBridge(): Promise<void> {
+    if (this.nativeHandles.length > 0) return;
+    try {
+      const stateHandle = await NativeLed.addListener('bleState', (ev) => {
+        this.applyNativeBleState(ev);
+      });
+      const scanHandle = await NativeLed.addListener('scanDevice', (ev) => {
+        this.applyNativeScanDevice(ev);
+      });
+      this.nativeHandles.push(stateHandle, scanHandle);
+
+      const diag = await NativeLed.getDiagnostics();
+      this.applyNativeBleState(diag);
+    } catch {
+      // ignore on non-native environments
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        void NativeLed.setUiVisibility({ visible: !document.hidden }).catch(() => {});
+      });
+    }
+  }
+
+  private applyNativeBleState(ev: NativeBleStateEvent): void {
+    const prevStatus = this.snapshot.status;
+    const prevRecoveries = this.snapshot.recoveriesCount;
+    const device: BleDeviceInfo | null =
+      ev.deviceId && (ev.status === 'connected' || ev.status === 'reconnecting')
+        ? {
+            deviceId: ev.deviceId,
+            name: ev.deviceName || 'ELK-BLEDOM',
+            rssi: ev.rssi,
+            detectedProtocol: ev.protocol,
+            isKnownLed: true,
+          }
+        : ev.status === 'connected'
+          ? this.snapshot.device
+          : null;
+
+    this.updateSnapshot({
+      status: ev.status,
+      device,
+      protocol: ev.protocol || 'elk-bledom',
+      transportKind: 'capacitor',
+      isDemo: false,
+      rssi: typeof ev.rssi === 'number' ? ev.rssi : null,
+      isScanning: Boolean(ev.isScanning),
+      scanCompleted: !ev.isScanning && (this.snapshot.scanCompleted || this.nativeScanMap.size > 0),
+      reconnectAttempt: ev.reconnectAttempt ?? 0,
+      recoveriesCount: ev.recoveriesCount ?? 0,
+      writeTimeouts: ev.writeTimeouts ?? 0,
+      lastError: ev.lastError ?? null,
+    });
+
+    if (
+      ev.status === 'connected' &&
+      (prevStatus === 'reconnecting' || (ev.recoveriesCount ?? 0) > prevRecoveries)
+    ) {
+      for (const listener of this.reconnectedListeners) {
+        try {
+          listener();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private applyNativeScanDevice(ev: NativeScanDeviceEvent): void {
+    const entry: BleDeviceInfo = {
+      deviceId: ev.deviceId,
+      name: ev.name,
+      rssi: ev.rssi,
+      detectedProtocol: ev.detectedProtocol,
+      isKnownLed: ev.isKnownLed,
+    };
+    this.nativeScanMap.set(ev.deviceId, entry);
+    const sorted = Array.from(this.nativeScanMap.values()).sort((a, b) => {
+      if (a.isKnownLed !== b.isKnownLed) return a.isKnownLed ? -1 : 1;
+      return (b.rssi ?? -120) - (a.rssi ?? -120);
+    });
+    this.updateSnapshot({ scanResults: sorted });
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -260,7 +352,6 @@ export class BleManager {
     };
   };
 
-  /** Вызывается после автоматического тихого реконнекта BLE, чтобы восстановить поток музыки/динамики */
   onReconnected(listener: () => void): () => void {
     this.reconnectedListeners.add(listener);
     return () => {
@@ -268,10 +359,11 @@ export class BleManager {
     };
   }
 
-  /** Помечает активный стрим (Музыка / Динамика / Циркадный) — полностью запрещает readRssi коллизии */
   setStreamActive(active: boolean): void {
     this.streamActive = active;
-    this.setHighPriorityLink(active);
+    if (!isNativeLedAvailable()) {
+      this.setHighPriorityLink(active);
+    }
   }
 
   isStreamActive(): boolean {
@@ -313,6 +405,17 @@ export class BleManager {
     if (config.transitionSpeed !== undefined) {
       this.transitionSpeed = config.transitionSpeed;
     }
+
+    if (isNativeLedAvailable()) {
+      void NativeLed.updateConfig({
+        protocolOverride: this.protocolOverride,
+        channelOrder: this.channelOrder,
+        calProfile: this.calibration.profile,
+        balR: this.calibration.balance.r,
+        balG: this.calibration.balance.g,
+        balB: this.calibration.balance.b,
+      }).catch(() => {});
+    }
   }
 
   getCalibration(): LedCalibrationConfig {
@@ -336,7 +439,6 @@ export class BleManager {
     return this.activeEndpoint?.protocol ?? this.snapshot.device?.detectedProtocol ?? 'elk-bledom';
   }
 
-  /** Включает встроенный Demo-режим */
   enableDemoMode(device?: BleDeviceInfo): void {
     void this.stopScan();
     this.stopKeepAlive();
@@ -413,7 +515,6 @@ export class BleManager {
       if (alive) return;
     }
 
-    // Связь потерялась в фоне — тихо восстанавливаем мгновенно
     this.scheduleSilentReconnect(0);
   }
 
@@ -447,15 +548,24 @@ export class BleManager {
     }
   }
 
-  /**
-   * Мгновенное тихое автоподключение при старте:
-   * 1) Прямой BleClient.connect по сохранённому deviceId (быстрый, < 1 с);
-   * 2) Если Android сбросил кэш адреса — быстрый 3-сек точечный скан и мгновенный коннект.
-   */
   async autoConnectLastDevice(saved: SavedDeviceRef | null): Promise<boolean> {
     if (!saved) return false;
     this.savedTarget = saved;
     this.manualDisconnect = false;
+
+    if (isNativeLedAvailable()) {
+      try {
+        const res = await NativeLed.connect({
+          deviceId: saved.deviceId,
+          deviceName: saved.name,
+          preferredProtocol: saved.protocol,
+          silent: true,
+        });
+        return Boolean(res.started);
+      } catch {
+        return false;
+      }
+    }
 
     if (!Capacitor.isNativePlatform()) {
       const demoMatch = DEMO_DEVICES.find((d) => d.deviceId === saved.deviceId);
@@ -479,13 +589,11 @@ export class BleManager {
     const directOk = await this.connectNativeDevice(info, true);
     if (directOk) return true;
 
-    // Запасной быстрый 3-секундный точечный скан, если Android очистил кэш BLE-адреса
     const scannedDevice = await this.quickTargetedScan(saved, 3200);
     if (scannedDevice) {
       return this.connectNativeDevice(scannedDevice, true);
     }
 
-    // Если лента рядом, но не ответила сразу — запускаем тихий watchdog
     this.scheduleSilentReconnect(0);
     return false;
   }
@@ -598,7 +706,7 @@ export class BleManager {
     this.keepAliveFailures = 0;
     this.rssiUnsupported = false;
 
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform() || isNativeLedAvailable()) return;
 
     this.keepAliveTimer = setInterval(() => {
       void this.performKeepAlivePing();
@@ -612,11 +720,6 @@ export class BleManager {
     }
   }
 
-  /**
-   * Невидимый keep-alive heartbeat раз в 18 с:
-   * — Во время активного стрима музыки/динамики строго НЕ выполняется (исключает GATT_BUSY);
-   * — В статике вызывает BleClient.readRssi(deviceId) только если не было записей > 15 с.
-   */
   private async performKeepAlivePing(): Promise<boolean> {
     if (this.snapshot.status !== 'connected' || !this.snapshot.device) return false;
     if (!Capacitor.isNativePlatform()) return true;
@@ -651,7 +754,6 @@ export class BleManager {
       }
     }
 
-    // Если readRssi не поддержан на конкретном телефоне — проверяем список активных подключений
     try {
       const connected = await BleClient.getConnectedDevices(ALL_KNOWN_SERVICE_UUIDS);
       const alive = connected.some((d) => d.deviceId === deviceId);
@@ -686,9 +788,8 @@ export class BleManager {
     this.scheduleSilentReconnect(0);
   }
 
-  /** Запрашивает высокий приоритет BLE-канала во время активного драга/музыки на Android */
   setHighPriorityLink(high: boolean): void {
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform() || isNativeLedAvailable()) return;
     if (this.snapshot.status !== 'connected' || !this.snapshot.device) return;
     if (this.highPriorityActive === high) return;
     this.highPriorityActive = high;
@@ -700,9 +801,29 @@ export class BleManager {
     );
   }
 
-  /** Запускает сканирование BLE-устройств */
   async startScan(durationMs = 8000): Promise<void> {
     await this.stopScan();
+
+    if (isNativeLedAvailable()) {
+      this.nativeScanMap.clear();
+      this.updateSnapshot({
+        isScanning: true,
+        scanCompleted: false,
+        scanResults: [],
+        lastError: null,
+      });
+      try {
+        await NativeLed.startScan({ durationMs });
+      } catch (err) {
+        this.updateSnapshot({
+          isScanning: false,
+          scanCompleted: true,
+          lastError:
+            err instanceof Error ? err.message : 'Нет разрешения на поиск Bluetooth-устройств.',
+        });
+      }
+      return;
+    }
 
     if (!Capacitor.isNativePlatform()) {
       this.updateSnapshot({
@@ -782,6 +903,10 @@ export class BleManager {
       clearTimeout(this.scanTimer);
       this.scanTimer = null;
     }
+    if (isNativeLedAvailable()) {
+      await NativeLed.stopScan().catch(() => {});
+      return;
+    }
     if (Capacitor.isNativePlatform() && this.snapshot.isScanning) {
       try {
         await BleClient.stopLEScan();
@@ -808,9 +933,32 @@ export class BleManager {
     this.manualDisconnect = false;
     this.cancelReconnect();
 
-    if (!Capacitor.isNativePlatform() || device.deviceId.startsWith('DEMO-')) {
+    if (device.deviceId.startsWith('DEMO-') || !Capacitor.isNativePlatform()) {
       this.enableDemoMode(device);
       return true;
+    }
+
+    if (isNativeLedAvailable()) {
+      try {
+        this.savedTarget = {
+          deviceId: device.deviceId,
+          name: device.name,
+          protocol: device.detectedProtocol ?? 'elk-bledom',
+        };
+        const res = await NativeLed.connect({
+          deviceId: device.deviceId,
+          deviceName: device.name,
+          preferredProtocol: device.detectedProtocol,
+          silent: false,
+        });
+        return Boolean(res.started);
+      } catch (err) {
+        this.updateSnapshot({
+          status: 'disconnected',
+          lastError: err instanceof Error ? err.message : 'Не удалось подключиться.',
+        });
+        return false;
+      }
     }
 
     return this.connectNativeDevice(device, false);
@@ -910,7 +1058,6 @@ export class BleManager {
       this.startKeepAlive();
 
       if (wasReconnecting && nextRecoveries > 0) {
-        // Восстанавливаем питание и цвет, чтобы музыкальный/динамический поток продолжился сам
         const powerBytes = buildPowerPacket(this.getEffectiveProtocol(), true);
         this.queue.flush({
           command: 'power',
@@ -945,7 +1092,6 @@ export class BleManager {
     }
   }
 
-  /** Подключение через Web Bluetooth API в десктопном/мобильном Chrome */
   async connectWebBluetooth(): Promise<boolean> {
     if (!hasWebBluetooth()) {
       this.updateSnapshot({
@@ -1063,8 +1209,13 @@ export class BleManager {
     this.stopKeepAlive();
     this.transition.cancel();
     this.queue.clear();
-    const deviceId = this.snapshot.device?.deviceId;
 
+    if (isNativeLedAvailable()) {
+      await NativeLed.disconnect().catch(() => {});
+      return;
+    }
+
+    const deviceId = this.snapshot.device?.deviceId;
     if (this.snapshot.transportKind === 'capacitor' && deviceId && Capacitor.isNativePlatform()) {
       try {
         await BleClient.disconnect(deviceId);
@@ -1092,9 +1243,18 @@ export class BleManager {
     });
   }
 
-  // ==================== КОМАНДЫ УПРАВЛЕНИЯ С КАЛИБРОВКОЙ И ПЛАВНЫМИ ПЕРЕХОДАМИ ====================
+  // ==================== КОМАНДЫ УПРАВЛЕНИЯ ====================
 
   private enqueueCalibratedColor(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.sendColor({
+        r: rgb.r,
+        g: rgb.g,
+        b: rgb.b,
+        brightness: clampPercent(brightnessPct, 1, 100),
+      }).catch(() => {});
+      return;
+    }
     const protocol = this.getEffectiveProtocol();
     const calibrated = calibrateRgbForLed(rgb, this.calibration);
     const bytes = buildColorPacket(protocol, calibrated, brightnessPct, this.channelOrder);
@@ -1107,6 +1267,15 @@ export class BleManager {
   }
 
   private enqueueCalibratedBrightness(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.sendBrightness({
+        r: rgb.r,
+        g: rgb.g,
+        b: rgb.b,
+        brightness: clampPercent(brightnessPct, 0, 100),
+      }).catch(() => {});
+      return;
+    }
     const protocol = this.getEffectiveProtocol();
     const calibrated = calibrateRgbForLed(rgb, this.calibration);
     const bytes = buildBrightnessPacket(protocol, calibrated, brightnessPct, this.channelOrder);
@@ -1118,19 +1287,17 @@ export class BleManager {
     }
   }
 
-  /** Мгновенное питание (для экстренных случаев / таймера / тестов) */
   sendPower(on: boolean): void {
     this.transition.cancel();
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.sendPower({ on }).catch(() => {});
+      return;
+    }
     const protocol = this.getEffectiveProtocol();
     const bytes = buildPowerPacket(protocol, on);
     this.queue.flush({ command: 'power', bytes, protocol, isFinal: true });
   }
 
-  /**
-   * Мягкое включение и выключение:
-   * — Выкл: за 280 мс плавно гасит до 1% и только затем отправляет power: false;
-   * — Вкл: отправляет power: true и за 280 мс плавно разгорается до рабочей яркости.
-   */
   sendPowerSmooth(on: boolean, color: RgbColor, targetBrightness: number): void {
     const protocol = this.getEffectiveProtocol();
     const duration = this.transitionSpeed === 'instant' ? 0 : 280;
@@ -1146,15 +1313,18 @@ export class BleManager {
           this.enqueueCalibratedBrightness(c, br, false);
         },
         onComplete: () => {
-          const bytes = buildPowerPacket(protocol, false);
-          this.queue.flush({ command: 'power', bytes, protocol, isFinal: true });
+          this.sendPower(false);
         },
       });
       return;
     }
 
-    const powerBytes = buildPowerPacket(protocol, true);
-    this.queue.flush({ command: 'power', bytes: powerBytes, protocol, isFinal: false });
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.sendPower({ on: true }).catch(() => {});
+    } else {
+      const powerBytes = buildPowerPacket(protocol, true);
+      this.queue.flush({ command: 'power', bytes: powerBytes, protocol, isFinal: false });
+    }
     this.transition.snap(color, 2);
     this.transition.transitionTo(color, targetBrightness, duration, {
       onFrame: ({ color: c, brightness: br, isFinal }) => {
@@ -1163,10 +1333,6 @@ export class BleManager {
     });
   }
 
-  /**
-   * Плавная смена цвета/яркости (тап по кругу, свотч, сцена):
-   * интерполяция в OKLab за 200–400 мс (или мгновенно при speed = 'instant').
-   */
   sendColorSmooth(rgb: RgbColor, brightnessPct: number, alsoUpdateBrightness = false): void {
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
@@ -1183,10 +1349,6 @@ export class BleManager {
     });
   }
 
-  /**
-   * Отправка цвета при непрерывном драге пальцем или прямом коммите:
-   * мгновенно перехватывает любой активный переход и шлёт калиброванный цвет.
-   */
   sendColor(rgb: RgbColor, brightnessPct: number, final: boolean): void {
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
@@ -1203,6 +1365,17 @@ export class BleManager {
 
   sendMode(mode: StripMode, speedPct: number, rgb: RgbColor, brightnessPct: number): void {
     this.transition.cancel();
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.sendHardwareMode({
+        mode,
+        speed: speedPct,
+        r: rgb.r,
+        g: rgb.g,
+        b: rgb.b,
+        brightness: brightnessPct,
+      }).catch(() => {});
+      return;
+    }
     const protocol = this.getEffectiveProtocol();
     const calibrated = calibrateRgbForLed(rgb, this.calibration);
     const bytes = buildModePacket(
@@ -1217,6 +1390,10 @@ export class BleManager {
   }
 
   sendSpeed(mode: StripMode, speedPct: number, final: boolean): void {
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.sendHardwareSpeed({ mode, speed: speedPct }).catch(() => {});
+      return;
+    }
     const protocol = this.getEffectiveProtocol();
     const bytes = buildSpeedPacket(protocol, mode, speedPct);
     if (!bytes) return;
@@ -1228,7 +1405,6 @@ export class BleManager {
     }
   }
 
-  /** Потоковый канал для кастомной Динамики и Циркадных сцен (deadband + 52 мс очередь + калибровка) */
   resetStreamDeadband(): void {
     this.streamDeadband.reset();
   }
@@ -1255,9 +1431,38 @@ export class BleManager {
     return 'sent';
   }
 
-  /** Сбрасывает состояние deadband-фильтра (при входе/выходе из музыкального режима) */
   resetMusicDeadband(): void {
     this.musicDeadband.reset();
+  }
+
+  /**
+   * Железобетонная мгновенная смена цвета RGB-круга прямо во время Музыки (v1.6.0):
+   * — Обходит ColorTransitionEngine (никакой 45 мс задержки, которую мог убить аудиокадр);
+   * — Идёт в ПРИОРИТЕТНЫЙ слот очереди (`queue.flush`), поэтому параллельные кадры яркости
+   *   музыки (`queue.enqueue`) никогда не могут перетереть пакет цвета;
+   * — На Android мгновенно обновляет Java-движок + шлёт приоритетный пакет в BluetoothGatt.
+   */
+  sendMusicColorImmediate(rgb: RgbColor, brightnessPct: number, forcePulse = false): void {
+    this.transition.cancel();
+    this.transition.snap(rgb, brightnessPct);
+    this.lastSentUiColor = { ...rgb };
+    this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
+    this.musicDeadband.reset();
+
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.setNativeMusicColorImmediate({
+        r: rgb.r,
+        g: rgb.g,
+        b: rgb.b,
+        forcePulse,
+      }).catch(() => {});
+      return;
+    }
+
+    const protocol = this.getEffectiveProtocol();
+    const calibrated = calibrateRgbForLed(rgb, this.calibration);
+    const bytes = buildColorPacket(protocol, calibrated, brightnessPct, this.channelOrder);
+    this.queue.flush({ command: 'color', bytes, protocol, isFinal: true });
   }
 
   sendMusicBrightness(rgb: RgbColor, brightnessPct: number): 'sent' | 'deadband' {
@@ -1292,7 +1497,7 @@ export class BleManager {
 
     this.lastWriteAtMs = Date.now();
 
-    if (transportKind === 'capacitor' && device && this.activeEndpoint) {
+    if (transportKind === 'capacitor' && device && this.activeEndpoint && !isNativeLedAvailable()) {
       try {
         const data = numbersToDataView(cmd.bytes);
         if (this.activeEndpoint.writeWithoutResponse) {
@@ -1358,7 +1563,6 @@ export class BleManager {
       nextHistory.splice(0, nextHistory.length - PACKET_HISTORY_LIMIT);
     }
 
-    // Обновляем телеметрию пакетов без уведомления React-подписчиков (0 ре-рендеров на 52 мс кадрах)
     this.snapshot.packetHistory = nextHistory;
     this.snapshot.lastPacket = log;
   }

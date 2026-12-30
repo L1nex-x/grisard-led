@@ -15,19 +15,34 @@ interface ModeRailProps {
 }
 
 /**
- * Архитектурная типографическая шина режимов v1.3.0 (замена банального нижнего таббара-капсулы):
- * — Располагается прямо под диском и фейдером, разделена 1px hairline-линиями;
- * — Активный режим отмечается контрастом и тонкой 2px акцентной полосой-индексом по нижней грани.
+ * Архитектурная типографическая шина режимов v1.6.0:
+ * — Единый плавно скользящий GPU-индикатор (`translate3d` на 120 Гц, 0 layout reflow);
+ * — Разделена 1px hairline-линиями, без тяжёлого нижнего таббара.
  */
 export const ModeRail = memo(function ModeRail({ activeTab, onChangeTab }: ModeRailProps) {
+  const activeIndex = Math.max(
+    0,
+    RAIL_ITEMS.findIndex((item) => item.id === activeTab),
+  );
+
   return (
     <nav aria-label="Разделы управления" className="w-full shrink-0 border-y border-line px-5">
       <div
         role="tablist"
         aria-label="Режим управления лентой"
         data-testid="bottom-dock"
-        className="grid grid-cols-4"
+        className="relative grid grid-cols-4"
       >
+        {/* Единый скользящий 2px акцентный индекс на GPU compositor */}
+        <span
+          aria-hidden="true"
+          data-testid="mode-rail-indicator"
+          className="mode-rail-indicator pointer-events-none absolute bottom-0 left-0 h-[2px] w-1/4 px-2"
+          style={{ transform: `translate3d(${activeIndex * 100}%, 0, 0)` }}
+        >
+          <span className="block h-full w-full bg-accent" />
+        </span>
+
         {RAIL_ITEMS.map((item) => {
           const active = activeTab === item.id;
           return (
@@ -43,11 +58,6 @@ export const ModeRail = memo(function ModeRail({ activeTab, onChangeTab }: ModeR
               }`}
             >
               <span>{item.label}</span>
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] bg-accent transition-opacity duration-150"
-                style={{ opacity: active ? 1 : 0 }}
-              />
             </button>
           );
         })}

@@ -36,18 +36,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Единый самовосстанавливающийся Foreground Service для Grisard LED v1.5.0:
- * — 4-полосный анализ звука в Java (~29 Гц): суб-бас/бочка (35–140 Гц), голос/середина (180–2600 Гц),
- *   верха/хэты (2600–8000 Гц) и широкополосный RMS;
- * — Watchdog Visualizer(0): если музыка играет (AudioManager.isMusicActive()), а Visualizer замолчал
- *   или шлёт нули >= 2.5 с (после смены трека, уведомления или переключения Bluetooth-аудио),
- *   автоматически пересоздаёт Visualizer(0) без сброса режима пользователя;
- * — Watchdog AudioRecord: при серии нулевых/ошибочных чтений > 1.5 с автоматически переоткрывает запись;
- * — Автообновление PARTIAL_WAKE_LOCK каждые 30 минут — работает стабильно часами при выключенном экране;
- * — Строго Android 14/15/16+ (API 34+) compliant foregroundServiceType + тихое уведомление с кнопкой «Стоп».
+ * Автономное нативное ядро Grisard LED v1.6.0:
+ * — Единственный владелец NativeBleController (BluetoothGatt) на всё приложение;
+ * — Автономная фоновая Музыка в Java (Visualizer(0) / AudioPlaybackCapture / AudioRecord ->
+ *   NativeBeatDetector -> прямой BLE-поток), работает часами при выключенном экране и замороженном WebView;
+ * — Автономная фоновая Динамика в Java (20 Гц, все 7 алгоритмов из LedProtocolCodec);
+ * — Автономный циркадный движок (Засыпание / Рассвет) и ночной будильник (ACTION_ALARM_FIRE:
+ *   до 6 попыток реконнекта BLE -> плавное 2-минутное затухание -> тройное power:false);
+ * — Быстрая плитка шторки Android (ACTION_QUICK_TOGGLE_POWER);
+ * — Watchdog Visualizer(0) (2.5 с) и AudioRecord (1.5 с) + автопродление PARTIAL_WAKE_LOCK каждые 30 мин.
  */
 public class LedBackgroundService extends Service {
 
+    // Старые действия (совместимость с SystemAudioPlugin)
     public static final String ACTION_START_AUDIO = "app.grisard.led.action.START_AUDIO";
     public static final String ACTION_RESTART_AUDIO = "app.grisard.led.action.RESTART_AUDIO";
     public static final String ACTION_STOP_AUDIO = "app.grisard.led.action.STOP_AUDIO";
@@ -55,6 +56,16 @@ public class LedBackgroundService extends Service {
     public static final String ACTION_STOP_KEEP_ALIVE = "app.grisard.led.action.STOP_KEEP_ALIVE";
     public static final String ACTION_STOP_ALL = "app.grisard.led.action.STOP_ALL";
     public static final String ACTION_STOP_FROM_NOTIFICATION = "app.grisard.led.action.STOP_FROM_NOTIFICATION";
+
+    // Новые автономные действия v1.6.0
+    public static final String ACTION_START_NATIVE_MUSIC = "app.grisard.led.action.START_NATIVE_MUSIC";
+    public static final String ACTION_STOP_NATIVE_MUSIC = "app.grisard.led.action.STOP_NATIVE_MUSIC";
+    public static final String ACTION_START_NATIVE_DYNAMIC = "app.grisard.led.action.START_NATIVE_DYNAMIC";
+    public static final String ACTION_STOP_NATIVE_DYNAMIC = "app.grisard.led.action.STOP_NATIVE_DYNAMIC";
+    public static final String ACTION_START_NATIVE_CIRCADIAN = "app.grisard.led.action.START_NATIVE_CIRCADIAN";
+    public static final String ACTION_STOP_NATIVE_CIRCADIAN = "app.grisard.led.action.STOP_NATIVE_CIRCADIAN";
+    public static final String ACTION_ALARM_FIRE = "app.grisard.led.action.ALARM_FIRE";
+    public static final String ACTION_QUICK_TOGGLE_POWER = "app.grisard.led.action.QUICK_TOGGLE_POWER";
 
     public static final String EXTRA_AUDIO_MODE = "audioMode";
     public static final String EXTRA_RESULT_CODE = "resultCode";
@@ -79,41 +90,259 @@ public class LedBackgroundService extends Service {
     private static final int SAMPLE_RATE = 44100;
     private static final int CHUNK_SAMPLES = 1024;
     private static final long MIN_AUDIO_EMIT_MS = 34L; // ~29 Гц
-    private static final long WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L; // 6 ч, продлевается каждые 30 мин
+    private static final long UI_TELEMETRY_INTERVAL_MS = 48L; // ~20 Гц только при открытом UI
+    private static final long WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L;
     private static final long WAKE_LOCK_RENEW_MS = 30L * 60L * 1000L;
     private static final long VISUALIZER_STALL_MS = 2500L;
     private static final long VISUALIZER_RESTART_COOLDOWN_MS = 3200L;
     private static final long RECORD_STALL_MS = 1500L;
     private static final double NON_ZERO_EPS = 0.008;
+    private static final long SILENCE_THRESHOLD_MS = 3200L;
 
-    // 3 частотные группы фильтров Гёрцеля: суб-бас (35–140 Гц), голос (180–2600 Гц), верха (2600–8000 Гц)
     private static final double[] BASS_FREQS_HZ = new double[] { 48.0, 74.0, 105.0, 138.0 };
     private static final double[] VOICE_FREQS_HZ = new double[] { 220.0, 460.0, 920.0, 1650.0, 2400.0 };
     private static final double[] HIGH_FREQS_HZ = new double[] { 3200.0, 5000.0, 7200.0 };
 
+    // Совместимость со старым SystemAudioPlugin
     public interface ServiceCallbacks {
-        void onAudioFrame(
-            double bassEnergy,
-            double voiceEnergy,
-            double highEnergy,
-            double broadband,
-            String tier
-        );
+        void onAudioFrame(double bassEnergy, double voiceEnergy, double highEnergy, double broadband, String tier);
         void onAudioHealth(String status, int restarts);
         void onAudioStopped(@Nullable String reason);
         void onBackgroundTick(String mode, long timestampMs);
         void onStoppedByUser();
     }
 
-    private static volatile ServiceCallbacks callbacks;
+    // Новые колбэки для NativeLedPlugin v1.6.0
+    public interface NativeCallbacks {
+        void onAudioTelemetry(
+            double level,
+            double bass,
+            double threshold,
+            double envelope,
+            boolean isBeat,
+            int r,
+            int g,
+            int b,
+            int brightness,
+            String musicMode,
+            String tier,
+            boolean silent
+        );
+        void onAudioHealth(String status, int restarts);
+        void onAudioStopped(@Nullable String reason);
+        void onDynamicFrame(int r, int g, int b, int brightness, int activeIndex);
+        void onCircadianFrame(String kind, double progress, int remainingMinutes, int r, int g, int b, int brightness, boolean completed);
+        void onPowerChanged(boolean on, String source);
+        void onAlarmCompleted(String kind, boolean power);
+        void onStoppedByUser();
+    }
+
+    private static volatile NativeBleController sharedBle;
+    private static volatile ServiceCallbacks legacyCallbacks;
+    private static volatile NativeCallbacks nativeCallbacks;
     private static volatile boolean serviceActive = false;
+    private static volatile boolean uiVisible = true;
+    private static volatile String activeEngineName = "none"; // none | music | dynamic | circadian | alarm
+    private static volatile String sharedAudioTier = AUDIO_NONE;
+    private static volatile String sharedAudioHealth = "active";
+    private static volatile int sharedAudioRestarts = 0;
+
+    // Общие потокобезопасные параметры автономных движков (обновляются мгновенно из NativeLedPlugin!)
+    private static final Object ENGINE_LOCK = new Object();
+    private static volatile boolean nativeMusicAutonomous = false;
+    private static volatile String musicMode = "pulse"; // pulse | rhythm | flow
+    private static volatile int musicBaseR = 245;
+    private static volatile int musicBaseG = 146;
+    private static volatile int musicBaseB = 64;
+    private static volatile int musicBaseBrightness = 82;
+    private static volatile int musicFloorPct = 22;
+    private static volatile int[][] musicPalette = new int[][] {
+        { 255, 138, 60 },
+        { 255, 92, 92 },
+        { 255, 196, 94 },
+        { 216, 128, 255 },
+    };
+    private static volatile int musicPaletteIndex = 0;
+    private static volatile int musicCurrentR = 245;
+    private static volatile int musicCurrentG = 146;
+    private static volatile int musicCurrentB = 64;
+    private static volatile int musicCurrentBr = 82;
+    private static final NativeBeatDetector sharedBeatDetector = new NativeBeatDetector();
+
+    // Параметры автономной 7-алгоритмовой Динамики
+    private static volatile int[][] dynColors = new int[][] {
+        { 245, 146, 64 },
+        { 92, 168, 255 },
+    };
+    private static volatile String dynStyle = "crossfade";
+    private static volatile double dynStepSeconds = 4.0;
+    private static volatile int dynDepthPct = 70;
+    private static volatile int dynBrightness = 82;
+    private static volatile String dynLabel = "Динамика";
+
+    // Параметры автономного Циркадного режима
+    private static volatile String circadianKind = "sleep";
+    private static volatile long circadianDurationMs = 20L * 60L * 1000L;
+    private static volatile int circadianStartBr = 70;
+
+    public static synchronized NativeBleController getBleController(Context ctx) {
+        if (sharedBle == null) {
+            sharedBle = new NativeBleController(ctx.getApplicationContext());
+        }
+        return sharedBle;
+    }
 
     public static void setCallbacks(@Nullable ServiceCallbacks cb) {
-        callbacks = cb;
+        legacyCallbacks = cb;
+    }
+
+    public static void setNativeCallbacks(@Nullable NativeCallbacks cb) {
+        nativeCallbacks = cb;
+    }
+
+    public static void setUiVisible(boolean visible) {
+        uiVisible = visible;
     }
 
     public static boolean isRunning() {
         return serviceActive;
+    }
+
+    public static String getActiveEngineName() {
+        return activeEngineName;
+    }
+
+    public static String getSharedAudioTier() {
+        return sharedAudioTier;
+    }
+
+    public static String getSharedAudioHealth() {
+        return sharedAudioHealth;
+    }
+
+    public static int getSharedAudioRestarts() {
+        return sharedAudioRestarts;
+    }
+
+    public static void configureNativeMusic(
+        String mode,
+        int sensitivity,
+        String focus,
+        int punch,
+        int floorPct,
+        int cooldownMs,
+        int r,
+        int g,
+        int b,
+        int baseBrightness,
+        @Nullable int[][] palette
+    ) {
+        synchronized (ENGINE_LOCK) {
+            if (mode != null && !mode.isEmpty()) musicMode = mode;
+            musicFloorPct = Math.max(0, Math.min(70, floorPct));
+            musicBaseR = LedProtocolCodec.clampByte(r);
+            musicBaseG = LedProtocolCodec.clampByte(g);
+            musicBaseB = LedProtocolCodec.clampByte(b);
+            musicBaseBrightness = LedProtocolCodec.clampPercent(baseBrightness, 1, 100);
+            if (!"rhythm".equals(musicMode)) {
+                musicCurrentR = musicBaseR;
+                musicCurrentG = musicBaseG;
+                musicCurrentB = musicBaseB;
+            }
+            if (palette != null && palette.length > 0) {
+                musicPalette = palette;
+                musicPaletteIndex = musicPaletteIndex % palette.length;
+            }
+            sharedBeatDetector.setParams(sensitivity, focus, punch, cooldownMs);
+        }
+    }
+
+    public static void updateNativeMusicTuning(
+        @Nullable String mode,
+        @Nullable Integer sensitivity,
+        @Nullable String focus,
+        @Nullable Integer punch,
+        @Nullable Integer floorPct,
+        @Nullable Integer cooldownMs,
+        @Nullable Integer baseBrightness,
+        @Nullable int[][] palette
+    ) {
+        synchronized (ENGINE_LOCK) {
+            if (mode != null && !mode.isEmpty()) {
+                musicMode = mode;
+                if (!"rhythm".equals(mode)) {
+                    musicCurrentR = musicBaseR;
+                    musicCurrentG = musicBaseG;
+                    musicCurrentB = musicBaseB;
+                }
+            }
+            if (floorPct != null) musicFloorPct = Math.max(0, Math.min(70, floorPct));
+            if (baseBrightness != null) musicBaseBrightness = LedProtocolCodec.clampPercent(baseBrightness, 1, 100);
+            if (palette != null && palette.length > 0) {
+                musicPalette = palette;
+                musicPaletteIndex = musicPaletteIndex % palette.length;
+            }
+            sharedBeatDetector.setParams(
+                sensitivity != null ? sensitivity : sharedBeatDetector.getSensitivity(),
+                focus != null ? focus : sharedBeatDetector.getFocus(),
+                punch != null ? punch : sharedBeatDetector.getPunch(),
+                cooldownMs != null ? cooldownMs : sharedBeatDetector.getCooldownMs()
+            );
+        }
+    }
+
+    /**
+     * Мгновенное и железобетонное обновление цвета RGB-круга прямо во время Музыки:
+     * 1) Синхронно обновляет базовый цвет и (при необходимости) переключает rhythm -> pulse;
+     * 2) Шлёт цвет через ПРИОРИТЕТНЫЙ слот BLE — аудиокадр яркости его никогда не перетрёт.
+     */
+    public static void setNativeMusicColorImmediate(Context ctx, int r, int g, int b, boolean forcePulse) {
+        int cr = LedProtocolCodec.clampByte(r);
+        int cg = LedProtocolCodec.clampByte(g);
+        int cb = LedProtocolCodec.clampByte(b);
+        int brToSend;
+        synchronized (ENGINE_LOCK) {
+            musicBaseR = cr;
+            musicBaseG = cg;
+            musicBaseB = cb;
+            musicCurrentR = cr;
+            musicCurrentG = cg;
+            musicCurrentB = cb;
+            if (forcePulse && "rhythm".equals(musicMode)) {
+                musicMode = "pulse";
+            }
+            brToSend = Math.max(1, musicCurrentBr > 0 ? musicCurrentBr : musicBaseBrightness);
+        }
+        NativeBleController ble = getBleController(ctx);
+        ble.sendColorPriority(cr, cg, cb, brToSend);
+    }
+
+    public static void configureNativeDynamic(
+        int[][] colors,
+        String style,
+        double stepSeconds,
+        int depthPct,
+        int brightness,
+        @Nullable String label
+    ) {
+        synchronized (ENGINE_LOCK) {
+            if (colors != null && colors.length > 0) {
+                dynColors = colors;
+            }
+            if (style != null && !style.isEmpty()) dynStyle = style;
+            dynStepSeconds = Math.max(0.25, Math.min(15.0, stepSeconds));
+            dynDepthPct = Math.max(0, Math.min(100, depthPct));
+            dynBrightness = Math.max(1, Math.min(100, brightness));
+            if (label != null && !label.isEmpty()) dynLabel = label;
+        }
+    }
+
+    public static void configureNativeCircadian(String kind, int durationMin, int startBrightness) {
+        synchronized (ENGINE_LOCK) {
+            circadianKind = "sunrise".equals(kind) ? "sunrise" : "sleep";
+            circadianDurationMs = Math.max(1L, Math.min(60L, durationMin)) * 60L * 1000L;
+            circadianStartBr = Math.max(5, Math.min(100, startBrightness));
+        }
     }
 
     public static boolean canStartForegroundFor(Context ctx, String audioMode, String keepAliveMode) {
@@ -178,17 +407,24 @@ public class LedBackgroundService extends Service {
 
     private ScheduledExecutorService tickExecutor;
     private ScheduledFuture<?> tickFuture;
+    private ScheduledExecutorService dynamicExecutor;
+    private ScheduledFuture<?> dynamicFuture;
+    private ScheduledFuture<?> circadianFuture;
     private ScheduledExecutorService watchdogExecutor;
     private ScheduledFuture<?> watchdogFuture;
+    private ScheduledExecutorService workerExecutor;
 
     private PowerManager.WakeLock wakeLock;
     private long lastWakeLockRenewMs = 0L;
     private boolean foregroundPromoted = false;
 
-    // Watchdog-телеметрия аудиопотока
     private volatile long lastAudioCallbackMs = 0L;
     private volatile long lastNonZeroAudioMs = 0L;
     private volatile long lastAudioRestartMs = 0L;
+    private volatile long lastTelemetryEmitMs = 0L;
+    private volatile long lastDynamicUiEmitMs = 0L;
+    private volatile long dynamicStartedAtMs = 0L;
+    private volatile long circadianStartedAtMs = 0L;
     private volatile int audioRestartCount = 0;
     private volatile String lastHealthStatus = "active";
 
@@ -216,23 +452,50 @@ public class LedBackgroundService extends Service {
             return START_NOT_STICKY;
         }
 
-        if (ACTION_STOP_AUDIO.equals(action)) {
+        if (ACTION_QUICK_TOGGLE_POWER.equals(action)) {
+            boolean nextPower = intent.getBooleanExtra("power", !LedNativePrefs.getPower(this));
+            handleQuickTileToggle(nextPower);
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_ALARM_FIRE.equals(action)) {
+            String kind = intent.getStringExtra(LedAlarmScheduler.EXTRA_ALARM_KIND);
+            boolean softFade = intent.getBooleanExtra(LedAlarmScheduler.EXTRA_SOFT_FADE, true);
+            long targetEndMs = intent.getLongExtra(LedAlarmScheduler.EXTRA_TARGET_END_MS, System.currentTimeMillis());
+            int durationMin = intent.getIntExtra(LedAlarmScheduler.EXTRA_DURATION_MIN, 20);
+            handleAlarmFire(kind != null ? kind : "sleep_timer", softFade, targetEndMs, durationMin);
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_STOP_NATIVE_MUSIC.equals(action) || ACTION_STOP_AUDIO.equals(action)) {
+            nativeMusicAutonomous = false;
             stopAudioInternal(null);
-            if (KEEP_NONE.equals(currentKeepAliveMode)) {
-                stopEverythingAndSelf(false, null);
-            } else {
-                promoteOrUpdateForeground();
-            }
+            getBleController(this).setStreamActive(isAnyStreamActive());
+            refreshActiveEngineName();
+            finishIfIdle();
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_STOP_NATIVE_DYNAMIC.equals(action)) {
+            stopNativeDynamicInternal();
+            getBleController(this).setStreamActive(isAnyStreamActive());
+            refreshActiveEngineName();
+            finishIfIdle();
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_STOP_NATIVE_CIRCADIAN.equals(action)) {
+            stopNativeCircadianInternal();
+            getBleController(this).setStreamActive(isAnyStreamActive());
+            refreshActiveEngineName();
+            finishIfIdle();
             return START_NOT_STICKY;
         }
 
         if (ACTION_STOP_KEEP_ALIVE.equals(action)) {
             stopKeepAliveInternal();
-            if (AUDIO_NONE.equals(currentAudioMode)) {
-                stopEverythingAndSelf(false, null);
-            } else {
-                promoteOrUpdateForeground();
-            }
+            refreshActiveEngineName();
+            finishIfIdle();
             return START_NOT_STICKY;
         }
 
@@ -245,45 +508,63 @@ public class LedBackgroundService extends Service {
             return START_NOT_STICKY;
         }
 
-        if (ACTION_START_AUDIO.equals(action)) {
+        if (ACTION_START_NATIVE_MUSIC.equals(action)) {
+            stopNativeDynamicInternal();
+            stopNativeCircadianInternal();
+            stopKeepAliveInternal();
+            nativeMusicAutonomous = true;
+            sharedBeatDetector.reset();
+
             String requestedMode = intent.getStringExtra(EXTRA_AUDIO_MODE);
             if (requestedMode == null) requestedMode = AUDIO_VISUALIZER;
+            startAudioFlow(requestedMode, intent);
+            return START_NOT_STICKY;
+        }
 
+        if (ACTION_START_AUDIO.equals(action)) {
+            nativeMusicAutonomous = false;
+            String requestedMode = intent.getStringExtra(EXTRA_AUDIO_MODE);
+            if (requestedMode == null) requestedMode = AUDIO_VISUALIZER;
+            startAudioFlow(requestedMode, intent);
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_START_NATIVE_DYNAMIC.equals(action)) {
+            nativeMusicAutonomous = false;
             stopAudioInternal(null);
-            currentAudioMode = requestedMode;
+            stopNativeCircadianInternal();
+            stopKeepAliveInternal();
+            currentKeepAliveMode = KEEP_DYNAMIC;
+            currentKeepAliveLabel = dynLabel;
 
             if (!promoteOrUpdateForeground()) {
-                currentAudioMode = AUDIO_NONE;
-                notifyAudioStopped("Не удалось запустить фоновый сервис аудио.");
-                if (KEEP_NONE.equals(currentKeepAliveMode)) {
-                    stopEverythingAndSelf(false, null);
-                }
-                return START_NOT_STICKY;
+                // Даже без FGS (редкий случай отсутствия прав) запустим тикер пока жива Activity
+                acquireWakeLock();
+            } else {
+                acquireWakeLock();
             }
 
+            serviceActive = true;
+            ensureWatchdogStarted();
+            startNativeDynamicLoop();
+            refreshActiveEngineName();
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_START_NATIVE_CIRCADIAN.equals(action)) {
+            nativeMusicAutonomous = false;
+            stopAudioInternal(null);
+            stopNativeDynamicInternal();
+            stopKeepAliveInternal();
+            currentKeepAliveMode = "sunrise".equals(circadianKind) ? KEEP_SUNRISE : KEEP_SLEEP;
+            currentKeepAliveLabel = "sunrise".equals(circadianKind) ? "Рассвет" : "Засыпание";
+
+            promoteOrUpdateForeground();
             acquireWakeLock();
             serviceActive = true;
-            long now = System.currentTimeMillis();
-            lastAudioCallbackMs = now;
-            lastNonZeroAudioMs = now;
-            emitHealthIfChanged("active");
             ensureWatchdogStarted();
-
-            if (AUDIO_VISUALIZER.equals(requestedMode)) {
-                startVisualizerInternal();
-            } else if (AUDIO_MICROPHONE.equals(requestedMode)) {
-                startMicrophoneInternal();
-            } else if (AUDIO_PLAYBACK_CAPTURE.equals(requestedMode)) {
-                int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
-                Intent resultData = getParcelableIntent(intent, EXTRA_RESULT_DATA);
-                if (resultCode != Activity.RESULT_OK || resultData == null) {
-                    currentAudioMode = AUDIO_NONE;
-                    notifyAudioStopped("Захват звука устройства отменён пользователем.");
-                    finishIfIdle();
-                    return START_NOT_STICKY;
-                }
-                startPlaybackCaptureInternal(resultCode, resultData);
-            }
+            startNativeCircadianLoop();
+            refreshActiveEngineName();
             return START_NOT_STICKY;
         }
 
@@ -298,9 +579,7 @@ public class LedBackgroundService extends Service {
 
             if (!promoteOrUpdateForeground()) {
                 currentKeepAliveMode = KEEP_NONE;
-                if (AUDIO_NONE.equals(currentAudioMode)) {
-                    stopEverythingAndSelf(false, null);
-                }
+                finishIfIdle();
                 return START_NOT_STICKY;
             }
 
@@ -308,10 +587,514 @@ public class LedBackgroundService extends Service {
             serviceActive = true;
             ensureWatchdogStarted();
             startKeepAliveTicker();
+            refreshActiveEngineName();
             return START_NOT_STICKY;
         }
 
         return START_NOT_STICKY;
+    }
+
+    private void startAudioFlow(String requestedMode, Intent intent) {
+        stopAudioInternal(null);
+        currentAudioMode = requestedMode;
+        sharedAudioTier = requestedMode;
+
+        if (!promoteOrUpdateForeground()) {
+            currentAudioMode = AUDIO_NONE;
+            sharedAudioTier = AUDIO_NONE;
+            nativeMusicAutonomous = false;
+            notifyAudioStopped("Не удалось запустить фоновый сервис аудио.");
+            finishIfIdle();
+            return;
+        }
+
+        acquireWakeLock();
+        serviceActive = true;
+        long now = System.currentTimeMillis();
+        lastAudioCallbackMs = now;
+        lastNonZeroAudioMs = now;
+        emitHealthIfChanged("active");
+        ensureWatchdogStarted();
+
+        NativeBleController ble = getBleController(this);
+        if (nativeMusicAutonomous) {
+            ble.setStreamActive(true);
+            ble.resetStreamDeadband();
+            // Сразу отправим базовый цвет, чтобы лента мгновенно приняла выбранный оттенок
+            ble.sendColorPriority(musicBaseR, musicBaseG, musicBaseB, musicBaseBrightness);
+        }
+
+        if (AUDIO_VISUALIZER.equals(requestedMode)) {
+            startVisualizerInternal();
+        } else if (AUDIO_MICROPHONE.equals(requestedMode)) {
+            startMicrophoneInternal();
+        } else if (AUDIO_PLAYBACK_CAPTURE.equals(requestedMode)) {
+            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+            Intent resultData = getParcelableIntent(intent, EXTRA_RESULT_DATA);
+            if (resultCode != Activity.RESULT_OK || resultData == null) {
+                currentAudioMode = AUDIO_NONE;
+                sharedAudioTier = AUDIO_NONE;
+                nativeMusicAutonomous = false;
+                notifyAudioStopped("Захват звука устройства отменён пользователем.");
+                finishIfIdle();
+                return;
+            }
+            startPlaybackCaptureInternal(resultCode, resultData);
+        }
+        refreshActiveEngineName();
+    }
+
+    // ==================== АВТОНОМНАЯ ОБРАБОТКА АУДИО-КАДРА В JAVA ====================
+
+    private void handleRawAudioBands(
+        double bassEnergy,
+        double voiceEnergy,
+        double highEnergy,
+        double broadband,
+        String tier
+    ) {
+        long now = System.currentTimeMillis();
+
+        // Обратная совместимость со старым SystemAudioPlugin (если кто-то его слушает)
+        ServiceCallbacks legacy = legacyCallbacks;
+        if (legacy != null && !nativeMusicAutonomous) {
+            legacy.onAudioFrame(bassEnergy, voiceEnergy, highEnergy, broadband, tier);
+        }
+
+        if (!nativeMusicAutonomous) return;
+
+        boolean isMic = AUDIO_MICROPHONE.equals(tier);
+        NativeBeatDetector.Output out = sharedBeatDetector.processBands(
+            bassEnergy,
+            voiceEnergy,
+            highEnergy,
+            broadband,
+            isMic,
+            now
+        );
+
+        int sendR;
+        int sendG;
+        int sendB;
+        int sendBr;
+        boolean includeColor;
+        String activeMode;
+
+        synchronized (ENGINE_LOCK) {
+            activeMode = musicMode;
+            int maxBr = Math.max(8, musicBaseBrightness);
+            int minBr = Math.min(maxBr - 4, Math.max(0, Math.round((maxBr * musicFloorPct) / 100.0f)));
+            double punchCurve = 0.72 + (sharedBeatDetector.getPunch() / 100.0) * 0.88;
+
+            if ("rhythm".equals(activeMode)) {
+                if (out.isBeat && musicPalette != null && musicPalette.length > 0) {
+                    musicPaletteIndex = (musicPaletteIndex + 1) % musicPalette.length;
+                    int[] nextC = musicPalette[musicPaletteIndex];
+                    musicCurrentR = nextC[0];
+                    musicCurrentG = nextC[1];
+                    musicCurrentB = nextC[2];
+                    includeColor = true;
+                } else {
+                    includeColor = false;
+                }
+                double shaped = Math.pow(Math.max(0.0, Math.min(1.0, out.envelope)), punchCurve);
+                sendBr = LedProtocolCodec.clampPercent(minBr + (maxBr - minBr) * shaped, 0, 100);
+                sendR = musicCurrentR;
+                sendG = musicCurrentG;
+                sendB = musicCurrentB;
+            } else if ("flow".equals(activeMode)) {
+                sendR = musicBaseR;
+                sendG = musicBaseG;
+                sendB = musicBaseB;
+                musicCurrentR = sendR;
+                musicCurrentG = sendG;
+                musicCurrentB = sendB;
+                double flowCurve = Math.pow(Math.max(0.0, Math.min(1.0, out.level)), 0.85);
+                sendBr = LedProtocolCodec.clampPercent(minBr + (maxBr - minBr) * flowCurve, 0, 100);
+                includeColor = false;
+            } else {
+                // 'pulse'
+                sendR = musicBaseR;
+                sendG = musicBaseG;
+                sendB = musicBaseB;
+                musicCurrentR = sendR;
+                musicCurrentG = sendG;
+                musicCurrentB = sendB;
+                double shaped = Math.pow(Math.max(0.0, Math.min(1.0, out.envelope)), punchCurve);
+                sendBr = LedProtocolCodec.clampPercent(minBr + (maxBr - minBr) * shaped, 0, 100);
+                includeColor = false;
+            }
+            musicCurrentBr = sendBr;
+        }
+
+        // Отправляем напрямую в BluetoothGatt без WebView!
+        NativeBleController ble = getBleController(this);
+        ble.sendStreamFrame(sendR, sendG, sendB, sendBr, includeColor, out.isBeat && includeColor);
+
+        // В JS отправляем телеметрию ТОЛЬКО когда экран/приложение открыто (~20 Гц)
+        NativeCallbacks ncb = nativeCallbacks;
+        if (ncb != null && uiVisible && (now - lastTelemetryEmitMs >= UI_TELEMETRY_INTERVAL_MS || out.isBeat)) {
+            lastTelemetryEmitMs = now;
+            boolean silent = (now - lastNonZeroAudioMs) >= SILENCE_THRESHOLD_MS;
+            ncb.onAudioTelemetry(
+                out.level,
+                out.bassEnergy,
+                out.threshold,
+                out.envelope,
+                out.isBeat,
+                sendR,
+                sendG,
+                sendB,
+                sendBr,
+                activeMode,
+                tier,
+                silent
+            );
+        }
+    }
+
+    // ==================== АВТОНОМНАЯ ДИНАМИКА В JAVA (20 ГЦ, 7 АЛГОРИТМОВ) ====================
+
+    private void startNativeDynamicLoop() {
+        stopNativeDynamicInternal();
+        if (dynamicExecutor == null || dynamicExecutor.isShutdown()) {
+            dynamicExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "GrisardNativeDynamic");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        dynamicStartedAtMs = System.currentTimeMillis();
+        NativeBleController ble = getBleController(this);
+        ble.setStreamActive(true);
+        ble.resetStreamDeadband();
+
+        dynamicFuture = dynamicExecutor.scheduleAtFixedRate(
+            () -> {
+                try {
+                    long now = System.currentTimeMillis();
+                    long elapsed = Math.max(0L, now - dynamicStartedAtMs);
+                    int[][] colors;
+                    String style;
+                    double stepSec;
+                    int depth;
+                    int br;
+                    synchronized (ENGINE_LOCK) {
+                        colors = dynColors;
+                        style = dynStyle;
+                        stepSec = dynStepSeconds;
+                        depth = dynDepthPct;
+                        br = dynBrightness;
+                    }
+                    LedProtocolCodec.DynamicSample sample = LedProtocolCodec.sampleDynamicFrame(
+                        colors,
+                        style,
+                        stepSec,
+                        depth,
+                        elapsed,
+                        br
+                    );
+                    getBleController(this).sendStreamFrame(
+                        sample.r,
+                        sample.g,
+                        sample.b,
+                        sample.brightness,
+                        true,
+                        false
+                    );
+
+                    NativeCallbacks ncb = nativeCallbacks;
+                    if (ncb != null && uiVisible && (now - lastDynamicUiEmitMs >= 80L)) {
+                        lastDynamicUiEmitMs = now;
+                        ncb.onDynamicFrame(sample.r, sample.g, sample.b, sample.brightness, sample.activeIndex);
+                    }
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            },
+            0L,
+            52L,
+            TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void stopNativeDynamicInternal() {
+        if (dynamicFuture != null) {
+            dynamicFuture.cancel(false);
+            dynamicFuture = null;
+        }
+        if (KEEP_DYNAMIC.equals(currentKeepAliveMode)) {
+            currentKeepAliveMode = KEEP_NONE;
+            currentKeepAliveLabel = null;
+        }
+    }
+
+    // ==================== АВТОНОМНЫЙ ЦИРКАДНЫЙ ДВИЖОК (ЗАСЫПАНИЕ / РАССВЕТ) ====================
+
+    private void startNativeCircadianLoop() {
+        stopNativeCircadianInternal();
+        if (dynamicExecutor == null || dynamicExecutor.isShutdown()) {
+            dynamicExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "GrisardNativeDynamic");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        circadianStartedAtMs = System.currentTimeMillis();
+        NativeBleController ble = getBleController(this);
+        ble.setStreamActive(true);
+        ble.resetStreamDeadband();
+
+        circadianFuture = dynamicExecutor.scheduleAtFixedRate(
+            () -> {
+                try {
+                    long now = System.currentTimeMillis();
+                    String kind;
+                    long durMs;
+                    int startBr;
+                    synchronized (ENGINE_LOCK) {
+                        kind = circadianKind;
+                        durMs = circadianDurationMs;
+                        startBr = circadianStartBr;
+                    }
+                    double progress = Math.max(0.0, Math.min(1.0, (double) (now - circadianStartedAtMs) / (double) Math.max(1000L, durMs)));
+                    int remMin = (int) Math.ceil(Math.max(0L, durMs - (now - circadianStartedAtMs)) / 60000.0);
+                    LedProtocolCodec.DynamicSample sample = LedProtocolCodec.sampleCircadianFrame(kind, progress, startBr);
+
+                    if (progress >= 1.0) {
+                        stopNativeCircadianInternal();
+                        if ("sleep".equals(kind)) {
+                            ble.sendPowerOffTripleBlocking();
+                            LedQuickTileService.requestTileRefresh(this);
+                            NativeCallbacks ncb = nativeCallbacks;
+                            if (ncb != null) {
+                                ncb.onCircadianFrame(kind, 1.0, 0, sample.r, sample.g, sample.b, 0, true);
+                                ncb.onPowerChanged(false, "circadian_sleep");
+                            }
+                        } else {
+                            ble.sendColorPriority(sample.r, sample.g, sample.b, sample.brightness);
+                            ble.sendBrightnessPriority(sample.r, sample.g, sample.b, sample.brightness);
+                            NativeCallbacks ncb = nativeCallbacks;
+                            if (ncb != null) {
+                                ncb.onCircadianFrame(kind, 1.0, 0, sample.r, sample.g, sample.b, sample.brightness, true);
+                            }
+                        }
+                        ble.setStreamActive(isAnyStreamActive());
+                        refreshActiveEngineName();
+                        finishIfIdle();
+                        return;
+                    }
+
+                    ble.sendStreamFrame(sample.r, sample.g, sample.b, sample.brightness, true, false);
+                    NativeCallbacks ncb = nativeCallbacks;
+                    if (ncb != null && uiVisible) {
+                        ncb.onCircadianFrame(kind, progress, remMin, sample.r, sample.g, sample.b, sample.brightness, false);
+                    }
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            },
+            0L,
+            2000L,
+            TimeUnit.MILLISECONDS
+        );
+    }
+
+    private void stopNativeCircadianInternal() {
+        if (circadianFuture != null) {
+            circadianFuture.cancel(false);
+            circadianFuture = null;
+        }
+        if (KEEP_SLEEP.equals(currentKeepAliveMode) || KEEP_SUNRISE.equals(currentKeepAliveMode)) {
+            currentKeepAliveMode = KEEP_NONE;
+            currentKeepAliveLabel = null;
+        }
+    }
+
+    // ==================== НОЧНОЙ БУДИЛЬНИК И БЫСТРАЯ ПЛИТКА ====================
+
+    private void ensureWorkerExecutor() {
+        if (workerExecutor == null || workerExecutor.isShutdown()) {
+            workerExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "GrisardNativeWorker");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+    }
+
+    private void handleAlarmFire(String kind, boolean softFade, long targetEndMs, int durationMin) {
+        currentKeepAliveMode = KEEP_TIMER;
+        currentKeepAliveLabel = "schedule_sunrise".equals(kind) ? "Рассвет по расписанию" : "Выключение ленты";
+        promoteOrUpdateForeground();
+        acquireWakeLock();
+        serviceActive = true;
+        activeEngineName = "alarm";
+
+        ensureWorkerExecutor();
+        workerExecutor.execute(() -> {
+            try {
+                NativeBleController ble = getBleController(this);
+                ble.reloadConfigFromPrefs();
+
+                if ("schedule_sunrise".equals(kind)) {
+                    boolean connected = ble.ensureConnectedBlocking(6, 1500L);
+                    if (connected) {
+                        ble.sendPower(true);
+                        LedQuickTileService.requestTileRefresh(this);
+                        NativeCallbacks ncb = nativeCallbacks;
+                        if (ncb != null) ncb.onPowerChanged(true, "schedule_sunrise");
+                        configureNativeCircadian("sunrise", durationMin, 85);
+                        currentKeepAliveMode = KEEP_SUNRISE;
+                        currentKeepAliveLabel = "Рассвет по расписанию";
+                        promoteOrUpdateForeground();
+                        startNativeCircadianLoop();
+                        refreshActiveEngineName();
+                    }
+                    LedAlarmScheduler.rescheduleNext(this);
+                    if (!connected) {
+                        currentKeepAliveMode = KEEP_NONE;
+                        finishIfIdle();
+                    }
+                    return;
+                }
+
+                // Ночной таймер или расписание выключения
+                nativeMusicAutonomous = false;
+                stopAudioInternal(null);
+                stopNativeDynamicInternal();
+                stopNativeCircadianInternal();
+
+                boolean connected = ble.ensureConnectedBlocking(6, 1500L);
+                if (connected) {
+                    if (softFade) {
+                        long remainingMs = Math.min(120_000L, targetEndMs - System.currentTimeMillis());
+                        if (remainingMs > 3000L) {
+                            int startBr = Math.max(8, LedNativePrefs.getLastBrightness(this));
+                            int[] rgb = LedNativePrefs.getLastColor(this);
+                            long fadeStart = System.currentTimeMillis();
+                            while (true) {
+                                long elapsed = System.currentTimeMillis() - fadeStart;
+                                if (elapsed >= remainingMs) break;
+                                double frac = Math.max(0.0, 1.0 - ((double) elapsed / (double) remainingMs));
+                                int nextBr = Math.max(1, (int) Math.round(startBr * frac));
+                                ble.sendBrightnessPriority(rgb[0], rgb[1], rgb[2], nextBr);
+                                try {
+                                    Thread.sleep(1200L);
+                                } catch (InterruptedException ie) {
+                                    Thread.currentThread().interrupt();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    // Тройной пакет выключения для 100% надёжности
+                    ble.sendPowerOffTripleBlocking();
+                    try {
+                        Thread.sleep(450L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                } else {
+                    LedNativePrefs.savePower(this, false);
+                }
+
+                if ("sleep_timer".equals(kind)) {
+                    LedNativePrefs.clearSleepTimer(this);
+                }
+                LedAlarmScheduler.rescheduleNext(this);
+                LedQuickTileService.requestTileRefresh(this);
+
+                NativeCallbacks ncb = nativeCallbacks;
+                if (ncb != null) {
+                    ncb.onPowerChanged(false, kind);
+                    ncb.onAlarmCompleted(kind, false);
+                } else if (connected) {
+                    // Если UI полностью выгружен — отпускаем GATT чтобы не тратить батарею ночью
+                    ble.disconnect();
+                }
+
+                currentKeepAliveMode = KEEP_NONE;
+                currentKeepAliveLabel = null;
+                refreshActiveEngineName();
+                finishIfIdle();
+            } catch (Exception ignored) {
+                LedAlarmScheduler.rescheduleNext(this);
+                currentKeepAliveMode = KEEP_NONE;
+                finishIfIdle();
+            }
+        });
+    }
+
+    private void handleQuickTileToggle(boolean nextPower) {
+        if (!serviceActive) {
+            currentKeepAliveMode = KEEP_TIMER;
+            currentKeepAliveLabel = nextPower ? "Включение ленты" : "Выключение ленты";
+            promoteOrUpdateForeground();
+        }
+        acquireWakeLock();
+        ensureWorkerExecutor();
+        workerExecutor.execute(() -> {
+            try {
+                NativeBleController ble = getBleController(this);
+                ble.reloadConfigFromPrefs();
+                boolean connected = ble.ensureConnectedBlocking(3, 1000L);
+                if (connected) {
+                    if (!nextPower) {
+                        nativeMusicAutonomous = false;
+                        stopAudioInternal(null);
+                        stopNativeDynamicInternal();
+                        stopNativeCircadianInternal();
+                        ble.sendPowerOffTripleBlocking();
+                    } else {
+                        ble.sendPower(true);
+                        int[] rgb = LedNativePrefs.getLastColor(this);
+                        int br = LedNativePrefs.getLastBrightness(this);
+                        try {
+                            Thread.sleep(80L);
+                        } catch (InterruptedException ignored) {}
+                        ble.sendColorPriority(rgb[0], rgb[1], rgb[2], br);
+                        try {
+                            Thread.sleep(80L);
+                        } catch (InterruptedException ignored) {}
+                        ble.sendBrightnessPriority(rgb[0], rgb[1], rgb[2], br);
+                    }
+                    try {
+                        Thread.sleep(350L);
+                    } catch (InterruptedException ignored) {}
+                }
+                LedNativePrefs.savePower(this, nextPower);
+                LedQuickTileService.requestTileRefresh(this);
+
+                NativeCallbacks ncb = nativeCallbacks;
+                if (ncb != null) {
+                    ncb.onPowerChanged(nextPower, "quick_tile");
+                }
+            } finally {
+                if (KEEP_TIMER.equals(currentKeepAliveMode) && AUDIO_NONE.equals(currentAudioMode) && dynamicFuture == null && circadianFuture == null) {
+                    currentKeepAliveMode = KEEP_NONE;
+                    currentKeepAliveLabel = null;
+                    finishIfIdle();
+                }
+            }
+        });
+    }
+
+    private boolean isAnyStreamActive() {
+        return nativeMusicAutonomous || dynamicFuture != null || circadianFuture != null;
+    }
+
+    private void refreshActiveEngineName() {
+        if (nativeMusicAutonomous && !AUDIO_NONE.equals(currentAudioMode)) {
+            activeEngineName = "music";
+        } else if (dynamicFuture != null) {
+            activeEngineName = "dynamic";
+        } else if (circadianFuture != null) {
+            activeEngineName = "circadian";
+        } else {
+            activeEngineName = "none";
+        }
     }
 
     private boolean promoteOrUpdateForeground() {
@@ -341,12 +1124,6 @@ public class LedBackgroundService extends Service {
         }
     }
 
-    /**
-     * Периодический 1 Гц watchdog:
-     * 1) Продлевает PARTIAL_WAKE_LOCK каждые 30 минут (для многочасовой работы в фоне);
-     * 2) Отслеживает залипание Visualizer(0) при активной музыке (AudioManager.isMusicActive())
-     *    или отсутствии FFT-колбэков >= 2.5 с и мягко пересоздаёт Visualizer без сброса режима.
-     */
     private void ensureWatchdogStarted() {
         if (watchdogExecutor == null || watchdogExecutor.isShutdown()) {
             watchdogExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -369,12 +1146,10 @@ public class LedBackgroundService extends Service {
         if (!serviceActive) return;
         long now = System.currentTimeMillis();
 
-        // 1. Продление WakeLock для стабильной многочасовой работы с выключенным экраном
         if (now - lastWakeLockRenewMs >= WAKE_LOCK_RENEW_MS) {
             acquireWakeLock();
         }
 
-        // 2. Watchdog Visualizer(0)
         if (AUDIO_VISUALIZER.equals(currentAudioMode)) {
             boolean noCallbacks = (now - lastAudioCallbackMs) >= VISUALIZER_STALL_MS;
             boolean musicPlaying = isSystemMusicActive();
@@ -401,6 +1176,7 @@ public class LedBackgroundService extends Service {
         if (!AUDIO_VISUALIZER.equals(currentAudioMode)) return;
         lastAudioRestartMs = System.currentTimeMillis();
         audioRestartCount += 1;
+        sharedAudioRestarts = audioRestartCount;
         emitHealthIfChanged("restarting");
 
         releaseVisualizerOnly();
@@ -417,15 +1193,21 @@ public class LedBackgroundService extends Service {
         if (!AUDIO_MICROPHONE.equals(currentAudioMode)) return;
         lastAudioRestartMs = System.currentTimeMillis();
         audioRestartCount += 1;
+        sharedAudioRestarts = audioRestartCount;
         emitHealthIfChanged("restarting");
+        boolean wasAutonomous = nativeMusicAutonomous;
         stopAudioInternal(null);
+        nativeMusicAutonomous = wasAutonomous;
         currentAudioMode = AUDIO_MICROPHONE;
+        sharedAudioTier = AUDIO_MICROPHONE;
         startMicrophoneInternal();
     }
 
     private void startVisualizerInternal() {
         if (!hasRecordAudioPermission(this)) {
             currentAudioMode = AUDIO_NONE;
+            sharedAudioTier = AUDIO_NONE;
+            nativeMusicAutonomous = false;
             notifyAudioStopped("Нет разрешения RECORD_AUDIO.");
             finishIfIdle();
             return;
@@ -433,6 +1215,8 @@ public class LedBackgroundService extends Service {
 
         if (!openVisualizer()) {
             currentAudioMode = AUDIO_NONE;
+            sharedAudioTier = AUDIO_NONE;
+            nativeMusicAutonomous = false;
             notifyAudioStopped("Не удалось запустить Visualizer(0).");
             finishIfIdle();
         }
@@ -443,14 +1227,10 @@ public class LedBackgroundService extends Service {
             if (visualizer != null) {
                 try {
                     visualizer.setEnabled(false);
-                } catch (Exception ignored) {
-                    // ignore
-                }
+                } catch (Exception ignored) {}
                 try {
                     visualizer.release();
-                } catch (Exception ignored) {
-                    // ignore
-                }
+                } catch (Exception ignored) {}
                 visualizer = null;
             }
         }
@@ -485,26 +1265,11 @@ public class LedBackgroundService extends Service {
                             double binHz = sampleRateHz / fft.length;
 
                             int bassStart = Math.max(1, (int) Math.floor(35.0 / binHz));
-                            int bassEnd = Math.min(
-                                binsCount - 1,
-                                Math.max(bassStart + 1, (int) Math.ceil(140.0 / binHz))
-                            );
-                            int voiceStart = Math.min(
-                                binsCount - 1,
-                                Math.max(bassEnd + 1, (int) Math.floor(180.0 / binHz))
-                            );
-                            int voiceEnd = Math.min(
-                                binsCount - 1,
-                                Math.max(voiceStart + 1, (int) Math.ceil(2600.0 / binHz))
-                            );
-                            int highStart = Math.min(
-                                binsCount - 1,
-                                Math.max(voiceEnd + 1, (int) Math.floor(2600.0 / binHz))
-                            );
-                            int highEnd = Math.min(
-                                binsCount - 1,
-                                Math.max(highStart + 1, (int) Math.ceil(8000.0 / binHz))
-                            );
+                            int bassEnd = Math.min(binsCount - 1, Math.max(bassStart + 1, (int) Math.ceil(140.0 / binHz)));
+                            int voiceStart = Math.min(binsCount - 1, Math.max(bassEnd + 1, (int) Math.floor(180.0 / binHz)));
+                            int voiceEnd = Math.min(binsCount - 1, Math.max(voiceStart + 1, (int) Math.ceil(2600.0 / binHz)));
+                            int highStart = Math.min(binsCount - 1, Math.max(voiceEnd + 1, (int) Math.floor(2600.0 / binHz)));
+                            int highEnd = Math.min(binsCount - 1, Math.max(highStart + 1, (int) Math.ceil(8000.0 / binHz)));
 
                             double bassSum = 0.0;
                             double bassWeights = 0.0;
@@ -555,16 +1320,7 @@ public class LedBackgroundService extends Service {
                                 emitHealthIfChanged("active");
                             }
 
-                            ServiceCallbacks cb = callbacks;
-                            if (cb != null) {
-                                cb.onAudioFrame(
-                                    bassEnergy,
-                                    voiceEnergy,
-                                    highEnergy,
-                                    broadband,
-                                    AUDIO_VISUALIZER
-                                );
-                            }
+                            handleRawAudioBands(bassEnergy, voiceEnergy, highEnergy, broadband, AUDIO_VISUALIZER);
                         }
                     },
                     rateMilliHz,
@@ -615,9 +1371,7 @@ public class LedBackgroundService extends Service {
                     return candidate;
                 }
                 candidate.release();
-            } catch (Exception ignored) {
-                // пробуем следующий источник
-            }
+            } catch (Exception ignored) {}
         }
         return null;
     }
@@ -656,15 +1410,15 @@ public class LedBackgroundService extends Service {
                 return rec;
             }
             rec.release();
-        } catch (Exception ignored) {
-            // ignore
-        }
+        } catch (Exception ignored) {}
         return null;
     }
 
     private void startMicrophoneInternal() {
         if (!hasRecordAudioPermission(this)) {
             currentAudioMode = AUDIO_NONE;
+            sharedAudioTier = AUDIO_NONE;
+            nativeMusicAutonomous = false;
             notifyAudioStopped("Нет разрешения RECORD_AUDIO для микрофона.");
             finishIfIdle();
             return;
@@ -673,6 +1427,8 @@ public class LedBackgroundService extends Service {
         AudioRecord created = createMicrophoneRecord();
         if (created == null) {
             currentAudioMode = AUDIO_NONE;
+            sharedAudioTier = AUDIO_NONE;
+            nativeMusicAutonomous = false;
             notifyAudioStopped("Не удалось открыть микрофон (AudioRecord).");
             finishIfIdle();
             return;
@@ -691,6 +1447,7 @@ public class LedBackgroundService extends Service {
             captureThread.setPriority(Thread.NORM_PRIORITY);
             captureThread.start();
         } catch (Exception e) {
+            nativeMusicAutonomous = false;
             stopAudioInternal("Ошибка записи микрофона: " + e.getMessage());
             finishIfIdle();
         }
@@ -699,6 +1456,8 @@ public class LedBackgroundService extends Service {
     private void startPlaybackCaptureInternal(int resultCode, Intent resultData) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             currentAudioMode = AUDIO_NONE;
+            sharedAudioTier = AUDIO_NONE;
+            nativeMusicAutonomous = false;
             notifyAudioStopped("AudioPlaybackCapture требует Android 10+.");
             finishIfIdle();
             return;
@@ -706,17 +1465,19 @@ public class LedBackgroundService extends Service {
 
         if (!hasRecordAudioPermission(this)) {
             currentAudioMode = AUDIO_NONE;
+            sharedAudioTier = AUDIO_NONE;
+            nativeMusicAutonomous = false;
             notifyAudioStopped("Нет разрешения RECORD_AUDIO.");
             finishIfIdle();
             return;
         }
 
         try {
-            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(
-                Context.MEDIA_PROJECTION_SERVICE
-            );
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             if (mpm == null) {
                 currentAudioMode = AUDIO_NONE;
+                sharedAudioTier = AUDIO_NONE;
+                nativeMusicAutonomous = false;
                 notifyAudioStopped("MediaProjectionManager недоступен.");
                 finishIfIdle();
                 return;
@@ -725,6 +1486,8 @@ public class LedBackgroundService extends Service {
             mediaProjection = mpm.getMediaProjection(resultCode, resultData);
             if (mediaProjection == null) {
                 currentAudioMode = AUDIO_NONE;
+                sharedAudioTier = AUDIO_NONE;
+                nativeMusicAutonomous = false;
                 notifyAudioStopped("Не удалось инициализировать MediaProjection.");
                 finishIfIdle();
                 return;
@@ -733,6 +1496,7 @@ public class LedBackgroundService extends Service {
             projectionCallback = new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
+                    nativeMusicAutonomous = false;
                     stopAudioInternal("Системный захват звука остановлен.");
                     finishIfIdle();
                 }
@@ -741,6 +1505,7 @@ public class LedBackgroundService extends Service {
 
             AudioRecord rec = createPlaybackAudioRecord(mediaProjection);
             if (rec == null) {
+                nativeMusicAutonomous = false;
                 stopAudioInternal("Не удалось инициализировать AudioRecord для захвата.");
                 finishIfIdle();
                 return;
@@ -758,18 +1523,16 @@ public class LedBackgroundService extends Service {
             captureThread.setPriority(Thread.NORM_PRIORITY);
             captureThread.start();
         } catch (SecurityException se) {
+            nativeMusicAutonomous = false;
             stopAudioInternal("Нет системного разрешения на захват аудио: " + se.getMessage());
             finishIfIdle();
         } catch (Exception e) {
+            nativeMusicAutonomous = false;
             stopAudioInternal("Ошибка AudioPlaybackCapture: " + e.getMessage());
             finishIfIdle();
         }
     }
 
-    /**
-     * PCM-16 цикл анализа с автоперезапуском AudioRecord при серии нулевых/ошибочных чтений > 1.5 с:
-     * считает суб-бас (35–140 Гц), голос/середину (180–2600 Гц), верха (2600–8000 Гц) и RMS.
-     */
     private void runPcmCaptureLoop(String tier, boolean isMicrophone) {
         final short[] pcm = new short[CHUNK_SAMPLES];
         final double[] bassCoeffs = buildGoertzelCoeffs(BASS_FREQS_HZ, SAMPLE_RATE);
@@ -793,9 +1556,7 @@ public class LedBackgroundService extends Service {
             long nowMs = System.currentTimeMillis();
 
             if (read <= 0) {
-                if (errorSinceMs == 0L) {
-                    errorSinceMs = nowMs;
-                }
+                if (errorSinceMs == 0L) errorSinceMs = nowMs;
                 if (nowMs - errorSinceMs >= RECORD_STALL_MS) {
                     errorSinceMs = 0L;
                     if (!reopenAudioRecordInline(isMicrophone)) {
@@ -824,9 +1585,7 @@ public class LedBackgroundService extends Service {
             lastEmitMs = nowMs;
 
             double mean = 0.0;
-            for (int i = 0; i < read; i++) {
-                mean += pcm[i];
-            }
+            for (int i = 0; i < read; i++) mean += pcm[i];
             mean /= read;
 
             double sumSq = 0.0;
@@ -867,31 +1626,21 @@ public class LedBackgroundService extends Service {
                 emitHealthIfChanged("active");
             }
 
-            ServiceCallbacks cb = callbacks;
-            if (cb != null) {
-                cb.onAudioFrame(bassEnergy, voiceEnergy, highEnergy, broadband, tier);
-            }
+            handleRawAudioBands(bassEnergy, voiceEnergy, highEnergy, broadband, tier);
         }
     }
 
     private boolean reopenAudioRecordInline(boolean isMicrophone) {
         if (!pcmRunning.get()) return false;
         audioRestartCount += 1;
+        sharedAudioRestarts = audioRestartCount;
         emitHealthIfChanged("restarting");
 
         AudioRecord old = audioRecord;
         audioRecord = null;
         if (old != null) {
-            try {
-                old.stop();
-            } catch (Exception ignored) {
-                // ignore
-            }
-            try {
-                old.release();
-            } catch (Exception ignored) {
-                // ignore
-            }
+            try { old.stop(); } catch (Exception ignored) {}
+            try { old.release(); } catch (Exception ignored) {}
         }
 
         AudioRecord fresh = isMicrophone
@@ -905,11 +1654,7 @@ public class LedBackgroundService extends Service {
             emitHealthIfChanged("active");
             return true;
         } catch (Exception e) {
-            try {
-                fresh.release();
-            } catch (Exception ignored) {
-                // ignore
-            }
+            try { fresh.release(); } catch (Exception ignored) {}
             return false;
         }
     }
@@ -917,10 +1662,11 @@ public class LedBackgroundService extends Service {
     private void emitHealthIfChanged(String nextStatus) {
         if (nextStatus.equals(lastHealthStatus) && !"restarting".equals(nextStatus)) return;
         lastHealthStatus = nextStatus;
-        ServiceCallbacks cb = callbacks;
-        if (cb != null) {
-            cb.onAudioHealth(nextStatus, audioRestartCount);
-        }
+        sharedAudioHealth = nextStatus;
+        ServiceCallbacks cb = legacyCallbacks;
+        if (cb != null) cb.onAudioHealth(nextStatus, audioRestartCount);
+        NativeCallbacks ncb = nativeCallbacks;
+        if (ncb != null) ncb.onAudioHealth(nextStatus, audioRestartCount);
     }
 
     private static double[] buildGoertzelCoeffs(double[] freqsHz, int sampleRate) {
@@ -966,10 +1712,8 @@ public class LedBackgroundService extends Service {
         final String modeSnapshot = currentKeepAliveMode;
         tickFuture = tickExecutor.scheduleAtFixedRate(
             () -> {
-                ServiceCallbacks cb = callbacks;
-                if (cb != null) {
-                    cb.onBackgroundTick(modeSnapshot, System.currentTimeMillis());
-                }
+                ServiceCallbacks cb = legacyCallbacks;
+                if (cb != null) cb.onBackgroundTick(modeSnapshot, System.currentTimeMillis());
             },
             currentTickIntervalMs,
             currentTickIntervalMs,
@@ -1005,40 +1749,34 @@ public class LedBackgroundService extends Service {
         }
 
         if (audioRecord != null) {
-            try {
-                audioRecord.stop();
-            } catch (Exception ignored) {
-                // ignore
-            }
-            try {
-                audioRecord.release();
-            } catch (Exception ignored) {
-                // ignore
-            }
+            try { audioRecord.stop(); } catch (Exception ignored) {}
+            try { audioRecord.release(); } catch (Exception ignored) {}
             audioRecord = null;
         }
 
         if (mediaProjection != null) {
             try {
-                if (projectionCallback != null) {
-                    mediaProjection.unregisterCallback(projectionCallback);
-                }
+                if (projectionCallback != null) mediaProjection.unregisterCallback(projectionCallback);
                 mediaProjection.stop();
-            } catch (Exception ignored) {
-                // ignore
-            }
+            } catch (Exception ignored) {}
             projectionCallback = null;
             mediaProjection = null;
         }
 
         currentAudioMode = AUDIO_NONE;
+        sharedAudioTier = AUDIO_NONE;
         if (reason != null) {
             notifyAudioStopped(reason);
         }
     }
 
     private void finishIfIdle() {
-        if (AUDIO_NONE.equals(currentAudioMode) && KEEP_NONE.equals(currentKeepAliveMode)) {
+        if (
+            AUDIO_NONE.equals(currentAudioMode) &&
+            KEEP_NONE.equals(currentKeepAliveMode) &&
+            dynamicFuture == null &&
+            circadianFuture == null
+        ) {
             stopEverythingAndSelf(false, null);
         } else {
             promoteOrUpdateForeground();
@@ -1046,8 +1784,13 @@ public class LedBackgroundService extends Service {
     }
 
     private void stopEverythingAndSelf(boolean stoppedByUser, @Nullable String audioReason) {
+        nativeMusicAutonomous = false;
         stopAudioInternal(audioReason);
+        stopNativeDynamicInternal();
+        stopNativeCircadianInternal();
         stopKeepAliveInternal();
+
+        getBleController(this).setStreamActive(false);
 
         if (watchdogFuture != null) {
             watchdogFuture.cancel(false);
@@ -1061,32 +1804,35 @@ public class LedBackgroundService extends Service {
             tickExecutor.shutdownNow();
             tickExecutor = null;
         }
+        if (dynamicExecutor != null) {
+            dynamicExecutor.shutdownNow();
+            dynamicExecutor = null;
+        }
 
         releaseWakeLock();
         serviceActive = false;
         foregroundPromoted = false;
+        activeEngineName = "none";
 
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
-        } catch (Exception ignored) {
-            // ignore
-        }
+        } catch (Exception ignored) {}
 
         if (stoppedByUser) {
-            ServiceCallbacks cb = callbacks;
-            if (cb != null) {
-                cb.onStoppedByUser();
-            }
+            ServiceCallbacks cb = legacyCallbacks;
+            if (cb != null) cb.onStoppedByUser();
+            NativeCallbacks ncb = nativeCallbacks;
+            if (ncb != null) ncb.onStoppedByUser();
         }
 
         stopSelf();
     }
 
     private void notifyAudioStopped(@Nullable String reason) {
-        ServiceCallbacks cb = callbacks;
-        if (cb != null) {
-            cb.onAudioStopped(reason);
-        }
+        ServiceCallbacks cb = legacyCallbacks;
+        if (cb != null) cb.onAudioStopped(reason);
+        NativeCallbacks ncb = nativeCallbacks;
+        if (ncb != null) ncb.onAudioStopped(reason);
     }
 
     private void acquireWakeLock() {
@@ -1094,10 +1840,7 @@ public class LedBackgroundService extends Service {
             if (wakeLock == null) {
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
                 if (pm != null) {
-                    wakeLock = pm.newWakeLock(
-                        PowerManager.PARTIAL_WAKE_LOCK,
-                        "GrisardLED::BackgroundAudioBle"
-                    );
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GrisardLED::BackgroundAudioBle");
                     wakeLock.setReferenceCounted(false);
                 }
             }
@@ -1105,19 +1848,13 @@ public class LedBackgroundService extends Service {
                 wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
                 lastWakeLockRenewMs = System.currentTimeMillis();
             }
-        } catch (Exception ignored) {
-            // ignore
-        }
+        } catch (Exception ignored) {}
     }
 
     private void releaseWakeLock() {
         try {
-            if (wakeLock != null && wakeLock.isHeld()) {
-                wakeLock.release();
-            }
-        } catch (Exception ignored) {
-            // ignore
-        }
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {}
     }
 
     private void ensureChannel() {
@@ -1129,7 +1866,7 @@ public class LedBackgroundService extends Service {
             "Фоновая работа Grisard LED",
             NotificationManager.IMPORTANCE_LOW
         );
-        channel.setDescription("Синхронизация ленты с музыкой, микрофоном, динамикой и таймером в фоне");
+        channel.setDescription("Автономная работа музыки, динамики и таймера ленты в фоне");
         channel.setShowBadge(false);
         channel.setSound(null, null);
         channel.enableVibration(false);
@@ -1151,16 +1888,16 @@ public class LedBackgroundService extends Service {
 
         if (AUDIO_MICROPHONE.equals(currentAudioMode)) {
             title = "Grisard LED · Музыка (Микрофон)";
-            text = "Реакция на голос и звук в фоне активна";
+            text = "Автономная реакция на голос и звук в фоне";
         } else if (AUDIO_PLAYBACK_CAPTURE.equals(currentAudioMode)) {
             title = "Grisard LED · Музыка (Захват)";
-            text = "Синхронизация со звуком устройства в фоне";
+            text = "Автономная синхронизация со звуком телефона";
         } else if (AUDIO_VISUALIZER.equals(currentAudioMode)) {
             title = "Grisard LED · Музыка (Устройство)";
-            text = "Синхронизация со звуком телефона в фоне";
-        } else if (KEEP_DYNAMIC.equals(currentKeepAliveMode)) {
-            title = "Grisard LED · Динамика активна";
-            text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Плавный перелив цветов в фоне";
+            text = "Автономная синхронизация со звуком в фоне";
+        } else if (dynamicFuture != null || KEEP_DYNAMIC.equals(currentKeepAliveMode)) {
+            title = "Grisard LED · Динамика";
+            text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Автономный световой эффект в фоне";
         } else if (KEEP_SLEEP.equals(currentKeepAliveMode)) {
             title = "Grisard LED · Засыпание";
             text = "Мягкий закат и выключение ленты в фоне";
@@ -1168,8 +1905,8 @@ public class LedBackgroundService extends Service {
             title = "Grisard LED · Рассвет";
             text = "Плавное разгорание ленты в фоне";
         } else if (KEEP_TIMER.equals(currentKeepAliveMode)) {
-            title = "Grisard LED · Таймер погашения";
-            text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Обратный отсчёт выключения активен";
+            title = "Grisard LED · Ночной таймер";
+            text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Выполнение команды выключения";
         } else {
             title = "Grisard LED";
             text = "Фоновое управление лентой активно";
@@ -1178,7 +1915,7 @@ public class LedBackgroundService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_tile_led)
             .setContentIntent(openPending)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Стоп", stopPending)
             .setOngoing(true)
@@ -1201,6 +1938,10 @@ public class LedBackgroundService extends Service {
     @Override
     public void onDestroy() {
         stopEverythingAndSelf(false, null);
+        if (workerExecutor != null) {
+            workerExecutor.shutdownNow();
+            workerExecutor = null;
+        }
         super.onDestroy();
     }
 }

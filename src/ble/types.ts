@@ -31,15 +31,21 @@ export interface LedCalibrationConfig {
 
 export type TransitionSpeedMode = 'smooth' | 'fast' | 'instant';
 
-export type DynamicTransitionStyle = 'crossfade' | 'breathe' | 'step';
+/** 7 алгоритмов конструктора Динамики (1-к-1 с LedProtocolCodec.java) */
+export type DynamicTransitionStyle =
+  'crossfade' | 'breathe' | 'pulse' | 'fire' | 'sparkle' | 'step' | 'strobe';
 
 export interface CustomDynamicPreset {
   id: string;
   name: string;
-  colors: string[]; // 2..8 HEX
+  colors: string[]; // 2..10 HEX
   style: DynamicTransitionStyle;
-  /** Секунд на один шаг цвета (0.8..15.0) */
+  /** Секунд на один шаг цвета (0.3..15.0) */
   stepSeconds: number;
+  /** Глубина / контраст алгоритма (0..100) */
+  depth?: number;
+  /** Индивидуальная яркость эффекта (1..100) */
+  brightness?: number;
   builtIn?: boolean;
 }
 

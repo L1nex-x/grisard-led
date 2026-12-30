@@ -183,6 +183,39 @@ assert.equal(
   '56 00 00 00 00 F0 AA',
 );
 
+// 11. Приоритетный слот BleThrottleQueue v1.6.0: стрим яркости музыки НИКОГДА не затирает пакет цвета
+{
+  const order: string[] = [];
+  let releaseFirst!: () => void;
+  const firstLock = new Promise<void>((res) => {
+    releaseFirst = res;
+  });
+
+  const prioQueue = new BleThrottleQueue<string>(
+    async (val) => {
+      order.push(val);
+      if (val === 'first') await firstLock;
+    },
+    { intervalMs: 20, timeoutMs: 200 },
+  );
+
+  prioQueue.enqueue('first'); // сейчас в полёте
+  prioQueue.flush('COLOR_PRIORITY'); // пользователь ткнул цвет в RGB-круге во время Музыки
+  prioQueue.enqueue('BRIGHTNESS_STREAM_1'); // сразу прилетел аудио-кадр яркости
+  prioQueue.enqueue('BRIGHTNESS_STREAM_2'); // и ещё один аудио-кадр яркости
+
+  releaseFirst();
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(order[0], 'first');
+  assert.equal(
+    order[1],
+    'COLOR_PRIORITY',
+    `Priority color packet must execute BEFORE stream brightness (got ${JSON.stringify(order)})`,
+  );
+  assert.equal(order[2], 'BRIGHTNESS_STREAM_2', 'Latest stream brightness follows after color');
+}
+
 console.log(
-  '✓ BLE engine tests passed (protocols, channel order, anti-deadlock timeout, GATT keep-alive guard & 0% floor)',
+  '✓ BLE engine tests passed (protocols, channel order, priority-vs-stream queue, anti-deadlock timeout, GATT keep-alive guard & 0% floor)',
 );

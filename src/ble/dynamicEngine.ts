@@ -1,37 +1,111 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { KeepAwake } from '@capacitor-community/keep-awake';
-import { hexToRgb } from '../utils/colorMath';
+import { hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
 import { bleManager } from './BleManager';
 import { clampPercent } from './channelOrder';
 import { interpolateOklabRgb } from './colorTransition';
+import { isNativeLedAvailable, NativeLed } from './nativeLed';
 import type { CustomDynamicPreset, DynamicTransitionStyle, RgbColor } from './types';
 
+export interface DynamicStyleMeta {
+  id: DynamicTransitionStyle;
+  label: string;
+  hint: string;
+}
+
+export const DYNAMIC_STYLES: readonly DynamicStyleMeta[] = [
+  { id: 'crossfade', label: 'Перелив', hint: 'Бесшовное перетекание оттенков в OKLab' },
+  { id: 'breathe', label: 'Дыхание', hint: 'Мягкая волна яркости со сменой внизу' },
+  { id: 'pulse', label: 'Пульс', hint: 'Энергичная вспышка и плавный спад' },
+  { id: 'fire', label: 'Огонь', hint: 'Живое мерцание камина и свечи' },
+  { id: 'sparkle', label: 'Искра', hint: 'Спокойный фон с короткими акцентами' },
+  { id: 'step', label: 'Смена', hint: 'Чёткий ритмичный переход по шагам' },
+  { id: 'strobe', label: 'Строб', hint: 'Контрастные вспышки с заданным темпом' },
+] as const;
+
+export const VALID_DYNAMIC_STYLES: readonly DynamicTransitionStyle[] = DYNAMIC_STYLES.map(
+  (s) => s.id,
+);
+
+/** 6 выверенных шаблонов для Студии Динамики v1.6.0 */
 export const BUILTIN_DYNAMIC_PRESETS: readonly CustomDynamicPreset[] = [
   {
-    id: 'sunset-amber',
-    name: 'Закат',
-    colors: ['#FF8833', '#E83B68', '#5540F2'],
-    style: 'crossfade',
-    stepSeconds: 4.5,
+    id: 'fireplace',
+    name: 'Камин',
+    colors: ['#FF3B14', '#FF7A1F', '#FFBE55'],
+    style: 'fire',
+    stepSeconds: 2.4,
+    depth: 78,
+    brightness: 74,
     builtIn: true,
   },
   {
     id: 'nordic-aurora',
-    name: 'Сияние',
-    colors: ['#24E6A8', '#14B5E0', '#6347FF'],
+    name: 'Северное сияние',
+    colors: ['#12E09E', '#14A6E8', '#6E48FF', '#29D9C2'],
     style: 'crossfade',
-    stepSeconds: 5.5,
+    stepSeconds: 5.2,
+    depth: 72,
+    brightness: 82,
     builtIn: true,
   },
   {
-    id: 'fireplace',
-    name: 'Камин',
-    colors: ['#FF4618', '#FF8E2B', '#FFD27A'],
+    id: 'neon-tokyo',
+    name: 'Неон-Токио',
+    colors: ['#FF2A7A', '#7B3CFF', '#00D2FF'],
+    style: 'pulse',
+    stepSeconds: 2.6,
+    depth: 82,
+    brightness: 88,
+    builtIn: true,
+  },
+  {
+    id: 'sunset-amber',
+    name: 'Закат на море',
+    colors: ['#FF6B2B', '#FF3E6C', '#6B3DE8', '#FFAD52'],
+    style: 'crossfade',
+    stepSeconds: 4.8,
+    depth: 68,
+    brightness: 78,
+    builtIn: true,
+  },
+  {
+    id: 'cyberpunk',
+    name: 'Киберпанк',
+    colors: ['#1E3CFF', '#FF1E8E', '#00F0FF', '#FFE14D'],
+    style: 'sparkle',
+    stepSeconds: 1.8,
+    depth: 84,
+    brightness: 86,
+    builtIn: true,
+  },
+  {
+    id: 'night-lounge',
+    name: 'Ночной лаунж',
+    colors: ['#FF8F3C', '#D94C58', '#8C4AE8'],
     style: 'breathe',
-    stepSeconds: 3.2,
+    stepSeconds: 4.6,
+    depth: 62,
+    brightness: 54,
     builtIn: true,
   },
 ] as const;
+
+/** Генерирует гармоничную LED-палитру (4 оттенка) от базового цвета для кнопки «Гармония» */
+export function generateHarmonicPalette(baseRgb: RgbColor, variant = 0): string[] {
+  const hsv = rgbToHsv(baseRgb);
+  const sat = Math.max(72, Math.min(100, hsv.s < 25 ? 88 : hsv.s));
+  const offsetsList: readonly (readonly number[])[] = [
+    [0, 32, -28, 175], // тёпло-аналоговая с контрастным акцентом
+    [0, 120, 240, 40], // триада
+    [0, 155, 205, 25], // расщеплённый комплемент
+  ];
+  const offsets = offsetsList[Math.abs(variant) % offsetsList.length];
+  return offsets.map((deg) => {
+    const h = (((hsv.h + deg) % 360) + 360) % 360;
+    return rgbToHex(hsvToRgb({ h, s: sat, v: 100 }));
+  });
+}
 
 export interface CustomDynamicSample {
   color: RgbColor;
@@ -42,10 +116,9 @@ export interface CustomDynamicSample {
 }
 
 /**
- * Чистая детерминированная функция вычисления кадра кастомной «Динамики»:
- * — `crossfade`: бесшовное плавное перетекание в OKLab между цветами цепочки;
- * — `breathe`: синусоидальное дыхание яркости (14% -> base -> 14%), смена оттенка в нижней точке;
- * — `step`: чёткая ритмичная смена оттенков с мягкой 12% фазой сглаживания.
+ * Чистая детерминированная функция вычисления кадра для всех 7 алгоритмов Динамики
+ * (1-в-1 математика с LedProtocolCodec.java):
+ * `crossfade | breathe | pulse | fire | sparkle | step | strobe`.
  */
 export function sampleCustomDynamicFrame(
   colors: readonly RgbColor[],
@@ -53,11 +126,12 @@ export function sampleCustomDynamicFrame(
   stepSeconds: number,
   elapsedMs: number,
   baseBrightness: number,
+  depthPct = 70,
 ): CustomDynamicSample {
   const safeBr = clampPercent(baseBrightness, 1, 100);
   if (colors.length === 0) {
     return {
-      color: { r: 235, g: 132, b: 52 },
+      color: { r: 245, g: 146, b: 64 },
       brightness: safeBr,
       activeIndex: 0,
       nextIndex: 0,
@@ -74,7 +148,8 @@ export function sampleCustomDynamicFrame(
     };
   }
 
-  const stepMs = Math.max(800, Math.min(15_000, stepSeconds * 1000));
+  const depth = clampPercent(depthPct, 0, 100) / 100;
+  const stepMs = Math.max(250, Math.min(15_000, stepSeconds * 1000));
   const totalSteps = Math.max(0, elapsedMs) / stepMs;
   const activeIndex = Math.floor(totalSteps) % colors.length;
   const nextIndex = (activeIndex + 1) % colors.length;
@@ -83,10 +158,65 @@ export function sampleCustomDynamicFrame(
   const from = colors[activeIndex];
   const to = colors[nextIndex];
 
-  if (style === 'crossfade') {
-    const smoothT = 0.5 - 0.5 * Math.cos(progress * Math.PI);
+  if (style === 'breathe') {
+    const wave = Math.sin(progress * Math.PI);
+    const minFrac = 0.08 + (1 - depth) * 0.55;
+    const floor = Math.max(4, Math.round(safeBr * minFrac));
+    const br = clampPercent(floor + (safeBr - floor) * wave, 1, 100);
+    return { color: { ...from }, brightness: br, activeIndex, nextIndex, progress };
+  }
+
+  if (style === 'pulse') {
+    const env =
+      progress < 0.14 ? progress / 0.14 : Math.exp(-(progress - 0.14) * (3.2 + depth * 3.0));
+    const minFrac = Math.max(0, 0.55 - depth * 0.52);
+    const floor = Math.round(safeBr * minFrac);
+    const br = clampPercent(floor + (safeBr - floor) * env, 0, 100);
+    return { color: { ...from }, brightness: br, activeIndex, nextIndex, progress };
+  }
+
+  if (style === 'fire') {
+    const tSec = (elapsedMs / 1000) * (3.2 / Math.max(0.6, stepSeconds));
+    const n1 = Math.sin(tSec * 2.13) * 0.42;
+    const n2 = Math.sin(tSec * 5.71 + 1.3) * 0.28;
+    const n3 = Math.sin(tSec * 11.3 + 2.7) * 0.18;
+    const n4 = Math.sin(tSec * 19.4 + 0.4) * 0.12;
+    const flame = Math.max(0, Math.min(1, 0.52 + (n1 + n2 + n3 + n4) * 0.48));
+    const color = interpolateOklabRgb(from, to, flame);
+    const minFrac = 0.28 + (1 - depth) * 0.42;
+    const br = clampPercent(safeBr * (minFrac + (1 - minFrac) * flame), 6, 100);
+    return { color, brightness: br, activeIndex, nextIndex, progress };
+  }
+
+  if (style === 'sparkle') {
+    const baseColor = colors[0];
+    const accentIdx = colors.length > 1 ? 1 + (activeIndex % (colors.length - 1)) : 0;
+    const sparkColor = colors[accentIdx];
+    const sparkEnv = progress < 0.22 ? Math.sin((progress / 0.22) * Math.PI) : 0;
+    const color = interpolateOklabRgb(baseColor, sparkColor, sparkEnv * (0.55 + depth * 0.45));
+    const baseFrac = 0.48 + (1 - depth) * 0.34;
+    const br = clampPercent(safeBr * (baseFrac + (1 - baseFrac) * sparkEnv), 8, 100);
+    return { color, brightness: br, activeIndex: accentIdx, nextIndex, progress };
+  }
+
+  if (style === 'strobe') {
+    const duty = 0.18 + (1 - depth) * 0.28;
+    const lit = progress < duty;
+    const floor = depth > 0.7 ? 0 : Math.max(0, Math.round(safeBr * (1 - depth) * 0.35));
     return {
-      color: interpolateOklabRgb(from, to, smoothT),
+      color: { ...from },
+      brightness: lit ? safeBr : floor,
+      activeIndex,
+      nextIndex,
+      progress,
+    };
+  }
+
+  if (style === 'step') {
+    const blendWindow = 0.04 + (1 - depth) * 0.22;
+    const blend = progress > 1 - blendWindow ? (progress - (1 - blendWindow)) / blendWindow : 0;
+    return {
+      color: blend > 0 ? interpolateOklabRgb(from, to, blend) : { ...from },
       brightness: safeBr,
       activeIndex,
       nextIndex,
@@ -94,22 +224,12 @@ export function sampleCustomDynamicFrame(
     };
   }
 
-  if (style === 'breathe') {
-    const wave = Math.sin(progress * Math.PI);
-    const floor = Math.max(8, Math.round(safeBr * 0.16));
-    const br = clampPercent(floor + (safeBr - floor) * wave, 1, 100);
-    return {
-      color: { ...from },
-      brightness: br,
-      activeIndex,
-      nextIndex,
-      progress,
-    };
-  }
-
-  const blend = progress > 0.88 ? (progress - 0.88) / 0.12 : 0;
+  // 'crossfade'
+  const hold = (1 - depth) * 0.35;
+  const normP = progress <= hold ? 0 : (progress - hold) / Math.max(0.05, 1 - hold);
+  const smoothT = 0.5 - 0.5 * Math.cos(normP * Math.PI);
   return {
-    color: blend > 0 ? interpolateOklabRgb(from, to, blend) : { ...from },
+    color: interpolateOklabRgb(from, to, smoothT),
     brightness: safeBr,
     activeIndex,
     nextIndex,
@@ -121,39 +241,44 @@ export interface DynamicEngineSnapshot {
   running: boolean;
   activeIndex: number;
   currentColor: RgbColor;
+  currentBrightness: number;
 }
 
 const MIN_TICK_STEP_MS = 42;
 
 /**
- * Программный движок пользовательской «Динамики» (v1.4.0, независим от rAF):
- * — Работает на setInterval (65 мс) + нативном фоновом тикере LedBackgroundService (tickNow),
- *   поэтому продолжает плавно переливать ленту при свёрнутом приложении и выключенном экране;
- * — Уведомляет React только при смене индекса активного цвета (и только когда экран видим).
+ * Программный и нативный движок Динамики v1.6.0:
+ * — На Android запускает 20 Гц Java-движок внутри LedBackgroundService (работает при выключенном экране);
+ * — На ПК / в Demo работает локально с 65 мс интервалом для живого превью и Playwright-аудита.
  */
 export class CustomDynamicEngine {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private nativeFrameHandle: PluginListenerHandle | null = null;
   private wakeLockSentinel: { release(): Promise<void> } | null = null;
   private bleReconnectUnsub: (() => void) | null = null;
   private startedAtMs = 0;
   private lastTickAtMs = 0;
   private useNativeBackground = true;
 
+  private colorHexes: string[] = [...BUILTIN_DYNAMIC_PRESETS[0].colors];
   private colors: RgbColor[] = BUILTIN_DYNAMIC_PRESETS[0].colors.map(hexToRgb);
-  private style: DynamicTransitionStyle = 'crossfade';
-  private stepSeconds = 4.5;
+  private style: DynamicTransitionStyle = BUILTIN_DYNAMIC_PRESETS[0].style;
+  private stepSeconds = BUILTIN_DYNAMIC_PRESETS[0].stepSeconds;
+  private depth = BUILTIN_DYNAMIC_PRESETS[0].depth ?? 72;
   private baseBrightness = 82;
+  private label = BUILTIN_DYNAMIC_PRESETS[0].name;
 
   private snapshot: DynamicEngineSnapshot = {
     running: false,
     activeIndex: 0,
-    currentColor: { r: 255, g: 136, b: 51 },
+    currentColor: hexToRgb(BUILTIN_DYNAMIC_PRESETS[0].colors[0]),
+    currentBrightness: 82,
   };
 
   constructor() {
     this.bleReconnectUnsub = bleManager.onReconnected(() => {
-      if (!this.snapshot.running) return;
+      if (!this.snapshot.running || isNativeLedAvailable()) return;
       bleManager.resetStreamDeadband();
       bleManager.setStreamActive(true);
       this.tickNow(Date.now());
@@ -177,24 +302,42 @@ export class CustomDynamicEngine {
     colors?: string[];
     style?: DynamicTransitionStyle;
     stepSeconds?: number;
+    depth?: number;
     baseBrightness?: number;
+    label?: string;
   }): void {
     if (params.colors && params.colors.length >= 2) {
-      this.colors = params.colors.map(hexToRgb);
+      this.colorHexes = params.colors.slice(0, 10);
+      this.colors = this.colorHexes.map(hexToRgb);
     }
     if (params.style !== undefined) this.style = params.style;
     if (params.stepSeconds !== undefined) {
-      this.stepSeconds = Math.max(0.8, Math.min(15, params.stepSeconds));
+      this.stepSeconds = Math.max(0.3, Math.min(15, params.stepSeconds));
+    }
+    if (params.depth !== undefined) {
+      this.depth = clampPercent(params.depth, 0, 100);
     }
     if (params.baseBrightness !== undefined) {
       this.baseBrightness = clampPercent(params.baseBrightness, 1, 100);
+    }
+    if (params.label !== undefined) {
+      this.label = params.label;
+    }
+
+    if (this.snapshot.running && isNativeLedAvailable() && !bleManager.getSnapshot().isDemo) {
+      void NativeLed.updateNativeDynamicParams({
+        colors: this.colorHexes,
+        style: this.style,
+        stepSeconds: this.stepSeconds,
+        depth: this.depth,
+        brightness: this.baseBrightness,
+        label: this.label,
+      }).catch(() => {});
     }
   }
 
   start(): void {
     this.stop();
-    bleManager.resetStreamDeadband();
-    bleManager.setStreamActive(true);
     this.startedAtMs = Date.now();
     this.lastTickAtMs = this.startedAtMs;
 
@@ -204,17 +347,26 @@ export class CustomDynamicEngine {
       this.stepSeconds,
       0,
       this.baseBrightness,
+      this.depth,
     );
-    bleManager.sendStreamFrame(first.color, first.brightness, true);
 
     this.snapshot = {
       running: true,
       activeIndex: first.activeIndex,
       currentColor: first.color,
+      currentBrightness: first.brightness,
     };
     this.notify();
 
-    // На Android с активным LedBackgroundService (PARTIAL_WAKE_LOCK) не держим экран включённым
+    if (isNativeLedAvailable() && !bleManager.getSnapshot().isDemo) {
+      void this.startNativeAndroidDynamic();
+      return;
+    }
+
+    bleManager.resetStreamDeadband();
+    bleManager.setStreamActive(true);
+    bleManager.sendStreamFrame(first.color, first.brightness, true);
+
     if (!Capacitor.isNativePlatform() || !this.useNativeBackground) {
       void this.acquireWakeLock();
     }
@@ -224,10 +376,38 @@ export class CustomDynamicEngine {
     }, 65);
   }
 
-  /**
-   * Выполняет один шаг генерации кадра и отправки в BLE.
-   * Вызывается как локальным setInterval, так и нативным тикером LedBackgroundService в фоне.
-   */
+  private async startNativeAndroidDynamic(): Promise<void> {
+    try {
+      this.nativeFrameHandle = await NativeLed.addListener('dynamicFrame', (ev) => {
+        if (!this.snapshot.running) return;
+        this.snapshot.currentColor = { r: ev.r, g: ev.g, b: ev.b };
+        this.snapshot.currentBrightness = ev.brightness;
+        if (ev.activeIndex !== this.snapshot.activeIndex) {
+          this.snapshot = { ...this.snapshot, activeIndex: ev.activeIndex };
+          if (typeof document === 'undefined' || !document.hidden) {
+            this.notify();
+          }
+        }
+      });
+
+      await NativeLed.startNativeDynamic({
+        colors: this.colorHexes,
+        style: this.style,
+        stepSeconds: this.stepSeconds,
+        depth: this.depth,
+        brightness: this.baseBrightness,
+        label: this.label,
+      });
+    } catch {
+      // Фоллбэк на локальный JS-тикер если сервис недоступен
+      bleManager.resetStreamDeadband();
+      bleManager.setStreamActive(true);
+      this.timer = setInterval(() => {
+        this.tickNow(Date.now());
+      }, 65);
+    }
+  }
+
   tickNow(nowMs = Date.now()): boolean {
     if (!this.snapshot.running) return false;
     if (nowMs - this.lastTickAtMs < MIN_TICK_STEP_MS) return false;
@@ -239,10 +419,12 @@ export class CustomDynamicEngine {
       this.stepSeconds,
       nowMs - this.startedAtMs,
       this.baseBrightness,
+      this.depth,
     );
     bleManager.sendStreamFrame(sample.color, sample.brightness, false);
 
     this.snapshot.currentColor = sample.color;
+    this.snapshot.currentBrightness = sample.brightness;
     if (sample.activeIndex !== this.snapshot.activeIndex) {
       this.snapshot = { ...this.snapshot, activeIndex: sample.activeIndex };
       if (typeof document === 'undefined' || !document.hidden) {
@@ -256,6 +438,13 @@ export class CustomDynamicEngine {
     if (this.timer !== null) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    if (this.nativeFrameHandle) {
+      void this.nativeFrameHandle.remove().catch(() => {});
+      this.nativeFrameHandle = null;
+    }
+    if (isNativeLedAvailable()) {
+      void NativeLed.stopNativeDynamic().catch(() => {});
     }
     bleManager.setStreamActive(false);
     void this.releaseWakeLock();

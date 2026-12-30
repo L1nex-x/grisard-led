@@ -11,6 +11,8 @@ interface TopBarProps {
   timerRemainingSec: number | null;
   timerMode: TimerMode | null;
   timerClockLabel: string | null;
+  nextScheduleBadge?: string | null;
+  musicBackgroundBadge?: boolean;
   updateVersion: string | null;
   onOpenDeviceSheet: () => void;
   onOpenUpdateSheet: () => void;
@@ -20,9 +22,9 @@ interface TopBarProps {
 }
 
 /**
- * Верхняя утилитарная шина v1.3.0 («Monolith Dial»):
- * — Без кнопки питания (она вынесена вниз под большой палец как аппаратная клавиша);
- * — Без серых круглых контейнеров-шайб вокруг каждой иконки: чистая графика на едином холсте + 1px hairline снизу.
+ * Верхняя утилитарная шина v1.6.0 («Monolith Dial»):
+ * — Слева: статус-диод + имя контроллера (и при активном фоновом ритме — компактная точка статуса);
+ * — Справа: OTA, Ночной OLED, Таймер/Расписание (единый чёткий бейдж активного процесса), Тема.
  */
 export const TopBar = memo(function TopBar({
   ble,
@@ -31,6 +33,8 @@ export const TopBar = memo(function TopBar({
   timerRemainingSec,
   timerMode,
   timerClockLabel,
+  nextScheduleBadge = null,
+  musicBackgroundBadge = false,
   updateVersion,
   onOpenDeviceSheet,
   onOpenUpdateSheet,
@@ -61,26 +65,35 @@ export const TopBar = memo(function TopBar({
   const hasTimer = timerRemainingSec !== null && timerRemainingSec > 0;
   const timerLabel = hasTimer
     ? formatTimerHeaderBadge(timerRemainingSec, timerMode ?? 'duration', timerClockLabel)
-    : null;
+    : nextScheduleBadge;
 
   return (
     <header className="safe-top-header flex w-full shrink-0 items-center justify-between gap-2 border-b border-line px-5 pb-2">
-      {/* Слева: живой статус-диод и имя контроллера */}
       <button
         type="button"
         data-testid="connection-capsule"
         onClick={onOpenDeviceSheet}
-        aria-label="Подключение ленты и настройки"
+        aria-label={
+          musicBackgroundBadge
+            ? 'Подключение ленты и настройки (музыкальный режим активен)'
+            : 'Подключение ленты и настройки'
+        }
         className="pressable -ml-1 flex h-8 min-w-0 max-w-[180px] items-center gap-2 rounded-[8px] px-1 text-left"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
         <span className="truncate text-[14.5px] font-medium tracking-[-0.01em] text-ink">
           {titleText}
         </span>
+        {musicBackgroundBadge ? (
+          <span
+            data-testid="music-live-pill"
+            aria-hidden="true"
+            className="status-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-accent-bright"
+          />
+        ) : null}
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
       </button>
 
-      {/* Справа: чистая графика утилит (OTA, Ночной OLED, Таймер, Тема) */}
       <div className="flex shrink-0 items-center gap-1">
         {updateVersion ? (
           <button
@@ -113,16 +126,18 @@ export const TopBar = memo(function TopBar({
           type="button"
           data-testid="timer-button"
           onClick={onOpenTimerSheet}
-          aria-label={timerLabel ? `Таймер выключения: ${timerLabel}` : 'Таймер выключения'}
+          aria-label={
+            timerLabel ? `Таймер и расписание: ${timerLabel}` : 'Таймер выключения и расписание'
+          }
           className={`pressable flex h-8 items-center justify-center gap-1.5 rounded-[8px] ${
-            hasTimer ? 'bg-accent-soft px-2.5 text-accent-bright' : 'w-8 text-ink-muted'
+            timerLabel ? 'bg-accent-soft px-2.5 text-accent-bright' : 'w-8 text-ink-muted'
           }`}
         >
           <Timer className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
           {timerLabel ? (
             <span
               data-testid="timer-badge"
-              className="tabular-nums text-[13px] font-medium leading-none"
+              className="tabular-nums text-[12.5px] font-medium leading-none"
             >
               {timerLabel}
             </span>

@@ -1,11 +1,6 @@
 import { App as CapApp } from '@capacitor/app';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { audioEngine } from './audio/AudioEngine';
-import {
-  type BackgroundKeepAliveMode,
-  isNativeSystemAudioSupported,
-  SystemAudio,
-} from './audio/systemAudio';
 import type {
   AudioSourceKind,
   MusicPaletteId,
@@ -15,6 +10,7 @@ import type {
 import { bleManager } from './ble/BleManager';
 import { sampleCircadianFrame } from './ble/circadianEngine';
 import { customDynamicEngine } from './ble/dynamicEngine';
+import { isNativeLedAvailable, NativeLed } from './ble/nativeLed';
 import type {
   BleDeviceInfo,
   ChannelOrder,
@@ -31,6 +27,7 @@ import type {
 import { ColorSwatches } from './components/ColorSwatches';
 import { DeviceSheet } from './components/DeviceSheet';
 import { DynamicPanel } from './components/DynamicPanel';
+import { DynamicStudioSheet } from './components/DynamicStudioSheet';
 import { LightStage } from './components/LightStage';
 import { type DockTab, ModeRail } from './components/ModeRail';
 import { MusicPanel } from './components/MusicPanel';
@@ -42,7 +39,12 @@ import { TimerSheet } from './components/TimerSheet';
 import { TopBar } from './components/TopBar';
 import { UpdateSheet } from './components/UpdateSheet';
 import { findMatchingScene, type ScenePreset } from './data/scenes';
-import { loadPersistedState, type PersistedAppState, savePersistedState } from './storage/storage';
+import {
+  loadPersistedState,
+  type PersistedAppState,
+  type RoomMoment,
+  savePersistedState,
+} from './storage/storage';
 import { APP_VERSION, type AppUpdateInfo, checkForAppUpdate } from './storage/updater';
 import { applyRootThemeAndAccent, describeRgbColor, hexToRgb, rgbToHex } from './utils/colorMath';
 import {
@@ -51,6 +53,12 @@ import {
   syncNativeStatusBar,
   triggerHaptic,
 } from './utils/native';
+import {
+  findNextActiveSchedule,
+  formatScheduleClock,
+  type LedSchedule,
+  MAX_SCHEDULES,
+} from './utils/scheduleMath';
 import {
   computeDurationEndAt,
   computeSoftFadeBrightness,
@@ -82,7 +90,6 @@ export default function App() {
     customDynamicEngine.getSnapshot,
   );
 
-  // Типографическая линейка режимов: Цвет · Динамика · Музыка · Сцены
   const [dockTab, setDockTab] = useState<DockTab>(() => {
     if (state.mode === 'music') return 'music';
     if (
@@ -115,19 +122,19 @@ export default function App() {
   const [photoSheetMounted, setPhotoSheetMounted] = useState(false);
   const [tuningSheetOpen, setTuningSheetOpen] = useState(false);
   const [tuningSheetMounted, setTuningSheetMounted] = useState(false);
+  const [studioSheetOpen, setStudioSheetOpen] = useState(false);
+  const [studioSheetMounted, setStudioSheetMounted] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
 
-  // Циркадная программа (Засыпание / Рассвет)
   const [circadianSession, setCircadianSession] = useState<CircadianSession | null>(null);
   const [circadianView, setCircadianView] = useState<ActiveCircadianView | null>(null);
 
-  // Бесшовные OTA-обновления
   const [runningVersion, setRunningVersion] = useState(APP_VERSION);
   const [availableUpdate, setAvailableUpdate] = useState<AppUpdateInfo | null>(null);
   const [updateSheetTarget, setUpdateSheetTarget] = useState<AppUpdateInfo | null>(null);
 
-  // Статус снятия ограничений батареи Android (null вне Android)
   const [ignoringBatteryOpt, setIgnoringBatteryOpt] = useState<boolean | null>(null);
+  const [canScheduleExactAlarms, setCanScheduleExactAlarms] = useState<boolean | null>(null);
 
   const [timerRemainingSec, setTimerRemainingSec] = useState<number | null>(() => {
     const t = state.activeTimer;
@@ -144,13 +151,11 @@ export default function App() {
   selectedDynamicIndexRef.current = selectedDynamicIndex;
 
   const toastTimerRef = useRef<number | null>(null);
+  const sheetUnmountTimersRef = useRef<Record<string, number>>({});
   const prevModeRef = useRef<StripMode>(state.mode);
   const fadeStartBrightnessRef = useRef<number | null>(
     state.activeTimer?.fadeStartBrightness ?? null,
   );
-  const circadianTickRef = useRef<(() => void) | null>(null);
-  const timerTickRef = useRef<(() => void) | null>(null);
-  const bgNotifRequestedRef = useRef(false);
 
   const showToast = useCallback((message: string) => {
     setToastText(message);
@@ -174,12 +179,14 @@ export default function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
-      audioEngine.stop();
-      customDynamicEngine.stop();
+      if (!isNativeLedAvailable()) {
+        audioEngine.stop();
+        customDynamicEngine.stop();
+      }
     };
   }, []);
 
-  // Синхронизация конфигурации BLE-движка (калибровка Grisard + плавная смена цвета)
+  // Синхронизация конфигурации BLE-движка
   useEffect(() => {
     bleManager.setConfig({
       channelOrder: state.channelOrder,
@@ -189,7 +196,6 @@ export default function App() {
     });
   }, [state.channelOrder, state.protocolOverride, state.calibration, state.transitionSpeed]);
 
-  // Синхронизация флага фоновой работы с движками
   useEffect(() => {
     audioEngine.setBackgroundModeEnabled(state.backgroundModeEnabled);
     customDynamicEngine.setUseNativeBackground(state.backgroundModeEnabled);
@@ -216,24 +222,56 @@ export default function App() {
     state.customSwatches,
   ]);
 
-  // Синхронизация параметров конструктора кастомной Динамики
+  // Синхронизация параметров Студии Динамики (7 алгоритмов + глубина + яркость)
   useEffect(() => {
     customDynamicEngine.updateParams({
       colors: state.dynamicColors,
       style: state.dynamicStyle,
       stepSeconds: state.dynamicStepSeconds,
-      baseBrightness: state.brightness,
+      depth: state.dynamicDepth,
+      baseBrightness: state.dynamicBrightness,
     });
-  }, [state.dynamicColors, state.dynamicStyle, state.dynamicStepSeconds, state.brightness]);
+  }, [
+    state.dynamicColors,
+    state.dynamicStyle,
+    state.dynamicStepSeconds,
+    state.dynamicDepth,
+    state.dynamicBrightness,
+  ]);
 
-  // Жизненный цикл музыкального режима (2-rAF отложенный старт для 0 Long Tasks)
+  // Синхронизация еженедельных расписаний в нативный AlarmManager Android
+  useEffect(() => {
+    if (!isNativeLedAvailable()) return;
+    void NativeLed.setSchedules({ schedulesJson: JSON.stringify(state.schedules) }).catch(() => {});
+  }, [state.schedules]);
+
+  // Синхронизация одноразового ночного таймера в нативный AlarmManager Android
+  useEffect(() => {
+    if (!isNativeLedAvailable()) return;
+    if (state.activeTimer && state.activeTimer.endAtMs > Date.now() + 2000) {
+      void NativeLed.setSleepTimer({
+        endAtMs: state.activeTimer.endAtMs,
+        softFade: state.activeTimer.softFade,
+        mode: state.activeTimer.mode,
+        clockLabel: state.activeTimer.targetClockLabel,
+      }).catch(() => {});
+    } else {
+      void NativeLed.cancelSleepTimer().catch(() => {});
+    }
+  }, [state.activeTimer]);
+
+  // Жизненный цикл музыкального режима (2-rAF старт для 0 Long Tasks)
   useEffect(() => {
     const prevMode = prevModeRef.current;
     prevModeRef.current = state.mode;
 
     if (state.mode === 'music' && state.power) {
       customDynamicEngine.stop();
-      bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
+      bleManager.sendMusicColorImmediate(
+        stateRef.current.color,
+        stateRef.current.brightness,
+        false,
+      );
       const preferDemo = !isNativeAndroid() && state.musicSource === 'device' && ble.isDemo;
       let innerRaf = 0;
       const outerRaf = window.requestAnimationFrame(() => {
@@ -255,7 +293,7 @@ export default function App() {
     }
   }, [state.mode, state.power, state.musicSource, ble.isDemo]);
 
-  // Жизненный цикл кастомной Динамики (2-rAF отложенный старт)
+  // Жизненный цикл кастомной Динамики
   useEffect(() => {
     if (state.mode === 'custom-dynamic' && state.power) {
       let innerRaf = 0;
@@ -273,13 +311,65 @@ export default function App() {
     customDynamicEngine.stop();
   }, [state.mode, state.power]);
 
-  // Жизненный цикл циркадной программы (Засыпание / Рассвет)
+  // Жизненный цикл циркадной программы (на Android — автономный Java-цикл в LedBackgroundService)
   useEffect(() => {
     if (!circadianSession || state.mode !== 'circadian' || !state.power) {
       setCircadianView(null);
+      if (isNativeLedAvailable()) {
+        void NativeLed.stopNativeCircadian().catch(() => {});
+      }
       return;
     }
 
+    if (isNativeLedAvailable() && !ble.isDemo) {
+      let frameHandle: { remove: () => Promise<void> } | null = null;
+      let cancelled = false;
+      const runNative = async () => {
+        const h = await NativeLed.addListener('circadianFrame', (ev) => {
+          if (cancelled) return;
+          setCircadianView({
+            kind: ev.kind,
+            durationMin: circadianSession.durationMin,
+            remainingSec: ev.remainingMinutes * 60,
+            progress01: ev.progress,
+          });
+          setState((prev) => ({
+            ...prev,
+            color: { r: ev.r, g: ev.g, b: ev.b },
+            brightness: Math.max(1, ev.brightness),
+          }));
+          if (ev.completed) {
+            setCircadianSession(null);
+            setCircadianView(null);
+            if (ev.kind === 'sleep') {
+              setState((prev) => ({ ...prev, power: false, mode: 'static' }));
+              showToast('Засыпание завершено, лента выключена');
+            } else {
+              setState((prev) => ({ ...prev, mode: 'static' }));
+              showToast('Рассвет завершён');
+            }
+          }
+        });
+        if (cancelled) {
+          await h.remove();
+          return;
+        }
+        frameHandle = h;
+        await NativeLed.startNativeCircadian({
+          kind: circadianSession.kind,
+          durationMinutes: circadianSession.durationMin,
+          startBrightness: circadianSession.startBrightness,
+        }).catch(() => {});
+      };
+      void runNative();
+      return () => {
+        cancelled = true;
+        if (frameHandle) void frameHandle.remove().catch(() => {});
+        void NativeLed.stopNativeCircadian().catch(() => {});
+      };
+    }
+
+    // Веб / Демо локальный цикл
     bleManager.resetStreamDeadband();
     bleManager.setStreamActive(true);
     const totalMs = Math.max(1000, circadianSession.endsAtMs - circadianSession.startedAtMs);
@@ -332,25 +422,23 @@ export default function App() {
     };
 
     tick(true);
-    circadianTickRef.current = () => tick(false);
     const id = window.setInterval(() => tick(false), 1000);
     return () => {
-      circadianTickRef.current = null;
       bleManager.setStreamActive(false);
       window.clearInterval(id);
     };
-  }, [circadianSession, state.mode, state.power, showToast]);
+  }, [circadianSession, state.mode, state.power, ble.isDemo, showToast]);
 
-  // Синхронизация 3 материальных тем, OKLab-акцента и статус-бара Android
+  // Синхронизация тем, OKLab-акцента и статус-бара в отдельном macrotask (развязывает пересчёт CSS-переменных от onclick)
   useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
+    const timer = window.setTimeout(() => {
       applyRootThemeAndAccent(state.theme, state.color, state.power, state.oledNightMode);
       void syncNativeStatusBar(state.theme, state.oledNightMode);
-    });
-    return () => window.cancelAnimationFrame(raf);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [state.theme, state.oledNightMode, state.color, state.power]);
 
-  // Отложенное сохранение в localStorage + flush при сворачивании
+  // Сохранение в localStorage
   useEffect(() => {
     const timer = window.setTimeout(() => {
       savePersistedState(state);
@@ -364,12 +452,12 @@ export default function App() {
     return () => window.removeEventListener('pagehide', flushState);
   }, []);
 
-  // Мгновенное тихое автоподключение при холодном старте
+  // Автоподключение при старте
   useEffect(() => {
     void bleManager.autoConnectLastDevice(stateRef.current.lastDevice);
   }, []);
 
-  // Тихая фоновая проверка OTA-обновлений
+  // Тихая фоновая проверка OTA
   useEffect(() => {
     const isLocalPreview =
       !isNativeAndroid() &&
@@ -410,11 +498,15 @@ export default function App() {
     });
   }, [ble.device, ble.status, ble.protocol]);
 
-  // Перехват системной кнопки «Назад» Android
+  // Перехват кнопки «Назад» Android
   useEffect(() => {
     return registerAndroidBackHandler(() => {
       if (updateSheetTarget) {
         setUpdateSheetTarget(null);
+        return true;
+      }
+      if (studioSheetOpen) {
+        setStudioSheetOpen(false);
         return true;
       }
       if (tuningSheetOpen) {
@@ -435,9 +527,16 @@ export default function App() {
       }
       return false;
     });
-  }, [deviceSheetOpen, timerSheetOpen, photoSheetOpen, tuningSheetOpen, updateSheetTarget]);
+  }, [
+    deviceSheetOpen,
+    timerSheetOpen,
+    photoSheetOpen,
+    tuningSheetOpen,
+    studioSheetOpen,
+    updateSheetTarget,
+  ]);
 
-  // Персистентный обратный отсчёт таймера + мягкое затухание за последние 2 минуты
+  // Визуальный обратный отсчёт таймера (в фоне и Doze на Android всё равно отработает AlarmManager!)
   const activeTimerEndAt = state.activeTimer?.endAtMs ?? null;
   const activeTimerSoftFade = state.activeTimer?.softFade ?? false;
 
@@ -454,121 +553,80 @@ export default function App() {
       const remainingSec = Math.ceil(remainingMs / 1000);
       setTimerRemainingSec(remainingSec);
 
-      if (activeTimerSoftFade && remainingMs > 0 && remainingMs <= SOFT_FADE_WINDOW_MS) {
-        if (fadeStartBrightnessRef.current === null) {
-          fadeStartBrightnessRef.current = Math.max(2, stateRef.current.brightness);
+      // На Web / Demo плавное затухание и выключение ведём из JS; на Android за это отвечает AlarmManager + Service
+      if (!isNativeLedAvailable()) {
+        if (activeTimerSoftFade && remainingMs > 0 && remainingMs <= SOFT_FADE_WINDOW_MS) {
+          if (fadeStartBrightnessRef.current === null) {
+            fadeStartBrightnessRef.current = Math.max(2, stateRef.current.brightness);
+          }
+          const nextBr = computeSoftFadeBrightness(remainingMs, fadeStartBrightnessRef.current);
+          if (nextBr !== stateRef.current.brightness && stateRef.current.power) {
+            setState((prev) => ({
+              ...prev,
+              brightness: nextBr,
+              activeTimer: prev.activeTimer
+                ? { ...prev.activeTimer, fadeStartBrightness: fadeStartBrightnessRef.current }
+                : null,
+            }));
+            bleManager.sendBrightness(stateRef.current.color, nextBr, true);
+          }
         }
-        const nextBr = computeSoftFadeBrightness(remainingMs, fadeStartBrightnessRef.current);
-        if (nextBr !== stateRef.current.brightness && stateRef.current.power) {
-          setState((prev) => ({
-            ...prev,
-            brightness: nextBr,
-            activeTimer: prev.activeTimer
-              ? { ...prev.activeTimer, fadeStartBrightness: fadeStartBrightnessRef.current }
-              : null,
-          }));
-          bleManager.sendBrightness(stateRef.current.color, nextBr, true);
-        }
-      }
 
-      if (remainingMs <= 0) {
-        fadeStartBrightnessRef.current = null;
+        if (remainingMs <= 0) {
+          fadeStartBrightnessRef.current = null;
+          setTimerRemainingSec(null);
+          setCircadianSession(null);
+          setState((prev) => ({ ...prev, power: false, activeTimer: null }));
+          bleManager.sendPower(false);
+          triggerHaptic('medium', stateRef.current.hapticsEnabled);
+          showToast('Таймер завершён, лента выключена');
+        }
+      } else if (remainingMs <= 0) {
         setTimerRemainingSec(null);
-        setCircadianSession(null);
-        setState((prev) => ({ ...prev, power: false, activeTimer: null }));
-        bleManager.sendPower(false);
-        triggerHaptic('medium', stateRef.current.hapticsEnabled);
-        showToast('Таймер завершён, лента выключена');
+        setState((prev) => ({ ...prev, activeTimer: null }));
       }
     };
 
     tick();
-    timerTickRef.current = tick;
     const id = window.setInterval(tick, 1000);
-    return () => {
-      timerTickRef.current = null;
-      window.clearInterval(id);
-    };
+    return () => window.clearInterval(id);
   }, [activeTimerEndAt, activeTimerSoftFade, showToast]);
 
-  // Управление нативным Foreground Service для фоновой Динамики, Циркадных сцен и Таймера
-  const bgKeepAliveMode: BackgroundKeepAliveMode | null = useMemo(() => {
-    if (!state.backgroundModeEnabled || !state.power) return null;
-    if (state.mode === 'custom-dynamic') return 'dynamic';
-    if (state.mode === 'circadian' && circadianSession) return circadianSession.kind;
-    if (state.activeTimer !== null) return 'timer';
-    return null;
-  }, [state.backgroundModeEnabled, state.power, state.mode, circadianSession, state.activeTimer]);
-
+  // Глобальные слушатели нативного ядра NativeLed (плитка шторки, ночной будильник, кнопка «Стоп» в уведомлении)
   useEffect(() => {
-    if (!isNativeSystemAudioSupported()) return;
+    if (!isNativeLedAvailable()) return;
 
-    if (!bgKeepAliveMode) {
-      void SystemAudio.stopBackgroundKeepAlive().catch(() => {});
-      return;
-    }
-
-    let cancelled = false;
-    const run = async () => {
-      if (!bgNotifRequestedRef.current) {
-        bgNotifRequestedRef.current = true;
-        try {
-          await SystemAudio.requestNotificationPermission();
-        } catch {
-          // Отказ от уведомлений не должен останавливать фоновую работу
-        }
-      }
-      if (cancelled) return;
-      const tickIntervalMs = bgKeepAliveMode === 'dynamic' ? 70 : 1000;
-      const label =
-        bgKeepAliveMode === 'timer' && stateRef.current.activeTimer?.targetClockLabel
-          ? `Выключение в ${stateRef.current.activeTimer.targetClockLabel}`
-          : undefined;
-      await SystemAudio.startBackgroundKeepAlive({
-        mode: bgKeepAliveMode,
-        label,
-        tickIntervalMs,
-      }).catch(() => {});
-    };
-
-    void run();
-    return () => {
-      cancelled = true;
-    };
-  }, [bgKeepAliveMode]);
-
-  // Глобальные слушатели нативного LedBackgroundService: тикер в фоне + кнопка «Стоп» в шторке Android
-  useEffect(() => {
-    if (!isNativeSystemAudioSupported()) return;
-
-    let tickHandle: { remove: () => Promise<void> } | null = null;
-    let stopHandle: { remove: () => Promise<void> } | null = null;
+    const handles: Array<{ remove: () => Promise<void> }> = [];
     let cancelled = false;
 
     const bind = async () => {
-      const h1 = await SystemAudio.addListener('backgroundTick', (ev) => {
-        if (ev.mode === 'dynamic') {
-          customDynamicEngine.tickNow(ev.timestamp);
-        } else if (ev.mode === 'sleep' || ev.mode === 'sunrise') {
-          circadianTickRef.current?.();
-        }
-        if (timerTickRef.current) {
-          timerTickRef.current();
+      const h1 = await NativeLed.addListener('nativePowerChanged', (ev) => {
+        setState((prev) => ({
+          ...prev,
+          power: ev.on,
+          mode: !ev.on ? 'static' : prev.mode,
+          activeTimer: !ev.on && ev.source === 'sleep_timer' ? null : prev.activeTimer,
+        }));
+        if (!ev.on) {
+          setCircadianSession(null);
+          setCircadianView(null);
         }
       });
 
-      const h2 = await SystemAudio.addListener('backgroundStopped', () => {
+      const h2 = await NativeLed.addListener('alarmCompleted', (ev) => {
+        if (ev.kind === 'sleep_timer') {
+          setTimerRemainingSec(null);
+          setState((prev) => ({ ...prev, power: false, activeTimer: null, mode: 'static' }));
+          showToast('Ночной таймер выключил ленту');
+        }
+      });
+
+      const h3 = await NativeLed.addListener('backgroundStopped', () => {
         audioEngine.stop();
         customDynamicEngine.stop();
         setCircadianSession(null);
         setCircadianView(null);
-        fadeStartBrightnessRef.current = null;
-        setTimerRemainingSec(null);
-        setState((prev) => ({
-          ...prev,
-          mode: 'static',
-          activeTimer: null,
-        }));
+        setState((prev) => ({ ...prev, mode: 'static' }));
         if (stateRef.current.power) {
           bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
         }
@@ -576,45 +634,45 @@ export default function App() {
       });
 
       if (cancelled) {
-        await h1.remove();
-        await h2.remove();
+        await Promise.all([h1.remove(), h2.remove(), h3.remove()]);
         return;
       }
-      tickHandle = h1;
-      stopHandle = h2;
+      handles.push(h1, h2, h3);
     };
 
     void bind().catch(() => {});
 
     return () => {
       cancelled = true;
-      if (tickHandle) void tickHandle.remove().catch(() => {});
-      if (stopHandle) void stopHandle.remove().catch(() => {});
+      for (const h of handles) void h.remove().catch(() => {});
     };
   }, [showToast]);
 
-  // Обновление статуса оптимизации батареи Android при открытии шторки и возврате в приложение
-  const refreshBatteryOptimizationStatus = useCallback(() => {
-    if (!isNativeSystemAudioSupported()) return;
-    void SystemAudio.isIgnoringBatteryOptimizations()
-      .then((res) => setIgnoringBatteryOpt(Boolean(res.ignoring)))
+  // Статус разрешений Android (батарея + точные ночные будильники)
+  const refreshNativeSystemPermissions = useCallback(() => {
+    if (!isNativeLedAvailable()) return;
+    void NativeLed.getDiagnostics()
+      .then((diag) => {
+        setIgnoringBatteryOpt(Boolean(diag.ignoringBatteryOptimizations));
+        setCanScheduleExactAlarms(Boolean(diag.canScheduleExactAlarms));
+      })
       .catch(() => {});
   }, []);
 
   useEffect(() => {
-    if (!isNativeSystemAudioSupported()) return;
-    refreshBatteryOptimizationStatus();
+    if (!isNativeLedAvailable()) return;
+    refreshNativeSystemPermissions();
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        refreshBatteryOptimizationStatus();
+        refreshNativeSystemPermissions();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
 
     let appHandle: { remove: () => Promise<void> } | null = null;
     void CapApp.addListener('appStateChange', ({ isActive }) => {
-      if (isActive) refreshBatteryOptimizationStatus();
+      if (isActive) refreshNativeSystemPermissions();
     })
       .then((h) => {
         appHandle = h;
@@ -625,9 +683,26 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       if (appHandle) void appHandle.remove().catch(() => {});
     };
-  }, [refreshBatteryOptimizationStatus]);
+  }, [refreshNativeSystemPermissions]);
 
-  // ==================== ОБРАБОТЧИКИ ГЛАВНОГО ЭКРАНА ====================
+  // ==================== ОБРАБОТЧИКИ ГЛАВНОГО ЭКРАНА И ФИКС КРУГА В МУЗЫКЕ ====================
+
+  const applyMusicColorDirect = useCallback(
+    (rgb: RgbColor, commitToReact: boolean) => {
+      const { switchedFromRhythm } = audioEngine.setBaseColorImmediate(rgb, true);
+      if (switchedFromRhythm) {
+        setState((prev) => ({
+          ...prev,
+          color: rgb,
+          musicSubMode: 'pulse',
+        }));
+        showToast('Цвет зафиксирован · Пульс');
+      } else if (commitToReact) {
+        setState((prev) => ({ ...prev, color: rgb }));
+      }
+    },
+    [showToast],
+  );
 
   const handleTogglePower = useCallback(() => {
     const nextPower = !stateRef.current.power;
@@ -668,8 +743,8 @@ export default function App() {
     setToastText(null);
     setDockTab(nextTab);
 
-    // Разводим мгновенный UI-показ панели и запуск фонового режима на соседний кадр (0 Long Tasks при 4× CPU)
-    window.requestAnimationFrame(() => {
+    // Запускаем переключение движка в следующем macrotask после отрисовки вкладки (0 Long Tasks)
+    window.setTimeout(() => {
       if (dockTabRef.current !== nextTab) return;
 
       if (nextTab === 'light') {
@@ -710,44 +785,55 @@ export default function App() {
         setCircadianSession(null);
         setState((prev) => ({ ...prev, mode: 'music' }));
       }
-    });
+    }, 32);
   }, []);
 
-  const handleWheelDrag = useCallback((rgb: RgbColor) => {
-    bleManager.sendColor(rgb, stateRef.current.brightness, false);
-  }, []);
+  const handleWheelDrag = useCallback(
+    (rgb: RgbColor) => {
+      if (stateRef.current.mode === 'music') {
+        applyMusicColorDirect(rgb, false);
+        return;
+      }
+      bleManager.sendColor(rgb, stateRef.current.brightness, false);
+    },
+    [applyMusicColorDirect],
+  );
 
-  const applyWheelCommit = useCallback((rgb: RgbColor, smooth: boolean) => {
-    if (dockTabRef.current === 'dynamic' && stateRef.current.dynamicSource === 'custom') {
-      const hex = rgbToHex(rgb);
-      const idx = selectedDynamicIndexRef.current;
-      setState((prev) => {
-        const nextColors = [...prev.dynamicColors];
-        if (idx >= 0 && idx < nextColors.length) {
-          nextColors[idx] = hex;
+  const applyWheelCommit = useCallback(
+    (rgb: RgbColor, smooth: boolean) => {
+      if (dockTabRef.current === 'dynamic' && stateRef.current.dynamicSource === 'custom') {
+        const hex = rgbToHex(rgb);
+        const idx = selectedDynamicIndexRef.current;
+        setState((prev) => {
+          const nextColors = [...prev.dynamicColors];
+          if (idx >= 0 && idx < nextColors.length) {
+            nextColors[idx] = hex;
+          }
+          return { ...prev, dynamicColors: nextColors };
+        });
+        if (smooth) {
+          bleManager.sendColorSmooth(rgb, stateRef.current.brightness, false);
+        } else {
+          bleManager.sendColor(rgb, stateRef.current.brightness, true);
         }
-        return { ...prev, dynamicColors: nextColors };
-      });
+        return;
+      }
+
+      if (stateRef.current.mode === 'music') {
+        applyMusicColorDirect(rgb, true);
+        return;
+      }
+
+      setCircadianSession(null);
       if (smooth) {
         bleManager.sendColorSmooth(rgb, stateRef.current.brightness, false);
       } else {
         bleManager.sendColor(rgb, stateRef.current.brightness, true);
       }
-      return;
-    }
-
-    setCircadianSession(null);
-    if (smooth) {
-      bleManager.sendColorSmooth(rgb, stateRef.current.brightness, false);
-    } else {
-      bleManager.sendColor(rgb, stateRef.current.brightness, true);
-    }
-    setState((prev) => ({
-      ...prev,
-      color: rgb,
-      mode: prev.mode === 'music' ? 'music' : 'static',
-    }));
-  }, []);
+      setState((prev) => ({ ...prev, color: rgb, mode: 'static' }));
+    },
+    [applyMusicColorDirect],
+  );
 
   const handleWheelTap = useCallback(
     (rgb: RgbColor) => {
@@ -764,20 +850,38 @@ export default function App() {
     [applyWheelCommit],
   );
 
+  const handleQuickWarmWhite = useCallback(
+    (rgb: RgbColor) => {
+      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      if (stateRef.current.mode === 'music') {
+        applyMusicColorDirect(rgb, true);
+      } else {
+        setCircadianSession(null);
+        bleManager.sendColorSmooth(rgb, stateRef.current.brightness, false);
+        setState((prev) => ({ ...prev, color: rgb, mode: 'static' }));
+      }
+      showToast('Тёплый белый · 2700K');
+    },
+    [applyMusicColorDirect, showToast],
+  );
+
   const handleWheelPoleCross = useCallback(() => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
   }, []);
 
-  const handleSelectSwatch = useCallback((rgb: RgbColor) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
-    setCircadianSession(null);
-    bleManager.sendColorSmooth(rgb, stateRef.current.brightness, false);
-    setState((prev) => ({
-      ...prev,
-      color: rgb,
-      mode: prev.mode === 'music' ? 'music' : 'static',
-    }));
-  }, []);
+  const handleSelectSwatch = useCallback(
+    (rgb: RgbColor) => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      if (stateRef.current.mode === 'music') {
+        applyMusicColorDirect(rgb, true);
+        return;
+      }
+      setCircadianSession(null);
+      bleManager.sendColorSmooth(rgb, stateRef.current.brightness, false);
+      setState((prev) => ({ ...prev, color: rgb, mode: 'static' }));
+    },
+    [applyMusicColorDirect],
+  );
 
   const handleSelectScene = useCallback(
     (scene: ScenePreset) => {
@@ -799,6 +903,111 @@ export default function App() {
     },
     [showToast],
   );
+
+  // ==================== ОБРАБОТЧИКИ МОМЕНТОВ ====================
+
+  const handleSaveCurrentMoment = useCallback(
+    (name: string) => {
+      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      const s = stateRef.current;
+      const modeKind: RoomMoment['mode'] =
+        s.mode === 'music' ? 'music' : s.mode === 'custom-dynamic' ? 'custom-dynamic' : 'static';
+      const entry: RoomMoment = {
+        id: `mom-${Date.now().toString(36)}`,
+        name: name.trim().slice(0, 24) || `Момент ${s.moments.length + 1}`,
+        mode: modeKind,
+        color: { ...s.color },
+        brightness: s.brightness,
+        ...(modeKind === 'custom-dynamic'
+          ? {
+              dynamicColors: [...s.dynamicColors],
+              dynamicStyle: s.dynamicStyle,
+              dynamicStepSeconds: s.dynamicStepSeconds,
+              dynamicDepth: s.dynamicDepth,
+            }
+          : {}),
+        ...(modeKind === 'music'
+          ? {
+              musicSubMode: s.musicSubMode,
+              musicTuning: { ...s.musicTuning },
+            }
+          : {}),
+      };
+      setState((prev) => ({
+        ...prev,
+        moments: [entry, ...prev.moments].slice(0, 16),
+      }));
+      showToast(`Момент «${entry.name}» сохранён`);
+    },
+    [showToast],
+  );
+
+  const handleApplyMoment = useCallback(
+    (moment: RoomMoment) => {
+      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      setCircadianSession(null);
+      const wasOff = !stateRef.current.power;
+
+      if (moment.mode === 'custom-dynamic' && moment.dynamicColors?.length) {
+        setDockTab('dynamic');
+        setState((prev) => ({
+          ...prev,
+          power: true,
+          mode: 'custom-dynamic',
+          dynamicSource: 'custom',
+          dynamicColors: [...(moment.dynamicColors ?? prev.dynamicColors)],
+          dynamicStyle: moment.dynamicStyle ?? prev.dynamicStyle,
+          dynamicStepSeconds: moment.dynamicStepSeconds ?? prev.dynamicStepSeconds,
+          dynamicDepth: moment.dynamicDepth ?? prev.dynamicDepth,
+          dynamicBrightness: moment.brightness,
+          brightness: moment.brightness,
+        }));
+      } else if (moment.mode === 'music') {
+        setDockTab('music');
+        setState((prev) => ({
+          ...prev,
+          power: true,
+          mode: 'music',
+          color: { ...moment.color },
+          brightness: moment.brightness,
+          musicSubMode: moment.musicSubMode ?? prev.musicSubMode,
+          musicTuning: moment.musicTuning ? { ...moment.musicTuning } : prev.musicTuning,
+        }));
+      } else {
+        setState((prev) => ({
+          ...prev,
+          power: true,
+          mode: 'static',
+          color: { ...moment.color },
+          brightness: moment.brightness,
+        }));
+        if (wasOff) {
+          bleManager.sendPowerSmooth(true, moment.color, moment.brightness);
+        }
+        bleManager.sendColorSmooth(moment.color, moment.brightness, true);
+      }
+
+      if (wasOff && moment.mode !== 'static') {
+        bleManager.sendPower(true);
+      }
+      showToast(`Момент: ${moment.name}`);
+    },
+    [showToast],
+  );
+
+  const handleDeleteMoment = useCallback(
+    (id: string) => {
+      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      setState((prev) => ({
+        ...prev,
+        moments: prev.moments.filter((m) => m.id !== id),
+      }));
+      showToast('Момент удалён');
+    },
+    [showToast],
+  );
+
+  // ==================== ЦИРКАДНЫЕ, СВОТЧИ, ФОТО ====================
 
   const handleStartCircadian = useCallback(
     (kind: CircadianKind, durationMin: number) => {
@@ -888,8 +1097,6 @@ export default function App() {
     [showToast],
   );
 
-  // ==================== ОБРАБОТЧИКИ ФОТО-ПАЛИТРЫ ====================
-
   const handleApplyPhotoColor = useCallback(
     (rgb: RgbColor) => {
       triggerHaptic('light', stateRef.current.hapticsEnabled);
@@ -913,7 +1120,7 @@ export default function App() {
         ...prev,
         power: true,
         dynamicSource: 'custom',
-        dynamicColors: hexColors.slice(0, 8),
+        dynamicColors: hexColors.slice(0, 10),
         dynamicStyle: 'crossfade',
         mode: 'custom-dynamic',
       }));
@@ -935,13 +1142,18 @@ export default function App() {
   }, []);
 
   const handleBrightnessCommit = useCallback((val: number) => {
-    if (stateRef.current.mode !== 'music' && stateRef.current.mode !== 'custom-dynamic') {
+    if (stateRef.current.mode === 'custom-dynamic') {
+      customDynamicEngine.updateParams({ baseBrightness: val });
+      setState((prev) => ({ ...prev, brightness: val, dynamicBrightness: val }));
+      return;
+    }
+    if (stateRef.current.mode !== 'music') {
       bleManager.sendBrightness(stateRef.current.color, val, true);
     }
     setState((prev) => ({ ...prev, brightness: val }));
   }, []);
 
-  // ==================== ОБРАБОТЧИКИ ДИНАМИКИ ====================
+  // ==================== ОБРАБОТЧИКИ СТУДИИ ДИНАМИКИ ====================
 
   const handleDynamicSourceChange = useCallback((src: 'custom' | 'hardware') => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
@@ -964,20 +1176,50 @@ export default function App() {
     setSelectedDynamicIndex(index);
   }, []);
 
+  const handleUpdateDynamicStepColor = useCallback((index: number, hex: string) => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setState((prev) => {
+      const next = [...prev.dynamicColors];
+      if (index >= 0 && index < next.length) next[index] = hex;
+      return { ...prev, dynamicColors: next };
+    });
+  }, []);
+
   const handleAddColorStep = useCallback(() => {
-    if (stateRef.current.dynamicColors.length >= 8) return;
+    if (stateRef.current.dynamicColors.length >= 10) return;
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     const currentHex = rgbToHex(stateRef.current.color);
-    const fallbackPalette = ['#2CE0B8', '#FF5277', '#5570FF', '#FFD15C', '#A64DFF', '#FF7833'];
+    const fallbackPalette = [
+      '#2CE0B8',
+      '#FF5277',
+      '#5570FF',
+      '#FFD15C',
+      '#A64DFF',
+      '#FF7833',
+      '#14C4E8',
+      '#FF3B14',
+    ];
     const nextHex = stateRef.current.dynamicColors.includes(currentHex)
       ? (fallbackPalette.find((c) => !stateRef.current.dynamicColors.includes(c)) ?? currentHex)
       : currentHex;
     const nextIdx = stateRef.current.dynamicColors.length;
     setState((prev) => ({
       ...prev,
-      dynamicColors: [...prev.dynamicColors, nextHex].slice(0, 8),
+      dynamicColors: [...prev.dynamicColors, nextHex].slice(0, 10),
     }));
     setSelectedDynamicIndex(nextIdx);
+  }, []);
+
+  const handleDuplicateColorStep = useCallback((index: number) => {
+    if (stateRef.current.dynamicColors.length >= 10) return;
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setState((prev) => {
+      const next = [...prev.dynamicColors];
+      const target = next[index] ?? '#FF8429';
+      next.splice(index + 1, 0, target);
+      return { ...prev, dynamicColors: next.slice(0, 10) };
+    });
+    setSelectedDynamicIndex(index + 1);
   }, []);
 
   const handleRemoveColorStep = useCallback((index: number) => {
@@ -1004,6 +1246,17 @@ export default function App() {
     setSelectedDynamicIndex(target);
   }, []);
 
+  const handleReplaceDynamicColors = useCallback(
+    (colors: string[]) => {
+      if (colors.length < 2) return;
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      setSelectedDynamicIndex(0);
+      setState((prev) => ({ ...prev, dynamicColors: colors.slice(0, 10) }));
+      showToast('Сгенерирована цветовая гармония');
+    },
+    [showToast],
+  );
+
   const handleDynamicStyleChange = useCallback((nextStyle: DynamicTransitionStyle) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     setState((prev) => ({ ...prev, dynamicStyle: nextStyle }));
@@ -1018,39 +1271,68 @@ export default function App() {
     setState((prev) => ({ ...prev, dynamicStepSeconds: sec }));
   }, []);
 
+  const handleDynamicDepthDrag = useCallback((depth: number) => {
+    customDynamicEngine.updateParams({ depth });
+  }, []);
+
+  const handleDynamicDepthCommit = useCallback((depth: number) => {
+    customDynamicEngine.updateParams({ depth });
+    setState((prev) => ({ ...prev, dynamicDepth: Math.round(depth) }));
+  }, []);
+
+  const handleDynamicBrightnessDrag = useCallback((br: number) => {
+    customDynamicEngine.updateParams({ baseBrightness: br });
+  }, []);
+
+  const handleDynamicBrightnessCommit = useCallback((br: number) => {
+    const rounded = Math.round(br);
+    customDynamicEngine.updateParams({ baseBrightness: rounded });
+    setState((prev) => ({ ...prev, dynamicBrightness: rounded, brightness: rounded }));
+  }, []);
+
   const handleApplyDynamicPreset = useCallback(
     (preset: CustomDynamicPreset) => {
       triggerHaptic('light', stateRef.current.hapticsEnabled);
       setSelectedDynamicIndex(0);
+      const nextDepth = preset.depth ?? 72;
+      const nextBr = preset.brightness ?? stateRef.current.brightness;
       setState((prev) => ({
         ...prev,
         dynamicSource: 'custom',
         dynamicColors: [...preset.colors],
         dynamicStyle: preset.style,
         dynamicStepSeconds: preset.stepSeconds,
+        dynamicDepth: nextDepth,
+        dynamicBrightness: nextBr,
+        brightness: nextBr,
         mode: 'custom-dynamic',
       }));
-      showToast(`Набор: ${preset.name}`);
+      showToast(`Эффект: ${preset.name}`);
     },
     [showToast],
   );
 
-  const handleSaveDynamicPreset = useCallback(() => {
-    triggerHaptic('success', stateRef.current.hapticsEnabled);
-    const num = stateRef.current.savedDynamicPresets.length + 1;
-    const entry: CustomDynamicPreset = {
-      id: `user-${Date.now().toString(36)}`,
-      name: `Свой ${num}`,
-      colors: [...stateRef.current.dynamicColors],
-      style: stateRef.current.dynamicStyle,
-      stepSeconds: stateRef.current.dynamicStepSeconds,
-    };
-    setState((prev) => ({
-      ...prev,
-      savedDynamicPresets: [...prev.savedDynamicPresets, entry].slice(-8),
-    }));
-    showToast(`Сохранён набор «${entry.name}»`);
-  }, [showToast]);
+  const handleSaveNamedDynamicPreset = useCallback(
+    (name: string) => {
+      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      const s = stateRef.current;
+      const entry: CustomDynamicPreset = {
+        id: `user-${Date.now().toString(36)}`,
+        name: name.trim().slice(0, 28) || `Эффект ${s.savedDynamicPresets.length + 1}`,
+        colors: [...s.dynamicColors],
+        style: s.dynamicStyle,
+        stepSeconds: s.dynamicStepSeconds,
+        depth: s.dynamicDepth,
+        brightness: s.dynamicBrightness,
+      };
+      setState((prev) => ({
+        ...prev,
+        savedDynamicPresets: [...prev.savedDynamicPresets, entry].slice(-24),
+      }));
+      showToast(`Сохранён эффект «${entry.name}»`);
+    },
+    [showToast],
+  );
 
   const handleDeleteSavedDynamicPreset = useCallback(
     (id: string) => {
@@ -1059,7 +1341,7 @@ export default function App() {
         ...prev,
         savedDynamicPresets: prev.savedDynamicPresets.filter((p) => p.id !== id),
       }));
-      showToast('Набор удалён');
+      showToast('Эффект удалён');
     },
     [showToast],
   );
@@ -1134,12 +1416,6 @@ export default function App() {
     [showToast],
   );
 
-  const handleOpenTuningSheet = useCallback(() => {
-    setTuningSheetMounted(true);
-    setTuningSheetOpen(true);
-  }, []);
-  const handleCloseTuningSheet = useCallback(() => setTuningSheetOpen(false), []);
-
   const handleRetryAudioSource = useCallback(() => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
     const preferDemo =
@@ -1157,7 +1433,7 @@ export default function App() {
     void audioEngine.start(stateRef.current.musicSource, true);
   }, []);
 
-  // ==================== ОБРАБОТЧИКИ ТАЙМЕРА ====================
+  // ==================== ОБРАБОТЧИКИ ТАЙМЕРА И РАСПИСАНИЙ ====================
 
   const handleApplyTimer = useCallback(
     (next: PersistedTimerState) => {
@@ -1218,6 +1494,38 @@ export default function App() {
   const handleChangeDefaultSoftFade = useCallback((enabled: boolean) => {
     setState((prev) => ({ ...prev, timerSoftFadeDefault: enabled }));
   }, []);
+
+  const handleAddSchedule = useCallback(
+    (schedule: LedSchedule) => {
+      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      setState((prev) => ({
+        ...prev,
+        schedules: [...prev.schedules, schedule].slice(0, MAX_SCHEDULES),
+      }));
+      showToast(`Расписание на ${formatScheduleClock(schedule.hour, schedule.minute)} добавлено`);
+    },
+    [showToast],
+  );
+
+  const handleToggleSchedule = useCallback((id: string) => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    setState((prev) => ({
+      ...prev,
+      schedules: prev.schedules.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)),
+    }));
+  }, []);
+
+  const handleDeleteSchedule = useCallback(
+    (id: string) => {
+      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      setState((prev) => ({
+        ...prev,
+        schedules: prev.schedules.filter((s) => s.id !== id),
+      }));
+      showToast('Расписание удалено');
+    },
+    [showToast],
+  );
 
   // ==================== ОБРАБОТЧИКИ ШТОРКИ УСТРОЙСТВА ====================
 
@@ -1296,19 +1604,35 @@ export default function App() {
 
   const handleRequestIgnoreBatteryOpt = useCallback(() => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    if (!isNativeSystemAudioSupported()) {
+    if (!isNativeLedAvailable()) {
       showToast('Доступно в Android-приложении');
       return;
     }
-    void SystemAudio.requestIgnoreBatteryOptimizations()
+    void NativeLed.requestIgnoreBatteryOptimizations()
       .then((res) => {
         setIgnoringBatteryOpt(Boolean(res.ignoring));
-        if (res.ignoring) {
-          showToast('Ограничения батареи уже сняты');
-        }
+        if (res.ignoring) showToast('Ограничения батареи уже сняты');
       })
       .catch(() => {
         showToast('Откройте настройки батареи Android вручную');
+      });
+  }, [showToast]);
+
+  const handleRequestExactAlarms = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    if (!isNativeLedAvailable()) {
+      showToast('Доступно в Android-приложении');
+      return;
+    }
+    void NativeLed.openExactAlarmSettings()
+      .then((res) => {
+        if (res.granted) {
+          setCanScheduleExactAlarms(true);
+          showToast('Точные таймеры уже разрешены');
+        }
+      })
+      .catch(() => {
+        showToast('Откройте настройки будильников Android');
       });
   }, [showToast]);
 
@@ -1319,22 +1643,77 @@ export default function App() {
     setUpdateSheetTarget(info);
   }, []);
 
+  const cancelSheetUnmount = useCallback((key: string) => {
+    const id = sheetUnmountTimersRef.current[key];
+    if (id !== undefined) {
+      window.clearTimeout(id);
+      delete sheetUnmountTimersRef.current[key];
+    }
+  }, []);
+
+  const scheduleSheetUnmount = useCallback(
+    (key: string, unmount: () => void) => {
+      cancelSheetUnmount(key);
+      sheetUnmountTimersRef.current[key] = window.setTimeout(() => {
+        delete sheetUnmountTimersRef.current[key];
+        unmount();
+      }, 320);
+    },
+    [cancelSheetUnmount],
+  );
+
   const handleOpenDeviceSheet = useCallback(() => {
+    cancelSheetUnmount('device');
     setDeviceSheetMounted(true);
-    setDeviceSheetOpen(true);
-    refreshBatteryOptimizationStatus();
-  }, [refreshBatteryOptimizationStatus]);
-  const handleCloseDeviceSheet = useCallback(() => setDeviceSheetOpen(false), []);
+    window.requestAnimationFrame(() => setDeviceSheetOpen(true));
+    refreshNativeSystemPermissions();
+  }, [cancelSheetUnmount, refreshNativeSystemPermissions]);
+  const handleCloseDeviceSheet = useCallback(() => {
+    setDeviceSheetOpen(false);
+    scheduleSheetUnmount('device', () => setDeviceSheetMounted(false));
+  }, [scheduleSheetUnmount]);
+
   const handleOpenTimerSheet = useCallback(() => {
+    cancelSheetUnmount('timer');
     setTimerSheetMounted(true);
-    setTimerSheetOpen(true);
-  }, []);
-  const handleCloseTimerSheet = useCallback(() => setTimerSheetOpen(false), []);
+    window.requestAnimationFrame(() => setTimerSheetOpen(true));
+    refreshNativeSystemPermissions();
+  }, [cancelSheetUnmount, refreshNativeSystemPermissions]);
+  const handleCloseTimerSheet = useCallback(() => {
+    setTimerSheetOpen(false);
+    scheduleSheetUnmount('timer', () => setTimerSheetMounted(false));
+  }, [scheduleSheetUnmount]);
+
   const handleOpenPhotoSheet = useCallback(() => {
+    cancelSheetUnmount('photo');
     setPhotoSheetMounted(true);
-    setPhotoSheetOpen(true);
-  }, []);
-  const handleClosePhotoSheet = useCallback(() => setPhotoSheetOpen(false), []);
+    window.requestAnimationFrame(() => setPhotoSheetOpen(true));
+  }, [cancelSheetUnmount]);
+  const handleClosePhotoSheet = useCallback(() => {
+    setPhotoSheetOpen(false);
+    scheduleSheetUnmount('photo', () => setPhotoSheetMounted(false));
+  }, [scheduleSheetUnmount]);
+
+  const handleOpenTuningSheet = useCallback(() => {
+    cancelSheetUnmount('tuning');
+    setTuningSheetMounted(true);
+    window.requestAnimationFrame(() => setTuningSheetOpen(true));
+  }, [cancelSheetUnmount]);
+  const handleCloseTuningSheet = useCallback(() => {
+    setTuningSheetOpen(false);
+    scheduleSheetUnmount('tuning', () => setTuningSheetMounted(false));
+  }, [scheduleSheetUnmount]);
+
+  const handleOpenStudioSheet = useCallback(() => {
+    cancelSheetUnmount('studio');
+    setStudioSheetMounted(true);
+    window.requestAnimationFrame(() => setStudioSheetOpen(true));
+  }, [cancelSheetUnmount]);
+  const handleCloseStudioSheet = useCallback(() => {
+    setStudioSheetOpen(false);
+    scheduleSheetUnmount('studio', () => setStudioSheetMounted(false));
+  }, [scheduleSheetUnmount]);
+
   const handleCloseUpdateSheet = useCallback(() => setUpdateSheetTarget(null), []);
   const handleStartScan = useCallback(() => void bleManager.startScan(), []);
   const handleStopScan = useCallback(() => void bleManager.stopScan(), []);
@@ -1357,6 +1736,12 @@ export default function App() {
     () => findMatchingScene(state.color, state.brightness, state.mode === 'static'),
     [state.color, state.brightness, state.mode],
   );
+
+  const nextScheduleBadge = useMemo(() => {
+    const next = findNextActiveSchedule(state.schedules);
+    if (!next) return null;
+    return formatScheduleClock(next.schedule.hour, next.schedule.minute);
+  }, [state.schedules]);
 
   const isEditingCustomDynamic = dockTab === 'dynamic' && state.dynamicSource === 'custom';
   const wheelDisplayColor = useMemo(() => {
@@ -1384,7 +1769,7 @@ export default function App() {
   return (
     <div className="flex min-h-dvh w-full justify-center bg-canvas text-ink sm:items-center sm:py-5">
       <div className="relative flex min-h-dvh w-full max-w-[420px] flex-col bg-canvas sm:min-h-[820px] sm:max-h-[860px] sm:rounded-[24px] sm:border sm:border-line">
-        {/* 1. Верхняя утилитарная строка (без кнопки питания) */}
+        {/* 1. Верхняя утилитарная строка */}
         <TopBar
           ble={ble}
           theme={state.theme}
@@ -1392,6 +1777,8 @@ export default function App() {
           timerRemainingSec={timerRemainingSec}
           timerMode={state.activeTimer?.mode ?? null}
           timerClockLabel={state.activeTimer?.targetClockLabel ?? null}
+          nextScheduleBadge={nextScheduleBadge}
+          musicBackgroundBadge={audio.running && dockTab !== 'music'}
           updateVersion={availableUpdate?.version ?? null}
           onOpenDeviceSheet={handleOpenDeviceSheet}
           onOpenUpdateSheet={handleOpenUpdateSheet}
@@ -1400,7 +1787,7 @@ export default function App() {
           onToggleTheme={handleToggleTheme}
         />
 
-        {/* 2. Главная студийная сцена: гигантская цифра 82%, калиброванный диск Leica и вертикальный фейдер яркости */}
+        {/* 2. Главная студийная сцена */}
         <LightStage
           color={wheelDisplayColor}
           brightness={state.brightness}
@@ -1411,17 +1798,21 @@ export default function App() {
           onDragColor={handleWheelDrag}
           onTapColor={handleWheelTap}
           onCommitColor={handleWheelCommit}
+          onQuickWarmWhite={handleQuickWarmWhite}
           onPoleCross={handleWheelPoleCross}
           onDragBrightness={handleBrightnessDrag}
           onCommitBrightness={handleBrightnessCommit}
         />
 
-        {/* 3. Архитектурная типографическая линейка режимов */}
+        {/* 3. Архитектурная линейка режимов со скользящим GPU-индикатором */}
         <ModeRail activeTab={dockTab} onChangeTab={handleDockChange} />
 
-        {/* 4. Бескаркасная контекстная зона (Цвет / Динамика / Музыка / Сцены; предсмонтирована для 0 Long Tasks) */}
-        <main className="flex flex-1 flex-col justify-center px-5 py-3">
-          <div className={dockTab === 'light' ? undefined : 'hidden'}>
+        {/* 4. Бескаркасная контекстная зона (hidden на неактивных вкладках = 0 пересчёта стилей при смене цвета) */}
+        <main
+          className="flex flex-1 flex-col justify-center px-5 py-2.5"
+          style={{ contain: 'layout style' }}
+        >
+          <div className={dockTab === 'light' ? 'panel-enter' : 'hidden'}>
             <ColorSwatches
               currentColor={state.color}
               customSwatches={state.customSwatches}
@@ -1433,36 +1824,40 @@ export default function App() {
             />
           </div>
 
-          <div className={dockTab === 'dynamic' ? undefined : 'hidden'}>
+          <div
+            className={dockTab === 'dynamic' ? 'panel-enter' : 'hidden'}
+            style={{ contain: 'layout style' }}
+          >
             <DynamicPanel
               source={state.dynamicSource}
               mode={state.mode}
               speed={state.speed}
               dimmed={!state.power}
+              active={dockTab === 'dynamic' && !studioSheetOpen}
               colors={state.dynamicColors}
               selectedIndex={selectedDynamicIndex}
               runningIndex={dynamicSnap.activeIndex}
               style={state.dynamicStyle}
               stepSeconds={state.dynamicStepSeconds}
+              depth={state.dynamicDepth}
+              brightness={state.dynamicBrightness}
               savedPresets={state.savedDynamicPresets}
               onChangeSource={handleDynamicSourceChange}
               onSelectColorStep={handleSelectColorStep}
               onAddColorStep={handleAddColorStep}
-              onRemoveColorStep={handleRemoveColorStep}
-              onMoveColorStep={handleMoveColorStep}
               onChangeStyle={handleDynamicStyleChange}
               onDragStepSeconds={handleDynamicTempoDrag}
               onCommitStepSeconds={handleDynamicTempoCommit}
               onApplyPreset={handleApplyDynamicPreset}
-              onSaveCurrentPreset={handleSaveDynamicPreset}
               onDeleteSavedPreset={handleDeleteSavedDynamicPreset}
+              onOpenStudio={handleOpenStudioSheet}
               onChangeHardwareMode={handleHardwareDynamicModeChange}
               onDragSpeed={handleSpeedDrag}
               onCommitSpeed={handleSpeedCommit}
             />
           </div>
 
-          <div className={dockTab === 'music' ? undefined : 'hidden'}>
+          <div className={dockTab === 'music' ? 'panel-enter' : 'hidden'}>
             <MusicPanel
               audio={audio}
               selectedSource={state.musicSource}
@@ -1483,20 +1878,24 @@ export default function App() {
             />
           </div>
 
-          {dockTab === 'scenes' ? (
+          <div className={dockTab === 'scenes' ? 'panel-enter' : 'hidden'}>
             <ScenesPanel
               activeSceneId={activeSceneId}
               nightlightFadeActive={Boolean(state.activeTimer?.softFade)}
               circadian={circadianView}
+              moments={state.moments}
               onSelectScene={handleSelectScene}
               onToggleNightlightFade={handleToggleNightlightFade}
               onStartCircadian={handleStartCircadian}
               onStopCircadian={handleStopCircadian}
+              onSaveCurrentMoment={handleSaveCurrentMoment}
+              onApplyMoment={handleApplyMoment}
+              onDeleteMoment={handleDeleteMoment}
             />
-          ) : null}
+          </div>
         </main>
 
-        {/* 5. Нижняя аппаратная клавиша питания под большой палец */}
+        {/* 5. Нижняя аппаратная клавиша питания */}
         <PowerKey
           power={state.power}
           color={wheelDisplayColor}
@@ -1504,13 +1903,13 @@ export default function App() {
           onTogglePower={handleTogglePower}
         />
 
-        {/* Тихий статус-тост прямо над нижней клавишей питания (не перекрывает шапку и таймер) */}
+        {/* Тихий статус-тост с пружинным появлением */}
         {toastText ? (
           <div
             role="status"
             aria-live="polite"
             data-testid="status-toast"
-            className="pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+76px)] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-[8px] bg-ink px-3.5 py-1.5 text-[13px] font-medium text-canvas"
+            className="toast-spring pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom,0px)+76px)] left-1/2 z-30 whitespace-nowrap rounded-[8px] bg-ink px-3.5 py-1.5 text-[13px] font-medium text-canvas"
           >
             {toastText}
           </div>
@@ -1531,6 +1930,7 @@ export default function App() {
             hapticsEnabled={state.hapticsEnabled}
             backgroundModeEnabled={state.backgroundModeEnabled}
             ignoringBatteryOpt={ignoringBatteryOpt}
+            canScheduleExactAlarms={canScheduleExactAlarms}
             runningVersion={runningVersion}
             availableUpdate={availableUpdate}
             onUpdateFound={handleUpdateFound}
@@ -1548,6 +1948,38 @@ export default function App() {
             onToggleHaptics={handleToggleHaptics}
             onToggleBackgroundMode={handleToggleBackgroundMode}
             onRequestIgnoreBatteryOpt={handleRequestIgnoreBatteryOpt}
+            onRequestExactAlarms={handleRequestExactAlarms}
+          />
+        ) : null}
+
+        {studioSheetMounted ? (
+          <DynamicStudioSheet
+            open={studioSheetOpen}
+            onClose={handleCloseStudioSheet}
+            colors={state.dynamicColors}
+            selectedIndex={selectedDynamicIndex}
+            style={state.dynamicStyle}
+            stepSeconds={state.dynamicStepSeconds}
+            depth={state.dynamicDepth}
+            brightness={state.dynamicBrightness}
+            savedPresets={state.savedDynamicPresets}
+            onSelectColorStep={handleSelectColorStep}
+            onUpdateStepColor={handleUpdateDynamicStepColor}
+            onAddColorStep={handleAddColorStep}
+            onDuplicateColorStep={handleDuplicateColorStep}
+            onRemoveColorStep={handleRemoveColorStep}
+            onMoveColorStep={handleMoveColorStep}
+            onReplaceAllColors={handleReplaceDynamicColors}
+            onChangeStyle={handleDynamicStyleChange}
+            onDragStepSeconds={handleDynamicTempoDrag}
+            onCommitStepSeconds={handleDynamicTempoCommit}
+            onDragDepth={handleDynamicDepthDrag}
+            onCommitDepth={handleDynamicDepthCommit}
+            onDragBrightness={handleDynamicBrightnessDrag}
+            onCommitBrightness={handleDynamicBrightnessCommit}
+            onApplyPreset={handleApplyDynamicPreset}
+            onSaveNamedPreset={handleSaveNamedDynamicPreset}
+            onDeleteSavedPreset={handleDeleteSavedDynamicPreset}
           />
         ) : null}
 
@@ -1578,10 +2010,16 @@ export default function App() {
             activeTimer={state.activeTimer}
             remainingSec={timerRemainingSec}
             defaultSoftFade={state.timerSoftFadeDefault}
+            schedules={state.schedules}
+            canScheduleExactAlarms={canScheduleExactAlarms}
             onApplyTimer={handleApplyTimer}
             onExtendTimer={handleExtendTimer}
             onCancelTimer={handleCancelTimer}
             onChangeDefaultSoftFade={handleChangeDefaultSoftFade}
+            onAddSchedule={handleAddSchedule}
+            onToggleSchedule={handleToggleSchedule}
+            onDeleteSchedule={handleDeleteSchedule}
+            onRequestExactAlarms={handleRequestExactAlarms}
           />
         ) : null}
 

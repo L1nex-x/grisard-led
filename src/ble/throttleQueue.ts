@@ -1,15 +1,14 @@
 /**
- * Неубиваемая очередь защиты GATT-канала от перегрузки и дедлоков при 120 Гц драге и стриме музыки:
- * — Ограничивает частоту записи до 1 пакета в `intervalMs` (~52 мс);
- * — Коалесцирует промежуточные события в одно последнее значение;
+ * Неубиваемая очередь защиты GATT-канала от перегрузки и дедлоков при 120 Гц драге и стриме музыки (v1.6.0):
+ * — Два раздельных слота: `pendingPriority` (цвет / питание / финальный коммит) и `pending` (стрим яркости);
+ *   потоковые кадры яркости музыки НИКОГДА не могут перетереть ожидающий пакет цвета из RGB-круга!
+ * — Ограничивает частоту стрима до 1 пакета в `intervalMs` (~52 мс);
  * — Сериализует async-записи, чтобы Android BluetoothGatt не возвращал GATT_BUSY;
- * — Защищена жёстким таймаутом `timeoutMs` (~520 мс) с `generation`-меткой: если Android
- *   потерял callback `onCharacteristicWrite` и Promise завис навсегда, очередь принудительно
- *   сбрасывает `inFlight`, вызывает `onTimeout` и немедленно продолжает отправку свежих кадров;
- * — Гарантирует немедленную отправку финального пакета при `flush()`.
+ * — Защищена жёстким таймаутом `timeoutMs` (~520 мс) с `generation`-меткой от зависших GATT-колбэков;
+ * — Гарантирует немедленную отправку приоритетного пакета при `flush()`.
  */
 export interface BleThrottleQueueOptions {
-  /** Минимальный интервал между пакетами, мс (по умолчанию 52) */
+  /** Минимальный интервал между стримовыми пакетами, мс (по умолчанию 52) */
   intervalMs?: number;
   /** Жёсткий таймаут одного вызова sender, мс (по умолчанию 520) */
   timeoutMs?: number;
@@ -23,8 +22,8 @@ export class BleThrottleQueue<T> {
   private readonly onTimeout?: (consecutiveTimeouts: number) => void;
   private readonly sender: (payload: T) => Promise<void>;
 
+  private pendingPriority: T | null = null;
   private pending: T | null = null;
-  private forceImmediate = false;
   private inFlight = false;
   private inFlightGen = 0;
   private consecutiveTimeouts = 0;
@@ -47,21 +46,23 @@ export class BleThrottleQueue<T> {
     }
   }
 
-  /** Ставит значение в троттлинговую очередь (коалесцирует частые события во время драга/стрима) */
+  /** Ставит потоковое значение в троттлинговый слот (не затирает pendingPriority!) */
   enqueue(payload: T): void {
     this.pending = payload;
     this.schedule();
   }
 
   /**
-   * Гарантированно отправляет финальное значение без ожидания троттлинга (на pointerup
-   * или при клике на пресет / кнопку питания).
+   * Гарантированно отправляет приоритетное значение (цвет из круга / питание / финальный коммит)
+   * поверх стрима без ожидания троттлинга.
    */
   flush(payload?: T): void {
     if (payload !== undefined) {
-      this.pending = payload;
+      this.pendingPriority = payload;
+    } else if (this.pending !== null && this.pendingPriority === null) {
+      this.pendingPriority = this.pending;
+      this.pending = null;
     }
-    this.forceImmediate = true;
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -71,8 +72,8 @@ export class BleThrottleQueue<T> {
 
   /** Отменяет ожидающую отправку и сбрасывает зависшее состояние (при отключении/реконнекте) */
   clear(): void {
+    this.pendingPriority = null;
     this.pending = null;
-    this.forceImmediate = false;
     this.inFlight = false;
     this.inFlightGen += 1;
     this.consecutiveTimeouts = 0;
@@ -90,9 +91,13 @@ export class BleThrottleQueue<T> {
     }
   }
 
+  private hasPending(): boolean {
+    return this.pendingPriority !== null || this.pending !== null;
+  }
+
   private schedule(): void {
-    if (this.inFlight) return;
-    if (this.forceImmediate) {
+    if (this.inFlight || !this.hasPending()) return;
+    if (this.pendingPriority !== null) {
       this.drain();
       return;
     }
@@ -111,10 +116,19 @@ export class BleThrottleQueue<T> {
   }
 
   private drain(): void {
-    if (this.inFlight || this.pending === null) return;
-    const payload = this.pending;
-    this.pending = null;
-    this.forceImmediate = false;
+    if (this.inFlight || !this.hasPending()) return;
+
+    let payload: T;
+    if (this.pendingPriority !== null) {
+      payload = this.pendingPriority;
+      this.pendingPriority = null;
+    } else if (this.pending !== null) {
+      payload = this.pending;
+      this.pending = null;
+    } else {
+      return;
+    }
+
     this.inFlight = true;
     this.inFlightGen += 1;
     const myGen = this.inFlightGen;
@@ -128,7 +142,7 @@ export class BleThrottleQueue<T> {
       this.inFlightGen += 1;
       this.consecutiveTimeouts += 1;
       this.onTimeout?.(this.consecutiveTimeouts);
-      if (this.pending !== null) {
+      if (this.hasPending()) {
         this.schedule();
       }
     }, this.timeoutMs);
@@ -145,7 +159,7 @@ export class BleThrottleQueue<T> {
         if (this.inFlightGen !== myGen) return;
         this.clearWatchdog();
         this.inFlight = false;
-        if (this.pending !== null) {
+        if (this.hasPending()) {
           this.schedule();
         }
       });

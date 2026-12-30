@@ -22,7 +22,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // Регистрируем нативный плагин фонового аудио и управления сервисом ДО super.onCreate(...)
+        // Регистрируем нативные плагины ядра v1.6.0 ДО super.onCreate(...)
+        registerPlugin(NativeLedPlugin.class);
         registerPlugin(SystemAudioPlugin.class);
 
         audioPermissionLauncher = registerForActivityResult(

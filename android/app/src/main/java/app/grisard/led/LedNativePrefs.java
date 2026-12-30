@@ -1,0 +1,181 @@
+package app.grisard.led;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import androidx.annotation.Nullable;
+
+/**
+ * Потокобезопасное нативное хранилище Grisard LED v1.6.0 (SharedPreferences):
+ * хранит последний BLE-контроллер, калибровку, состояние питания/цвета, ночной таймер и расписания,
+ * чтобы LedBackgroundService, LedAlarmReceiver, LedBootReceiver и LedQuickTileService работали
+ * полностью автономно даже при выгруженном WebView.
+ */
+public final class LedNativePrefs {
+
+    private static final String PREFS_NAME = "grisard_led_native_v16";
+
+    private static final String KEY_DEVICE_ID = "device_id";
+    private static final String KEY_DEVICE_NAME = "device_name";
+    private static final String KEY_PROTOCOL = "protocol";
+    private static final String KEY_PROTOCOL_OVERRIDE = "protocol_override";
+    private static final String KEY_CHANNEL_ORDER = "channel_order";
+    private static final String KEY_CAL_PROFILE = "cal_profile";
+    private static final String KEY_CAL_R = "cal_r";
+    private static final String KEY_CAL_G = "cal_g";
+    private static final String KEY_CAL_B = "cal_b";
+    private static final String KEY_POWER = "power";
+    private static final String KEY_COLOR_R = "color_r";
+    private static final String KEY_COLOR_G = "color_g";
+    private static final String KEY_COLOR_B = "color_b";
+    private static final String KEY_BRIGHTNESS = "brightness";
+
+    private static final String KEY_TIMER_END_MS = "timer_end_ms";
+    private static final String KEY_TIMER_SOFT_FADE = "timer_soft_fade";
+    private static final String KEY_TIMER_MODE = "timer_mode";
+    private static final String KEY_TIMER_CLOCK_LABEL = "timer_clock_label";
+
+    private static final String KEY_SCHEDULES_JSON = "schedules_json";
+
+    private LedNativePrefs() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static void saveLastDevice(Context ctx, String deviceId, String name, String protocol) {
+        prefs(ctx)
+            .edit()
+            .putString(KEY_DEVICE_ID, deviceId)
+            .putString(KEY_DEVICE_NAME, name)
+            .putString(KEY_PROTOCOL, protocol != null ? protocol : "elk-bledom")
+            .apply();
+    }
+
+    @Nullable
+    public static String getLastDeviceId(Context ctx) {
+        return prefs(ctx).getString(KEY_DEVICE_ID, null);
+    }
+
+    public static String getLastDeviceName(Context ctx) {
+        return prefs(ctx).getString(KEY_DEVICE_NAME, "ELK-BLEDOM");
+    }
+
+    public static String getLastProtocol(Context ctx) {
+        return prefs(ctx).getString(KEY_PROTOCOL, "elk-bledom");
+    }
+
+    public static String getProtocolOverride(Context ctx) {
+        return prefs(ctx).getString(KEY_PROTOCOL_OVERRIDE, "auto");
+    }
+
+    public static String getChannelOrder(Context ctx) {
+        return prefs(ctx).getString(KEY_CHANNEL_ORDER, "RGB");
+    }
+
+    public static String getCalibrationProfile(Context ctx) {
+        return prefs(ctx).getString(KEY_CAL_PROFILE, "grisard-rgb");
+    }
+
+    public static int getCalBalR(Context ctx) {
+        return prefs(ctx).getInt(KEY_CAL_R, 100);
+    }
+
+    public static int getCalBalG(Context ctx) {
+        return prefs(ctx).getInt(KEY_CAL_G, 100);
+    }
+
+    public static int getCalBalB(Context ctx) {
+        return prefs(ctx).getInt(KEY_CAL_B, 100);
+    }
+
+    public static void saveConfig(
+        Context ctx,
+        String protocolOverride,
+        String channelOrder,
+        String calProfile,
+        int balR,
+        int balG,
+        int balB
+    ) {
+        prefs(ctx)
+            .edit()
+            .putString(KEY_PROTOCOL_OVERRIDE, protocolOverride != null ? protocolOverride : "auto")
+            .putString(KEY_CHANNEL_ORDER, channelOrder != null ? channelOrder : "RGB")
+            .putString(KEY_CAL_PROFILE, calProfile != null ? calProfile : "grisard-rgb")
+            .putInt(KEY_CAL_R, Math.max(50, Math.min(100, balR)))
+            .putInt(KEY_CAL_G, Math.max(50, Math.min(100, balG)))
+            .putInt(KEY_CAL_B, Math.max(50, Math.min(100, balB)))
+            .apply();
+    }
+
+    public static void savePower(Context ctx, boolean on) {
+        prefs(ctx).edit().putBoolean(KEY_POWER, on).apply();
+    }
+
+    public static boolean getPower(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_POWER, false);
+    }
+
+    public static void saveColorAndBrightness(Context ctx, int r, int g, int b, int brightness) {
+        prefs(ctx)
+            .edit()
+            .putInt(KEY_COLOR_R, Math.max(0, Math.min(255, r)))
+            .putInt(KEY_COLOR_G, Math.max(0, Math.min(255, g)))
+            .putInt(KEY_COLOR_B, Math.max(0, Math.min(255, b)))
+            .putInt(KEY_BRIGHTNESS, Math.max(1, Math.min(100, brightness)))
+            .apply();
+    }
+
+    public static int[] getLastColor(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        return new int[] {
+            p.getInt(KEY_COLOR_R, 245),
+            p.getInt(KEY_COLOR_G, 146),
+            p.getInt(KEY_COLOR_B, 64),
+        };
+    }
+
+    public static int getLastBrightness(Context ctx) {
+        return prefs(ctx).getInt(KEY_BRIGHTNESS, 82);
+    }
+
+    public static void saveSleepTimer(
+        Context ctx,
+        long endAtMs,
+        boolean softFade,
+        @Nullable String mode,
+        @Nullable String clockLabel
+    ) {
+        prefs(ctx)
+            .edit()
+            .putLong(KEY_TIMER_END_MS, endAtMs)
+            .putBoolean(KEY_TIMER_SOFT_FADE, softFade)
+            .putString(KEY_TIMER_MODE, mode != null ? mode : "duration")
+            .putString(KEY_TIMER_CLOCK_LABEL, clockLabel)
+            .apply();
+    }
+
+    public static void clearSleepTimer(Context ctx) {
+        prefs(ctx)
+            .edit()
+            .remove(KEY_TIMER_END_MS)
+            .remove(KEY_TIMER_CLOCK_LABEL)
+            .apply();
+    }
+
+    public static long getSleepTimerEndMs(Context ctx) {
+        return prefs(ctx).getLong(KEY_TIMER_END_MS, 0L);
+    }
+
+    public static boolean getSleepTimerSoftFade(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_TIMER_SOFT_FADE, true);
+    }
+
+    public static void saveSchedulesJson(Context ctx, String json) {
+        prefs(ctx).edit().putString(KEY_SCHEDULES_JSON, json != null ? json : "[]").apply();
+    }
+
+    public static String getSchedulesJson(Context ctx) {
+        return prefs(ctx).getString(KEY_SCHEDULES_JSON, "[]");
+    }
+}

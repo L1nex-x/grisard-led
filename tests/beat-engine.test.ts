@@ -10,7 +10,13 @@ import {
 import { bleManager, getReconnectDelayMs } from '../src/ble/BleManager';
 import { sampleCircadianFrame } from '../src/ble/circadianEngine';
 import { BleDeadbandFilter } from '../src/ble/deadband';
-import { CustomDynamicEngine, sampleCustomDynamicFrame } from '../src/ble/dynamicEngine';
+import {
+  BUILTIN_DYNAMIC_PRESETS,
+  CustomDynamicEngine,
+  DYNAMIC_STYLES,
+  generateHarmonicPalette,
+  sampleCustomDynamicFrame,
+} from '../src/ble/dynamicEngine';
 import {
   APP_VERSION,
   canInstallOtaUpdate,
@@ -22,6 +28,15 @@ import {
 } from '../src/storage/updater';
 import { describeKelvin, kelvinToRgb, rgbToKelvinApprox } from '../src/utils/colorMath';
 import { extractDominantLightColors } from '../src/utils/photoPalette';
+import {
+  computeNextScheduleOccurrence,
+  findNextActiveSchedule,
+  formatDaysMaskLabel,
+  MASK_ALL_DAYS,
+  MASK_WEEKDAYS,
+  MASK_WEEKENDS,
+  toggleDayBit,
+} from '../src/utils/scheduleMath';
 import {
   computeClockTargetEndAt,
   computeDurationEndAt,
@@ -228,57 +243,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.5.0:
-//    — для установленного APK v1.4.0 (nativeSchema = '1.4.0') релиз v1.5.0 (minNativeVersion = '1.5.0')
+// 8. OTA-логика v1.6.0:
+//    — для установленного APK v1.5.0 (nativeSchema = '1.5.0') релиз v1.6.0 (minNativeVersion = '1.6.0')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.5.0 (1.5.0 -> 1.5.1) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.6.0 (1.6.0 -> 1.6.1) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.5.0');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.5.0');
-  assert.equal(cleanVersion('v1.5.0-rc1'), '1.5.0');
-  assert.equal(isNewerVersion('1.5.0', '1.4.0'), true);
-  assert.equal(isNewerVersion('1.5.0', '1.5.0'), false);
+  assert.equal(APP_VERSION, '1.6.0');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.6.0');
+  assert.equal(cleanVersion('v1.6.0-rc1'), '1.6.0');
+  assert.equal(isNewerVersion('1.6.0', '1.5.0'), true);
+  assert.equal(isNewerVersion('1.6.0', '1.6.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade150 = parsePagesManifest(
+  const nativeUpgrade160 = parsePagesManifest(
     {
-      version: '1.5.0',
+      version: '1.6.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.5.0',
+      minNativeVersion: '1.6.0',
     },
-    '1.4.0',
+    '1.5.0',
   );
-  assert.ok(nativeUpgrade150 !== null);
-  assert.equal(nativeUpgrade150.version, '1.5.0');
+  assert.ok(nativeUpgrade160 !== null);
+  assert.equal(nativeUpgrade160.version, '1.6.0');
   assert.equal(
-    nativeUpgrade150.requiresApkUpdate,
+    nativeUpgrade160.requiresApkUpdate,
     true,
-    '1.4.0 -> 1.5.0 MUST require APK install due to native watchdog & 4-band DSP',
+    '1.5.0 -> 1.6.0 MUST require APK install due to autonomous native Java core & AlarmManager',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade150, true),
+    canInstallOtaUpdate(nativeUpgrade160, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta151 = parsePagesManifest(
+  const futureOta161 = parsePagesManifest(
     {
-      version: '1.5.1',
+      version: '1.6.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.5.0',
+      minNativeVersion: '1.6.0',
     },
-    '1.5.0',
+    '1.6.0',
   );
-  assert.ok(futureOta151 !== null);
-  assert.equal(futureOta151.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta151, true), true);
+  assert.ok(futureOta161 !== null);
+  assert.equal(futureOta161.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta161, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta151, false),
+    canInstallOtaUpdate(futureOta161, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -586,6 +601,131 @@ import {
   );
 }
 
+// 13. Студия Динамики v1.6.0: все 7 алгоритмов, 6 шаблонов и генератор гармонии
+{
+  assert.equal(DYNAMIC_STYLES.length, 7);
+  assert.equal(BUILTIN_DYNAMIC_PRESETS.length, 6);
+
+  const palette = [
+    { r: 255, g: 59, b: 20 },
+    { r: 255, g: 122, b: 31 },
+    { r: 40, g: 180, b: 255 },
+  ];
+
+  for (const styleMeta of DYNAMIC_STYLES) {
+    const s0 = sampleCustomDynamicFrame(palette, styleMeta.id, 2.0, 0, 80, 75);
+    const sMid = sampleCustomDynamicFrame(palette, styleMeta.id, 2.0, 900, 80, 75);
+    assert.ok(s0.brightness >= 0 && s0.brightness <= 100, `${styleMeta.id} s0 br out of range`);
+    assert.ok(
+      sMid.brightness >= 0 && sMid.brightness <= 100,
+      `${styleMeta.id} sMid br out of range`,
+    );
+  }
+
+  // Строб с высокой глубиной гасит между вспышками
+  const strobeLit = sampleCustomDynamicFrame(palette, 'strobe', 1.0, 50, 90, 85);
+  const strobeDark = sampleCustomDynamicFrame(palette, 'strobe', 1.0, 600, 90, 85);
+  assert.equal(strobeLit.brightness, 90);
+  assert.equal(strobeDark.brightness, 0);
+
+  // Огонь варьирует яркость и оттенок во времени
+  const fireSamples = [0, 300, 600, 900, 1200].map(
+    (t) => sampleCustomDynamicFrame(palette, 'fire', 2.4, t, 80, 80).brightness,
+  );
+  assert.ok(
+    Math.max(...fireSamples) > Math.min(...fireSamples),
+    'Fire algorithm must flicker organically',
+  );
+
+  // Генератор гармонии выдаёт 4 валидных ЯРКИХ HEX-цвета (полная диодная яркость V=100%, не чёрные!)
+  const harm = generateHarmonicPalette({ r: 245, g: 146, b: 64 }, 0);
+  assert.equal(harm.length, 4);
+  assert.ok(harm.every((h) => /^#[0-9A-F]{6}$/.test(h)));
+  for (const h of harm) {
+    const r = Number.parseInt(h.slice(1, 3), 16);
+    const g = Number.parseInt(h.slice(3, 5), 16);
+    const b = Number.parseInt(h.slice(5, 7), 16);
+    assert.ok(
+      Math.max(r, g, b) >= 240,
+      `Harmonic color ${h} must be vivid full-brightness LED color, not dark`,
+    );
+  }
+}
+
+// 14. Железобетонный фикс RGB-круга в режиме Музыки (AudioEngine.setBaseColorImmediate)
+{
+  bleManager.enableDemoMode();
+  const engine = new AudioEngine();
+  engine.setSubMode('rhythm');
+  await engine.start('device', true);
+
+  const blue = { r: 24, g: 112, b: 255 };
+  const res = engine.setBaseColorImmediate(blue, true);
+  assert.equal(res.switchedFromRhythm, true, 'Touching RGB wheel in Rhythm must switch to Pulse');
+  assert.equal(engine.getSnapshot().subMode, 'pulse');
+
+  const nextTarget = engine.computeLedTarget({ level: 0.7, envelope: 0.9 });
+  assert.deepEqual(
+    nextTarget.activeColor,
+    blue,
+    'AudioEngine must immediately lock onto the newly picked wheel color without waiting for React',
+  );
+
+  // Повторный вызов уже в Pulse не триггерит повторный тост переключения
+  const green = { r: 28, g: 230, b: 140 };
+  const res2 = engine.setBaseColorImmediate(green, true);
+  assert.equal(res2.switchedFromRhythm, false);
+  assert.deepEqual(engine.computeLedTarget({ level: 0.5, envelope: 0.5 }).activeColor, green);
+
+  engine.dispose();
+}
+
+// 15. Еженедельные расписания (daysMask, переход через полночь, выбор ближайшего)
+{
+  assert.equal(formatDaysMaskLabel(MASK_ALL_DAYS), 'Каждый день');
+  assert.equal(formatDaysMaskLabel(MASK_WEEKDAYS), 'Будни');
+  assert.equal(formatDaysMaskLabel(MASK_WEEKENDS), 'Выходные');
+  assert.equal(toggleDayBit(1, 0), 1, 'Cannot clear last remaining weekday');
+
+  // Среда 2026-05-13 23:40 локальное время
+  const wedLate = new Date(2026, 4, 13, 23, 40, 0).getTime();
+  const nextOff = computeNextScheduleOccurrence(
+    { hour: 23, minute: 30, daysMask: MASK_ALL_DAYS, enabled: true },
+    wedLate,
+  );
+  assert.ok(nextOff !== null && nextOff > wedLate);
+  assert.equal(new Date(nextOff).getDate(), 14, 'Passed 23:30 must roll over to next day');
+
+  const soonest = findNextActiveSchedule(
+    [
+      {
+        id: 'a',
+        name: 'Утро',
+        enabled: true,
+        hour: 7,
+        minute: 30,
+        daysMask: MASK_ALL_DAYS,
+        action: 'sunrise',
+        softFade: false,
+        durationMin: 20,
+      },
+      {
+        id: 'b',
+        name: 'Ночь',
+        enabled: true,
+        hour: 0,
+        minute: 15,
+        daysMask: MASK_ALL_DAYS,
+        action: 'off',
+        softFade: true,
+        durationMin: 20,
+      },
+    ],
+    wedLate,
+  );
+  assert.equal(soonest?.schedule.id, 'b', '00:15 tomorrow must come before 07:30 tomorrow');
+}
+
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), 4-band Focus/Punch/Floor/Cooldown tuning, Background (hidden/no-rAF) Audio & Dynamic, Kelvin, Custom Timer & OTA v1.5.0 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), 7 Dynamic Algorithms, Music RGB Wheel Fix, Weekly Schedules, Background Audio/Dynamic & OTA v1.6.0 tests passed',
 );

@@ -2,7 +2,7 @@
 @import "@fontsource-variable/unbounded";
 @import "@fontsource-variable/geologica";
 
-/* ==================== Grisard LED v1.3.0 — MONOLITH DIAL (B&O Halo × Leica × Braun, 120 Гц) ==================== */
+/* ==================== Grisard LED v1.6.0 — MONOLITH DIAL (120 Гц Spring GPU Motion) ==================== */
 :root {
   color-scheme: dark light;
 
@@ -36,7 +36,10 @@
 
   --backdrop-scrim: rgba(4, 5, 7, 0.78);
 
+  /* 120 Гц пружинные кривые (строго GPU transform + opacity) */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.9, 0.3, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
@@ -203,21 +206,20 @@ html[data-oled="true"] .oled-dim-media {
 @layer components {
   .pressable {
     transform: scale(1);
-    transition-property: transform, background-color, color, opacity, border-color;
+    transition-property: transform, opacity;
     transition-duration: 140ms;
-    transition-timing-function: var(--ease-out);
+    transition-timing-function: var(--ease-snappy);
   }
 
   .pressable:active:not(:disabled) {
-    transform: scale(0.965);
+    transform: scale(0.962);
   }
 
-  /* Нижняя аппаратная клавиша питания (B&O / Braun Hardware Rocker Key) */
   .power-rocker {
     transform: scale(1);
-    transition-property: transform, background-color, color, border-color, opacity;
-    transition-duration: 160ms;
-    transition-timing-function: var(--ease-out);
+    transition-property: transform, opacity;
+    transition-duration: 170ms;
+    transition-timing-function: var(--ease-spring);
   }
 
   .power-rocker[data-on="true"] {
@@ -233,7 +235,7 @@ html[data-oled="true"] .oled-dim-media {
   }
 
   .power-rocker:active:not(:disabled) {
-    transform: scale(0.982);
+    transform: scale(0.978);
   }
 
   .btn-primary {
@@ -241,13 +243,13 @@ html[data-oled="true"] .oled-dim-media {
     color: var(--accent-on);
     border: 0;
     transform: scale(1);
-    transition-property: transform, opacity, background-color;
+    transition-property: transform, opacity;
     transition-duration: 140ms;
-    transition-timing-function: var(--ease-out);
+    transition-timing-function: var(--ease-snappy);
   }
 
   .btn-primary:active:not(:disabled) {
-    transform: scale(0.975);
+    transform: scale(0.972);
   }
 
   .btn-tonal {
@@ -255,13 +257,13 @@ html[data-oled="true"] .oled-dim-media {
     color: var(--text-ink);
     border: 1px solid var(--border-hairline);
     transform: scale(1);
-    transition-property: transform, background-color, color, opacity, border-color;
+    transition-property: transform, opacity;
     transition-duration: 140ms;
-    transition-timing-function: var(--ease-out);
+    transition-timing-function: var(--ease-snappy);
   }
 
   .btn-tonal:active:not(:disabled) {
-    transform: scale(0.975);
+    transform: scale(0.972);
     background-color: var(--bg-surface-pressed);
   }
 
@@ -270,13 +272,13 @@ html[data-oled="true"] .oled-dim-media {
     color: var(--text-muted);
     border: 0;
     transform: scale(1);
-    transition-property: transform, background-color, color;
+    transition-property: transform, opacity;
     transition-duration: 140ms;
-    transition-timing-function: var(--ease-out);
+    transition-timing-function: var(--ease-snappy);
   }
 
   .btn-ghost:active:not(:disabled) {
-    transform: scale(0.975);
+    transform: scale(0.972);
     background-color: var(--bg-surface);
   }
 
@@ -292,7 +294,7 @@ html[data-oled="true"] .oled-dim-media {
   }
 }
 
-/* ==================== 120 Гц индикация (строго opacity + transform) ==================== */
+/* ==================== 120 Гц GPU-хореография панелей, скользящих шин и тостов ==================== */
 @keyframes pulse-dot {
   0%,
   100% {
@@ -303,13 +305,71 @@ html[data-oled="true"] .oled-dim-media {
   }
 }
 
+@keyframes panel-reveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes pop-reveal {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .status-pulse {
   animation: pulse-dot 1.4s ease-in-out infinite;
 }
 
+.panel-enter {
+  animation: panel-reveal 210ms var(--ease-spring) both;
+}
+
+.pop-enter {
+  animation: pop-reveal 160ms var(--ease-spring) both;
+}
+
+.toast-spring {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0) scale(1);
+  transition-property: opacity, transform;
+  transition-duration: 220ms;
+  transition-timing-function: var(--ease-spring);
+}
+
+@starting-style {
+  .toast-spring {
+    opacity: 0;
+    transform: translate3d(-50%, 8px, 0) scale(0.96);
+  }
+}
+
+.mode-rail-indicator {
+  transition-property: transform;
+  transition-duration: 240ms;
+  transition-timing-function: var(--ease-spring);
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .status-pulse {
+  .status-pulse,
+  .panel-enter,
+  .pop-enter {
     animation: none;
+  }
+  .mode-rail-indicator,
+  .toast-spring {
+    transition-duration: 90ms;
   }
 }
 
@@ -327,14 +387,14 @@ dialog.app-sheet {
   max-height: min(88dvh, 48rem);
   opacity: 0;
   transition-property: opacity, transform, display, overlay;
-  transition-duration: 185ms;
+  transition-duration: 180ms;
   transition-timing-function: cubic-bezier(0.32, 0, 0.67, 0);
   transition-behavior: allow-discrete;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   dialog.app-sheet {
-    transform: translateY(100%);
+    transform: translate3d(0, 100%, 0);
   }
 }
 
@@ -345,7 +405,7 @@ dialog.app-sheet[open] {
 
 dialog.app-sheet[open]:where(:not([data-closing])) {
   opacity: 1;
-  transition-duration: 270ms;
+  transition-duration: 275ms;
   transition-timing-function: var(--ease-drawer);
 }
 
@@ -357,12 +417,12 @@ dialog.app-sheet[open]:where(:not([data-closing])) {
 
 @media (prefers-reduced-motion: no-preference) {
   dialog.app-sheet[open]:where(:not([data-closing])) {
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 
   @starting-style {
     dialog.app-sheet[open]:where(:not([data-closing])) {
-      transform: translateY(100%);
+      transform: translate3d(0, 100%, 0);
     }
   }
 }
@@ -372,23 +432,24 @@ dialog.app-sheet:modal {
 }
 
 dialog.app-sheet::backdrop {
-  background-color: rgba(0, 0, 0, 0);
+  background-color: var(--backdrop-scrim);
+  opacity: 0;
   overscroll-behavior: contain;
-  transition-property: background-color, display, overlay;
-  transition-duration: 175ms;
+  transition-property: opacity, display, overlay;
+  transition-duration: 170ms;
   transition-timing-function: ease-out;
   transition-behavior: allow-discrete;
 }
 
 dialog.app-sheet[open]:where(:not([data-closing]))::backdrop {
-  background-color: var(--backdrop-scrim);
+  opacity: 1;
   transition-duration: 230ms;
   transition-timing-function: ease-out;
 }
 
 @starting-style {
   dialog.app-sheet[open]:where(:not([data-closing]))::backdrop {
-    background-color: rgba(0, 0, 0, 0);
+    opacity: 0;
   }
 }
 

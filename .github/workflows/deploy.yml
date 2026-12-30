@@ -66,11 +66,11 @@ jobs:
             }
             const manifest = {
               version: v,
-              minNativeVersion: "1.5.0",
+              minNativeVersion: "1.6.0",
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               bundleUrl: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Grisard LED v" + v + ": многочасовая стабильность музыкального бита (анти-дедлок BLE-очереди, защита от GATT_BUSY, автоперезапуск Visualizer/AudioRecord, самоадаптация DSP на плотных треках) + шторка тюнинга ритма (Бит/Баланс/Голос/Спектр, резкость, пауза 0–60%, плотность).",
+              notes: "Grisard LED v" + v + ": автономное нативное Java-ядро (музыка, динамика и ночной таймер работают сквозь Doze Mode), мгновенный RGB-круг в Музыке, 120 Гц пружинные анимации, Студия Динамики на 7 алгоритмов, Моменты, еженедельные расписания и плитка в шторке Android.",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Grisard-LED-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),

@@ -682,16 +682,8 @@ public class SystemAudioPlugin extends Plugin {
     protected void handleOnDestroy() {
         stopInlineVisualizer();
         LedBackgroundService.setCallbacks(null);
-        Context ctx = getContext();
-        if (ctx != null && LedBackgroundService.isRunning()) {
-            try {
-                Intent stopIntent = new Intent(ctx, LedBackgroundService.class);
-                stopIntent.setAction(LedBackgroundService.ACTION_STOP_ALL);
-                ctx.stopService(stopIntent);
-            } catch (Exception ignored) {
-                // ignore
-            }
-        }
+        // В v1.6.0 не убиваем LedBackgroundService при уничтожении WebView —
+        // автономные Java-движки музыки, динамики и таймера продолжают работу в фоне.
         super.handleOnDestroy();
     }
 }

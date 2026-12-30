@@ -64,6 +64,9 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
     let ctx: CanvasRenderingContext2D | null = null;
     let sized = false;
     let pendingWidth = widthRef.current;
+    let cachedGrad: CanvasGradient | null = null;
+    let cachedGradKey = '';
+    let lastDrawMs = 0;
 
     const applySizeIfNeeded = () => {
       const w = Math.max(160, Math.round(pendingWidth));
@@ -89,6 +92,10 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
 
     const drawFrame = (frame: AudioLiveFrame) => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      const now = performance.now();
+      if (now - lastDrawMs < 24 && !frame.isBeat) return;
+      lastDrawMs = now;
+
       applySizeIfNeeded();
       if (!ctx) ctx = canvas.getContext('2d');
       if (!ctx) return;
@@ -108,7 +115,6 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
       phaseRef.current += 0.045 + energy * 0.075;
       const phase = phaseRef.current;
 
-      // Базовая тихая линия горизонта
       ctx.beginPath();
       ctx.moveTo(0, midY);
       ctx.lineTo(w, midY);
@@ -116,9 +122,8 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
       ctx.strokeStyle = pal.baseTrack;
       ctx.stroke();
 
-      // Плавная органическая световая волна (огибающая Ханна по краям, 0 резких углов)
       const amp = 2 + energy * 13.5;
-      const steps = 48;
+      const steps = 36;
 
       ctx.beginPath();
       for (let i = 0; i <= steps; i += 1) {
@@ -134,24 +139,24 @@ export const LightHorizonCanvas = memo(function LightHorizonCanvas({
         else ctx.lineTo(x, y);
       }
 
-      // Чистая парящая световая линия (stroke ДО замыкания на нижнюю границу — 0 стенок)
       ctx.lineWidth = 2.2;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.strokeStyle = pal.lineHex;
       ctx.stroke();
 
-      // Мягкая световая заливка под линией (локальный CanvasGradient, 0 CSS blur)
       ctx.lineTo(w, CANVAS_HEIGHT);
       ctx.lineTo(0, CANVAS_HEIGHT);
       ctx.closePath();
-      const grad = ctx.createLinearGradient(0, 2, 0, CANVAS_HEIGHT);
-      grad.addColorStop(
-        0,
-        `rgba(${pal.rgb.r}, ${pal.rgb.g}, ${pal.rgb.b}, ${(0.22 + frame.envelope * 0.28).toFixed(2)})`,
-      );
-      grad.addColorStop(1, `rgba(${pal.rgb.r}, ${pal.rgb.g}, ${pal.rgb.b}, 0)`);
-      ctx.fillStyle = grad;
+
+      const gradKey = `${pal.rgb.r},${pal.rgb.g},${pal.rgb.b}`;
+      if (!cachedGrad || cachedGradKey !== gradKey) {
+        cachedGradKey = gradKey;
+        cachedGrad = ctx.createLinearGradient(0, 2, 0, CANVAS_HEIGHT);
+        cachedGrad.addColorStop(0, `rgba(${pal.rgb.r}, ${pal.rgb.g}, ${pal.rgb.b}, 0.34)`);
+        cachedGrad.addColorStop(1, `rgba(${pal.rgb.r}, ${pal.rgb.g}, ${pal.rgb.b}, 0)`);
+      }
+      ctx.fillStyle = cachedGrad;
       ctx.fill();
     };
 

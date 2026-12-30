@@ -1,6 +1,7 @@
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { bleManager } from '../ble/BleManager';
+import { isNativeLedAvailable, NativeLed } from '../ble/nativeLed';
 import type { RgbColor } from '../ble/types';
 import { BeatDetector } from './beatDetector';
 import { sampleDemoBeatEnergies } from './demoBeatSynth';
@@ -43,9 +44,6 @@ declare global {
 }
 
 const BACKGROUND_FALLBACK_INTERVAL_MS = 34;
-const NATIVE_WATCHDOG_CHECK_MS = 1200;
-const NATIVE_FRAME_STALL_MS = 3200;
-const NATIVE_WATCHDOG_COOLDOWN_MS = 4500;
 
 function sanitizeTuning(
   next: Partial<MusicTuningConfig>,
@@ -74,14 +72,13 @@ function sanitizeTuning(
 }
 
 /**
- * Аудио-движок Grisard LED v1.5.0 (многочасовая стабильность + гибкий тюнинг ритма):
- * — На Android оба источника («Устройство» и «Микрофон / Голос») работают в LedBackgroundService
- *   под PARTIAL_WAKE_LOCK с 4-полосным анализом (суб-бас, голос, верха, RMS);
- * — Прямая обработка нативных audioFrame без rAF + JS-watchdog (перезапускает поток при молчании > 3.2 с);
- * — Запрещает readRssi коллизии через bleManager.setStreamActive(true) и сам восстанавливается
- *   после тихого BLE-реконнекта;
- * — Применяет фокус частот, резкость удара (punch), яркость в паузах (floor 0–60%) и плотность бита
- *   (cooldownMs 85–260 мс) на лету на 120 Гц без перезапуска потока.
+ * Аудио-движок Grisard LED v1.6.0:
+ * — На Android запускает 100% автономный цикл в LedBackgroundService (Visualizer / AudioRecord /
+ *   PlaybackCapture -> NativeBeatDetector -> NativeBleController), который работает часами при
+ *   погашенном экране и замороженном/выгруженном WebView;
+ * — Синхронная функция `setBaseColorImmediate(rgb, switchRhythmToPulse)` полностью устраняет гонку
+ *   с RGB-кругом в режиме «Музыка» (100% отклик с первого тапа, автовыход из «Ритм» в «Пульс»);
+ * — На ПК / в Demo / в тестах сохраняет реалистичный 124 BPM синтезатор и Web Audio API.
  */
 export class AudioEngine {
   private stateListeners = new Set<() => void>();
@@ -100,20 +97,18 @@ export class AudioEngine {
   private freqBuffer: Uint8Array<ArrayBuffer> | null = null;
   private wakeLockSentinel: { release(): Promise<void> } | null = null;
 
-  private nativeFrameHandle: PluginListenerHandle | null = null;
+  private nativeTelemetryHandle: PluginListenerHandle | null = null;
   private nativeStateHandle: PluginListenerHandle | null = null;
   private nativeHealthHandle: PluginListenerHandle | null = null;
   private bleReconnectUnsub: (() => void) | null = null;
 
   private rafId = 0;
   private bgIntervalId: ReturnType<typeof setInterval> | null = null;
-  private nativeWatchdogId: ReturnType<typeof setInterval> | null = null;
-  private lastNativeFrameAtMs = 0;
-  private lastNativeWatchdogRestartMs = 0;
   private activeWebChannel: AudioCaptureChannel | null = null;
   private visibilityListenerBound = false;
   private notificationPromptAttempted = false;
   private backgroundModeEnabled = true;
+  private runningNativeAutonomous = false;
 
   private startedAtMs = 0;
   private paletteIndex = 0;
@@ -154,10 +149,10 @@ export class AudioEngine {
     }
 
     this.bleReconnectUnsub = bleManager.onReconnected(() => {
-      if (!this.snapshot.running) return;
+      if (!this.snapshot.running || this.runningNativeAutonomous) return;
       bleManager.resetMusicDeadband();
       bleManager.setStreamActive(true);
-      bleManager.sendColor(this.params.baseColor, this.params.baseBrightness, true);
+      bleManager.sendMusicColorImmediate(this.params.baseColor, this.params.baseBrightness, false);
     });
   }
 
@@ -170,7 +165,6 @@ export class AudioEngine {
 
   getSnapshot = (): AudioEngineSnapshot => this.snapshot;
 
-  /** Подписка 120 Гц для LightHorizonCanvas — в фоне пропускает отрисовку */
   subscribeFrame(listener: (frame: AudioLiveFrame) => void): () => void {
     this.frameListeners.add(listener);
     if (this.lastFrame) listener(this.lastFrame);
@@ -185,12 +179,54 @@ export class AudioEngine {
 
   updateRuntimeParams(patch: Partial<MusicRuntimeParams>): void {
     this.params = { ...this.params, ...patch };
+    if (this.runningNativeAutonomous && this.snapshot.running) {
+      void NativeLed.updateNativeMusicParams({
+        baseBrightness: this.params.baseBrightness,
+        palette: [...this.getActivePalette()],
+      }).catch(() => {});
+    }
+  }
+
+  /**
+   * Синхронная мгновенная смена цвета с RGB-круга прямо во время Музыки (v1.6.0):
+   * — Никогда не ждёт React useEffect;
+   * — В подрежиме `rhythm` автоматически фиксирует оттенок переходом в `pulse`, чтобы
+   *   следующий удар бита не перетёр выбранный пользователем цвет;
+   * — Немедленно шлёт приоритетный пакет цвета в BLE (обходя ColorTransitionEngine и deadband).
+   */
+  setBaseColorImmediate(
+    rgb: RgbColor,
+    switchRhythmToPulse = true,
+  ): { switchedFromRhythm: boolean } {
+    this.params.baseColor = { ...rgb };
+    const switchedFromRhythm = switchRhythmToPulse && this.snapshot.subMode === 'rhythm';
+    if (switchedFromRhythm) {
+      this.snapshot = { ...this.snapshot, subMode: 'pulse' };
+      this.notifyState();
+    }
+
+    if (this.snapshot.running) {
+      bleManager.sendMusicColorImmediate(rgb, this.params.baseBrightness, switchedFromRhythm);
+      if (this.lastFrame) {
+        this.lastFrame = { ...this.lastFrame, activeColor: { ...rgb } };
+        if (!this.isDocumentHidden()) {
+          for (const listener of this.frameListeners) {
+            listener(this.lastFrame);
+          }
+        }
+      }
+    }
+
+    return { switchedFromRhythm };
   }
 
   setSubMode(subMode: MusicSubMode): void {
     if (this.snapshot.subMode === subMode) return;
     bleManager.resetMusicDeadband();
     this.updateSnapshot({ subMode });
+    if (this.runningNativeAutonomous && this.snapshot.running) {
+      void NativeLed.updateNativeMusicParams({ musicMode: subMode }).catch(() => {});
+    }
   }
 
   setPalette(palette: MusicPaletteId): void {
@@ -198,13 +234,20 @@ export class AudioEngine {
     this.paletteIndex = 0;
     bleManager.resetMusicDeadband();
     this.updateSnapshot({ palette });
+    if (this.runningNativeAutonomous && this.snapshot.running) {
+      void NativeLed.updateNativeMusicParams({ palette: [...this.getActivePalette()] }).catch(
+        () => {},
+      );
+    }
   }
 
-  /** Zero-render обновление порога во время 120 Гц перетаскивания слайдера */
   setSensitivityLive(sensitivity: number): void {
     const clamped = Math.max(1, Math.min(100, Math.round(sensitivity)));
     this.detector.setSensitivity(clamped);
     this.snapshot.sensitivity = clamped;
+    if (this.runningNativeAutonomous && this.snapshot.running) {
+      void NativeLed.updateNativeMusicParams({ sensitivity: clamped }).catch(() => {});
+    }
   }
 
   setSensitivity(sensitivity: number): void {
@@ -213,13 +256,23 @@ export class AudioEngine {
     if (this.snapshot.sensitivity !== clamped) {
       this.updateSnapshot({ sensitivity: clamped });
     }
+    if (this.runningNativeAutonomous && this.snapshot.running) {
+      void NativeLed.updateNativeMusicParams({ sensitivity: clamped }).catch(() => {});
+    }
   }
 
-  /** Zero-render обновление параметров тюнинга во время 120 Гц драга (без рестарта потока) */
   setTuningLive(patch: Partial<MusicTuningConfig>): void {
     const next = sanitizeTuning(patch, this.snapshot.tuning);
     this.applyTuningToDetector(next);
     this.snapshot.tuning = next;
+    if (this.runningNativeAutonomous && this.snapshot.running) {
+      void NativeLed.updateNativeMusicParams({
+        focus: next.focus,
+        punch: next.punch,
+        floor: next.floor,
+        cooldownMs: next.cooldownMs,
+      }).catch(() => {});
+    }
   }
 
   setTuning(patch: Partial<MusicTuningConfig>): void {
@@ -234,6 +287,14 @@ export class AudioEngine {
     ) {
       bleManager.resetMusicDeadband();
       this.updateSnapshot({ tuning: next });
+    }
+    if (this.runningNativeAutonomous && this.snapshot.running) {
+      void NativeLed.updateNativeMusicParams({
+        focus: next.focus,
+        punch: next.punch,
+        floor: next.floor,
+        cooldownMs: next.cooldownMs,
+      }).catch(() => {});
     }
   }
 
@@ -273,10 +334,14 @@ export class AudioEngine {
       return true;
     }
 
+    if (isNativeLedAvailable()) {
+      return this.startNativeAutonomousMusic(
+        source === 'microphone' ? 'microphone' : 'visualizer',
+        source,
+      );
+    }
+
     if (source === 'device') {
-      if (isNativeSystemAudioSupported()) {
-        return this.startNativeAudio('visualizer', 'device');
-      }
       this.startedAtMs = this.nowMs();
       this.updateSnapshot({
         running: true,
@@ -295,12 +360,6 @@ export class AudioEngine {
       return true;
     }
 
-    if (isNativeSystemAudioSupported()) {
-      const ok = await this.startNativeAudio('nativeMicrophone', 'microphone');
-      if (ok) return true;
-      if (this.snapshot.permission === 'denied') return false;
-    }
-
     return this.startWebMicrophone();
   }
 
@@ -313,10 +372,10 @@ export class AudioEngine {
     this.applyTuningToDetector(this.snapshot.tuning);
     this.paletteIndex = 0;
 
-    if (!isNativeSystemAudioSupported()) {
+    if (!isNativeLedAvailable()) {
       return this.start('device', true);
     }
-    return this.startNativeAudio('playbackCapture', 'device');
+    return this.startNativeAutonomousMusic('playbackCapture', 'device');
   }
 
   async retryCurrentSource(preferDemo: boolean): Promise<boolean> {
@@ -324,12 +383,10 @@ export class AudioEngine {
   }
 
   /**
-   * Прямая обработка входящего нативного фрейма (вызывается без rAF прямо из события плагина
-   * или из юнит-тестов). Продолжает отправлять BLE-команды даже при document.hidden === true.
+   * Прямая обработка входящего нативного фрейма (используется в юнит-тестах и legacy-режиме).
    */
   ingestNativeFrame(frame: SystemAudioFrame, nowMsOverride?: number): AudioLiveFrame | null {
     if (!this.snapshot.running) return null;
-    this.lastNativeFrameAtMs = Date.now();
     const nextHealth: AudioStreamHealth = frame.silent ? 'silent' : 'active';
     if (frame.silent !== this.snapshot.silenceHint || this.snapshot.streamStatus !== nextHealth) {
       this.updateSnapshot({ silenceHint: frame.silent, streamStatus: nextHealth });
@@ -342,47 +399,29 @@ export class AudioEngine {
 
   private async maybeRequestNotificationsOnce(): Promise<void> {
     if (!this.backgroundModeEnabled || this.notificationPromptAttempted) return;
-    if (!isNativeSystemAudioSupported()) return;
+    if (!isNativeLedAvailable()) return;
     this.notificationPromptAttempted = true;
     try {
-      await SystemAudio.requestNotificationPermission();
+      await NativeLed.requestNotificationPermission();
     } catch {
       // ignore
     }
   }
 
-  private startNativeWatchdog(): void {
-    this.stopNativeWatchdog();
-    this.lastNativeFrameAtMs = Date.now();
-    this.lastNativeWatchdogRestartMs = 0;
+  private async startNativeAutonomousMusic(
+    nativeSource: 'visualizer' | 'microphone' | 'playbackCapture',
+    source: AudioSourceKind,
+  ): Promise<boolean> {
+    const channel: NativeAudioTier =
+      nativeSource === 'microphone'
+        ? 'nativeMicrophone'
+        : nativeSource === 'playbackCapture'
+          ? 'playbackCapture'
+          : 'visualizer';
 
-    this.nativeWatchdogId = setInterval(() => {
-      if (!this.snapshot.running) return;
-      const now = Date.now();
-      const stalled = now - this.lastNativeFrameAtMs >= NATIVE_FRAME_STALL_MS;
-      const cooledDown = now - this.lastNativeWatchdogRestartMs >= NATIVE_WATCHDOG_COOLDOWN_MS;
-      if (stalled && cooledDown) {
-        this.lastNativeWatchdogRestartMs = now;
-        this.updateSnapshot({
-          streamStatus: 'restarting',
-          audioRestarts: this.snapshot.audioRestarts + 1,
-        });
-        void SystemAudio.restartAudioCapture().catch(() => {});
-      }
-    }, NATIVE_WATCHDOG_CHECK_MS);
-  }
-
-  private stopNativeWatchdog(): void {
-    if (this.nativeWatchdogId !== null) {
-      clearInterval(this.nativeWatchdogId);
-      this.nativeWatchdogId = null;
-    }
-  }
-
-  private async startNativeAudio(tier: NativeAudioTier, source: AudioSourceKind): Promise<boolean> {
     this.updateSnapshot({
       source,
-      channel: tier,
+      channel,
       permission: 'requesting',
       error: null,
       silenceHint: false,
@@ -393,13 +432,36 @@ export class AudioEngine {
     await this.maybeRequestNotificationsOnce();
 
     try {
-      this.nativeFrameHandle = await SystemAudio.addListener('audioFrame', (raw) => {
-        const frame = parseSystemAudioFrame(raw);
-        if (!frame) return;
-        this.ingestNativeFrame(frame);
+      this.nativeTelemetryHandle = await NativeLed.addListener('audioTelemetry', (ev) => {
+        if (!this.snapshot.running) return;
+        if (ev.isBeat) this.snapshot.beatsDetected += 1;
+        const nextHealth: AudioStreamHealth = ev.silent ? 'silent' : 'active';
+        if (ev.silent !== this.snapshot.silenceHint || this.snapshot.streamStatus !== nextHealth) {
+          this.updateSnapshot({ silenceHint: ev.silent, streamStatus: nextHealth });
+        }
+
+        const frame: AudioLiveFrame = {
+          level: ev.level,
+          bassEnergy: ev.bass,
+          threshold: ev.threshold,
+          envelope: ev.envelope,
+          isBeat: ev.isBeat,
+          timestamp: this.nowMs(),
+          activeColor: { r: ev.r, g: ev.g, b: ev.b },
+          targetBrightness: ev.brightness,
+          source: this.snapshot.source,
+          channel,
+        };
+        this.lastFrame = frame;
+
+        if (!this.isDocumentHidden()) {
+          for (const listener of this.frameListeners) {
+            listener(frame);
+          }
+        }
       });
 
-      this.nativeHealthHandle = await SystemAudio.addListener('audioHealth', (ev) => {
+      this.nativeHealthHandle = await NativeLed.addListener('audioHealth', (ev) => {
         if (!this.snapshot.running) return;
         const status: AudioStreamHealth =
           ev.status === 'restarting' ? 'restarting' : ev.status === 'silent' ? 'silent' : 'active';
@@ -412,54 +474,45 @@ export class AudioEngine {
         }
       });
 
-      this.nativeStateHandle = await SystemAudio.addListener('audioState', (ev) => {
+      this.nativeStateHandle = await NativeLed.addListener('audioState', (ev) => {
         if (!ev.running && this.snapshot.running) {
           this.stop();
-          this.updateSnapshot({
-            error: ev.reason ?? 'Захват звука остановлен.',
-          });
+          this.updateSnapshot({ error: ev.reason ?? 'Захват звука остановлен.' });
         }
       });
 
-      let backgroundStarted = false;
-      if (tier === 'playbackCapture') {
-        const res = await SystemAudio.startPlaybackCapture();
-        backgroundStarted = res.background !== false;
-      } else if (tier === 'nativeMicrophone') {
-        const res = await SystemAudio.startMicrophone({
-          backgroundEnabled: this.backgroundModeEnabled,
-        });
-        backgroundStarted = res.background !== false;
-      } else {
-        const res = await SystemAudio.startVisualizer({
-          backgroundEnabled: this.backgroundModeEnabled,
-        });
-        backgroundStarted = res.background !== false;
-      }
+      await NativeLed.startNativeMusic({
+        source: nativeSource,
+        musicMode: this.snapshot.subMode,
+        sensitivity: this.snapshot.sensitivity,
+        focus: this.snapshot.tuning.focus,
+        punch: this.snapshot.tuning.punch,
+        floor: this.snapshot.tuning.floor,
+        cooldownMs: this.snapshot.tuning.cooldownMs,
+        baseColor: this.params.baseColor,
+        baseBrightness: this.params.baseBrightness,
+        palette: [...this.getActivePalette()],
+      });
 
+      this.runningNativeAutonomous = true;
       this.startedAtMs = this.nowMs();
       this.updateSnapshot({
         running: true,
         source,
-        channel: tier,
+        channel,
         permission: 'granted',
         error: null,
         silenceHint: false,
         beatsDetected: 0,
         packetsSent: 0,
         packetsSkippedByDeadband: 0,
-        backgroundActive: backgroundStarted,
+        backgroundActive: true,
         streamStatus: 'active',
       });
-
-      this.startNativeWatchdog();
-
-      if (!backgroundStarted) {
-        await this.acquireScreenWakeLock();
-      }
       return true;
     } catch (err) {
       await this.cleanupNativeListeners();
+      this.runningNativeAutonomous = false;
       bleManager.setStreamActive(false);
       const msg = err instanceof Error ? err.message : String(err);
       const denied = /denied|permission/i.test(msg);
@@ -468,7 +521,7 @@ export class AudioEngine {
       this.updateSnapshot({
         running: false,
         source,
-        channel: tier,
+        channel,
         permission: denied ? 'denied' : cancelled ? 'idle' : 'unsupported',
         backgroundActive: false,
         streamStatus: 'idle',
@@ -605,14 +658,15 @@ export class AudioEngine {
     }
   }
 
-  /** Гарантированно освобождает нативный сервис аудио, watchdog, микрофон, AudioContext и WakeLock */
   stop(): void {
     this.stopWebDrivers();
-    this.stopNativeWatchdog();
     this.activeWebChannel = null;
+    this.runningNativeAutonomous = false;
     bleManager.setStreamActive(false);
 
-    if (isNativeSystemAudioSupported()) {
+    if (isNativeLedAvailable()) {
+      void NativeLed.stopNativeMusic().catch(() => {});
+    } else if (isNativeSystemAudioSupported()) {
       void SystemAudio.stopCapture().catch(() => {});
     }
     void this.cleanupNativeListeners();
@@ -662,8 +716,8 @@ export class AudioEngine {
   }
 
   private async cleanupNativeListeners(): Promise<void> {
-    const handles = [this.nativeFrameHandle, this.nativeStateHandle, this.nativeHealthHandle];
-    this.nativeFrameHandle = null;
+    const handles = [this.nativeTelemetryHandle, this.nativeStateHandle, this.nativeHealthHandle];
+    this.nativeTelemetryHandle = null;
     this.nativeStateHandle = null;
     this.nativeHealthHandle = null;
     for (const h of handles) {
@@ -802,11 +856,6 @@ export class AudioEngine {
     return frame;
   }
 
-  /**
-   * Вычисляет целевой цвет и яркость ленты с учётом пользовательского тюнинга:
-   * — `floor` (0..60%): при 0% лента полностью гаснет между ударами для максимального эффекта «под бит»;
-   * — `punch` (0..100%): формирует кривую спада (мягкая дуга vs хлёсткий сухой удар).
-   */
   computeLedTarget(output: { level: number; envelope: number }): {
     activeColor: RgbColor;
     targetBrightness: number;
@@ -814,7 +863,7 @@ export class AudioEngine {
     const maxBr = Math.max(20, Math.min(100, this.params.baseBrightness));
     const { floor, punch } = this.snapshot.tuning;
     const floorBr = Math.max(0, Math.min(maxBr - 5, Math.round(floor)));
-    const gamma = 0.8 + (punch / 100) * 0.85; // 0.80 (мягко) .. 1.65 (хлёстко)
+    const gamma = 0.8 + (punch / 100) * 0.85;
     const shapedEnv = output.envelope > 0 ? output.envelope ** gamma : 0;
     const subMode = this.snapshot.subMode;
 
@@ -842,10 +891,9 @@ export class AudioEngine {
         await KeepAwake.keepAwake();
         return;
       } catch {
-        // fallback к Web WakeLock
+        // fallback
       }
     }
-
     if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
       try {
         const nav = navigator as Navigator & {
@@ -889,3 +937,4 @@ export class AudioEngine {
 }
 
 export const audioEngine = new AudioEngine();
+export { parseSystemAudioFrame };

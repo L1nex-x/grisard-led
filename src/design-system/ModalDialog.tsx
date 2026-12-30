@@ -9,31 +9,11 @@ interface ModalDialogProps {
   children: ReactNode | (() => ReactNode);
 }
 
-let cachedSupportsDisplayTransition: boolean | undefined;
-function canTransitionDisplay(): boolean {
-  if (cachedSupportsDisplayTransition !== undefined) return cachedSupportsDisplayTransition;
-  if (
-    typeof window === 'undefined' ||
-    !window.CSS?.supports?.('transition-behavior', 'allow-discrete') ||
-    !document.body
-  ) {
-    return false;
-  }
-  const probe = document.createElement('div');
-  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
-  document.body.appendChild(probe);
-  void getComputedStyle(probe).display;
-  probe.style.display = 'none';
-  cachedSupportsDisplayTransition = getComputedStyle(probe).display === 'block';
-  probe.remove();
-  return cachedSupportsDisplayTransition;
-}
-
 function supportsTopLayerExit(): boolean {
   return (
     typeof window !== 'undefined' &&
     Boolean(window.CSS?.supports?.('overlay', 'auto')) &&
-    canTransitionDisplay()
+    Boolean(window.CSS?.supports?.('transition-behavior', 'allow-discrete'))
   );
 }
 
@@ -102,13 +82,18 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
 
     if (open) {
       clearUnmountTimer();
-      setMounted(true);
       if (!dialog.open) {
         dialog.removeAttribute('data-closing');
         dialog.showModal();
         if (bodyRef.current) bodyRef.current.scrollTop = 0;
       }
-    } else if (dialog.open) {
+      // Монтируем тяжёлое содержимое шторки на следующем кадре после showModal() — 0 Long Tasks
+      const raf = window.requestAnimationFrame(() => {
+        setMounted(true);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+    if (dialog.open) {
       requestClose();
     } else if (mounted) {
       scheduleUnmount();
@@ -125,7 +110,8 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
       dialog.removeAttribute('data-closing');
       dialog.returnValue = '';
       scheduleUnmount();
-      onClose();
+      // Развязываем React root re-render от нативного top-layer закрытия <dialog> (0 Long Tasks на Escape/backdrop)
+      window.setTimeout(onClose, 24);
     };
 
     const handleCancel = (event: Event) => {
