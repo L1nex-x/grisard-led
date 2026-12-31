@@ -25,13 +25,13 @@ export const ModeRail = memo(function ModeRail({ activeTab, onChangeTab }: ModeR
   );
 
   return (
-    <footer className="safe-bottom-area w-full shrink-0 px-4 pt-1">
+    <footer className="w-full shrink-0 border-t border-line bg-canvas px-4 pt-2 pb-[max(10px,env(safe-area-inset-bottom))]">
       <nav aria-label="Разделы управления" className="w-full">
         <div
           role="tablist"
           aria-label="Режим управления лентой"
           data-testid="bottom-dock"
-          className="relative grid h-[54px] grid-cols-4 rounded-full border border-line-strong bg-surface p-1.5"
+          className="relative grid h-[52px] grid-cols-4 rounded-full border border-line-strong bg-surface p-1.5"
         >
           {/* Единая скользящая пилюля на GPU compositor (0 reflow) */}
           <span

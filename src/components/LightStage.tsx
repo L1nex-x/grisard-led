@@ -110,6 +110,7 @@ const MODE_STATUS_LABELS: Partial<Record<StripMode, string>> = {
 };
 
 interface LightStageProps {
+  compact?: boolean;
   color: RgbColor;
   brightness: number;
   power: boolean;
@@ -196,6 +197,7 @@ function getNearestPoleIndex(angleDeg: number, radiusNorm: number): number | nul
  * — Круглая тактильная кнопка питания + % яркости прямо в нижнем проёме дуги.
  */
 export const LightStage = memo(function LightStage({
+  compact = false,
   color,
   brightness,
   power,
@@ -706,14 +708,19 @@ export const LightStage = memo(function LightStage({
           ? (MODE_STATUS_LABELS[mode] ?? 'Включена')
           : 'Включена';
 
+  const stageScale = compact ? 0.9 : 1;
+  const stageSlotHeight = compact ? Math.round(STAGE_H * stageScale) : STAGE_H;
+
   return (
     <section
       aria-label="Световой инструмент: оттенок, яркость и питание"
-      className="flex w-full shrink-0 flex-col items-center px-4 pt-1 pb-1"
+      className={`flex w-full shrink-0 flex-col items-center px-4 ${compact ? 'pt-0.5 pb-0.5' : 'pt-1 pb-1'}`}
       style={{ contain: 'layout style' }}
     >
       {/* 1. Центрированный живой заголовок оттенка (160 оттенков OKLab) + 3 вкладки с акцентной точкой */}
-      <div className="flex w-full flex-col items-center gap-1.5 text-center">
+      <div
+        className={`flex w-full flex-col items-center text-center ${compact ? 'gap-0.5' : 'gap-1.5'}`}
+      >
         <div className="flex max-w-full items-baseline justify-center gap-2 px-3">
           {overrideHint ? (
             <span className="tabular-nums shrink-0 text-[13.5px] font-medium text-accent-bright">
@@ -723,7 +730,7 @@ export const LightStage = memo(function LightStage({
           <h1
             ref={titleRef}
             data-testid="active-color-name"
-            className="font-display truncate text-[25px] leading-[1.12] font-semibold tracking-[-0.03em] text-ink"
+            className={`font-display truncate leading-[1.12] font-semibold tracking-[-0.03em] text-ink ${compact ? 'text-[22px]' : 'text-[25px]'}`}
           >
             {getStatusTitle(color, rgbToKelvinApprox(color), surfaceMode)}
           </h1>
@@ -822,207 +829,218 @@ export const LightStage = memo(function LightStage({
 
       {/* 2. Скульптурный узел: 264° дуга яркости + 216px симметричный RGB-диск + кнопка питания в проёме */}
       <div
-        ref={stageRef}
-        className="relative mt-0.5 select-none"
-        style={{ width: `${STAGE_W}px`, height: `${STAGE_H}px`, overflow: 'visible' }}
+        className="relative mt-0.5 flex w-full justify-center"
+        style={{ height: `${stageSlotHeight}px`, overflow: 'visible' }}
       >
-        {/* Слой 1 (z-10): 264° кольцевой диммер яркости со строгим hit-test */}
         <div
-          ref={arcHitRef}
-          data-testid="brightness-slider"
-          role="slider"
-          tabIndex={0}
-          aria-label="Яркость ленты"
-          aria-valuemin={1}
-          aria-valuemax={100}
-          aria-valuenow={brightness}
-          onPointerDown={handleArcDown}
-          onPointerMove={handleArcMove}
-          onPointerUp={finishArc}
-          onPointerCancel={finishArc}
-          onKeyDown={handleArcKeyDown}
-          className="absolute inset-0 z-10 cursor-pointer"
-          style={{ touchAction: 'none', opacity: power ? 1 : 0.42 }}
-        >
-          <svg
-            viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
-            width={STAGE_W}
-            height={STAGE_H}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 overflow-visible"
-          >
-            <path
-              d={FULL_ARC_PATH}
-              fill="none"
-              stroke="var(--border-strong)"
-              strokeWidth="9"
-              strokeLinecap="round"
-            />
-            <path
-              ref={arcActiveRef}
-              d={FULL_ARC_PATH}
-              fill="none"
-              stroke="var(--accent)"
-              strokeWidth="9"
-              strokeLinecap="round"
-              strokeDasharray={ARC_CIRCUMFERENCE.toFixed(2)}
-              strokeDashoffset={initialDashOffset.toFixed(2)}
-            />
-          </svg>
-
-          {/* Тактильная ручка на конце дуги (GPU translate3d) */}
-          <div
-            ref={arcKnobRef}
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-0 h-[22px] w-[22px] rounded-full border-[3.5px] border-accent bg-surface will-change-transform"
-            style={{
-              transform: `translate3d(${initKx.toFixed(1)}px, ${initKy.toFixed(1)}px, 0) translate(-50%, -50%)`,
-              transitionProperty: 'transform',
-              transitionDuration: '0ms',
-              transitionTimingFunction: 'var(--ease-spring)',
-            }}
-          />
-        </div>
-
-        {/* Слой 2 (z-20): Симметричный бесшовный RGB-диск (центр CX, CY; диаметр 216px; overflow visible) */}
-        <div
-          ref={wheelElRef}
-          data-testid="color-wheel"
-          role="application"
-          aria-label={
-            surfaceMode === 'spectrum'
-              ? 'Калиброванный цветовой диск Ореол RGB'
-              : 'Круговой регулятор температуры белого света 2200–6500K'
-          }
-          onPointerDown={handleWheelDown}
-          onPointerMove={handleWheelMove}
-          onPointerUp={finishWheel}
-          onPointerCancel={finishWheel}
-          className="oled-dim-media absolute z-20 cursor-crosshair select-none rounded-full transition-opacity duration-220 ease-[var(--ease-spring)]"
+          ref={stageRef}
+          className="relative select-none"
           style={{
-            width: `${DIAL_SIZE}px`,
-            height: `${DIAL_SIZE}px`,
-            left: `${CX - R_WHEEL}px`,
-            top: `${CY - R_WHEEL}px`,
-            opacity: power ? undefined : 0.3,
-            touchAction: 'none',
+            width: `${STAGE_W}px`,
+            height: `${STAGE_H}px`,
             overflow: 'visible',
+            transform: compact ? `scale(${stageScale})` : undefined,
+            transformOrigin: 'top center',
           }}
         >
+          {/* Слой 1 (z-10): 264° кольцевой диммер яркости со строгим hit-test */}
           <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
-            style={{
-              backgroundImage: SPECTRUM_BG_IMAGE,
-              opacity: surfaceMode === 'spectrum' ? 1 : 0,
-              transform: 'translateZ(0)',
-              transitionProperty: 'opacity',
-              transitionDuration: '200ms',
-              transitionTimingFunction: 'var(--ease-spring)',
-            }}
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
-            style={{
-              backgroundImage: WHITE_BG_IMAGE,
-              opacity: surfaceMode === 'white' ? 1 : 0,
-              transform: 'translateZ(0)',
-              transitionProperty: 'opacity',
-              transitionDuration: '200ms',
-              transitionTimingFunction: 'var(--ease-spring)',
-            }}
-          />
+            ref={arcHitRef}
+            data-testid="brightness-slider"
+            role="slider"
+            tabIndex={0}
+            aria-label="Яркость ленты"
+            aria-valuemin={1}
+            aria-valuemax={100}
+            aria-valuenow={brightness}
+            onPointerDown={handleArcDown}
+            onPointerMove={handleArcMove}
+            onPointerUp={finishArc}
+            onPointerCancel={finishArc}
+            onKeyDown={handleArcKeyDown}
+            className="absolute inset-0 z-10 cursor-pointer"
+            style={{ touchAction: 'none', opacity: power ? 1 : 0.42 }}
+          >
+            <svg
+              viewBox={`0 0 ${STAGE_W} ${STAGE_H}`}
+              width={STAGE_W}
+              height={STAGE_H}
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 overflow-visible"
+            >
+              <path
+                d={FULL_ARC_PATH}
+                fill="none"
+                stroke="var(--border-strong)"
+                strokeWidth="9"
+                strokeLinecap="round"
+              />
+              <path
+                ref={arcActiveRef}
+                d={FULL_ARC_PATH}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="9"
+                strokeLinecap="round"
+                strokeDasharray={ARC_CIRCUMFERENCE.toFixed(2)}
+                strokeDashoffset={initialDashOffset.toFixed(2)}
+              />
+            </svg>
 
-          {/* 100% симметричный маркер-прицел (без сдвига liftY — одинаково выходит на 0°, 90°, 180°, 270°) */}
-          <div
-            ref={thumbRef}
-            data-testid="wheel-thumb"
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-0 h-[28px] w-[28px] rounded-full border-[3px] border-white ring-1 ring-black/40 will-change-transform"
-            style={{
-              backgroundColor: rgbToHex(color),
-              transitionProperty: 'transform, opacity',
-              transitionDuration: '0ms',
-              transitionTimingFunction: 'var(--ease-spring)',
-            }}
-          />
-        </div>
-
-        {/* Слой 3 (z-30): Прямой тактильный пульт питания и яркости (− · Питание · % цикл · +) */}
-        <div className="absolute left-1/2 z-30 -translate-x-1/2" style={{ top: '278px' }}>
-          <div className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface p-1">
-            <button
-              type="button"
-              data-testid="quick-brightness-minus"
-              aria-label="Уменьшить яркость на 5% (удерживайте для плавного снижения)"
-              onPointerDown={(e) => handleBrightnessHoldStart(-5, e)}
-              onPointerUp={() => stopBrightnessHold(true)}
-              onPointerCancel={() => stopBrightnessHold(true)}
-              onPointerLeave={() => stopBrightnessHold(true)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onPoleCross?.();
-                  stepBrightnessOnce(-5, true);
-                }
+            {/* Тактильная ручка на конце дуги (GPU translate3d) */}
+            <div
+              ref={arcKnobRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-0 h-[22px] w-[22px] rounded-full border-[3.5px] border-accent bg-surface will-change-transform"
+              style={{
+                transform: `translate3d(${initKx.toFixed(1)}px, ${initKy.toFixed(1)}px, 0) translate(-50%, -50%)`,
+                transitionProperty: 'transform',
+                transitionDuration: '0ms',
+                transitionTimingFunction: 'var(--ease-spring)',
               }}
-              className="pressable flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-2 text-ink"
-            >
-              <Minus className="h-4 w-4 stroke-[2.4]" aria-hidden="true" />
-            </button>
+            />
+          </div>
 
-            <button
-              type="button"
-              data-testid="power-button"
-              data-on={power ? 'true' : 'false'}
-              aria-pressed={power}
-              aria-label={power ? 'Выключить ленту' : 'Включить ленту'}
-              onClick={onTogglePower}
-              className="power-orb flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full"
-            >
-              <Power className="h-[18px] w-[18px] stroke-[2.3]" aria-hidden="true" />
-            </button>
+          {/* Слой 2 (z-20): Симметричный бесшовный RGB-диск (центр CX, CY; диаметр 216px; overflow visible) */}
+          <div
+            ref={wheelElRef}
+            data-testid="color-wheel"
+            role="application"
+            aria-label={
+              surfaceMode === 'spectrum'
+                ? 'Калиброванный цветовой диск Ореол RGB'
+                : 'Круговой регулятор температуры белого света 2200–6500K'
+            }
+            onPointerDown={handleWheelDown}
+            onPointerMove={handleWheelMove}
+            onPointerUp={finishWheel}
+            onPointerCancel={finishWheel}
+            className="oled-dim-media absolute z-20 cursor-crosshair select-none rounded-full transition-opacity duration-220 ease-[var(--ease-spring)]"
+            style={{
+              width: `${DIAL_SIZE}px`,
+              height: `${DIAL_SIZE}px`,
+              left: `${CX - R_WHEEL}px`,
+              top: `${CY - R_WHEEL}px`,
+              opacity: power ? undefined : 0.3,
+              touchAction: 'none',
+              overflow: 'visible',
+            }}
+          >
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
+              style={{
+                backgroundImage: SPECTRUM_BG_IMAGE,
+                opacity: surfaceMode === 'spectrum' ? 1 : 0,
+                transform: 'translateZ(0)',
+                transitionProperty: 'opacity',
+                transitionDuration: '200ms',
+                transitionTimingFunction: 'var(--ease-spring)',
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-line-strong will-change-[opacity]"
+              style={{
+                backgroundImage: WHITE_BG_IMAGE,
+                opacity: surfaceMode === 'white' ? 1 : 0,
+                transform: 'translateZ(0)',
+                transitionProperty: 'opacity',
+                transitionDuration: '200ms',
+                transitionTimingFunction: 'var(--ease-spring)',
+              }}
+            />
 
-            <button
-              type="button"
-              data-testid="quick-brightness-trigger"
-              aria-label={`Яркость ${brightness}%. Нажмите для переключения 15%, 50%, 100%`}
-              title="Нажмите: 15% → 50% → 100%"
-              onClick={handleCycleBrightness}
-              className="pressable flex h-10 min-w-[82px] max-w-[116px] cursor-pointer flex-col items-start justify-center rounded-full px-2 text-left"
-            >
-              <span
-                ref={bigNumberRef}
-                data-testid="brightness-slider-value"
-                className="tabular-nums text-[17px] leading-[1.05] font-semibold tracking-[-0.02em] text-ink"
+            {/* 100% симметричный маркер-прицел (без сдвига liftY — одинаково выходит на 0°, 90°, 180°, 270°) */}
+            <div
+              ref={thumbRef}
+              data-testid="wheel-thumb"
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-0 h-[28px] w-[28px] rounded-full border-[3px] border-white ring-1 ring-black/40 will-change-transform"
+              style={{
+                backgroundColor: rgbToHex(color),
+                transitionProperty: 'transform, opacity',
+                transitionDuration: '0ms',
+                transitionTimingFunction: 'var(--ease-spring)',
+              }}
+            />
+          </div>
+
+          {/* Слой 3 (z-30): Прямой тактильный пульт питания и яркости (− · Питание · % цикл · +) */}
+          <div className="absolute left-1/2 z-30 -translate-x-1/2" style={{ top: '278px' }}>
+            <div className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface p-1">
+              <button
+                type="button"
+                data-testid="quick-brightness-minus"
+                aria-label="Уменьшить яркость на 5% (удерживайте для плавного снижения)"
+                onPointerDown={(e) => handleBrightnessHoldStart(-5, e)}
+                onPointerUp={() => stopBrightnessHold(true)}
+                onPointerCancel={() => stopBrightnessHold(true)}
+                onPointerLeave={() => stopBrightnessHold(true)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onPoleCross?.();
+                    stepBrightnessOnce(-5, true);
+                  }
+                }}
+                className="pressable flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-2 text-ink"
               >
-                {brightness}%
-              </span>
-              <span className="max-w-full truncate text-[11px] leading-tight text-ink-muted">
-                {modeSuffix}
-              </span>
-            </button>
+                <Minus className="h-4 w-4 stroke-[2.4]" aria-hidden="true" />
+              </button>
 
-            <button
-              type="button"
-              data-testid="quick-brightness-plus"
-              aria-label="Увеличить яркость на 5% (удерживайте для плавного повышения)"
-              onPointerDown={(e) => handleBrightnessHoldStart(5, e)}
-              onPointerUp={() => stopBrightnessHold(true)}
-              onPointerCancel={() => stopBrightnessHold(true)}
-              onPointerLeave={() => stopBrightnessHold(true)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onPoleCross?.();
-                  stepBrightnessOnce(5, true);
-                }
-              }}
-              className="pressable flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-2 text-ink"
-            >
-              <Plus className="h-4 w-4 stroke-[2.4]" aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                data-testid="power-button"
+                data-on={power ? 'true' : 'false'}
+                aria-pressed={power}
+                aria-label={power ? 'Выключить ленту' : 'Включить ленту'}
+                onClick={onTogglePower}
+                className="power-orb flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full"
+              >
+                <Power className="h-[18px] w-[18px] stroke-[2.3]" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="quick-brightness-trigger"
+                aria-label={`Яркость ${brightness}%. Нажмите для переключения 15%, 50%, 100%`}
+                title="Нажмите: 15% → 50% → 100%"
+                onClick={handleCycleBrightness}
+                className="pressable flex h-10 min-w-[82px] max-w-[116px] cursor-pointer flex-col items-start justify-center rounded-full px-2 text-left"
+              >
+                <span
+                  ref={bigNumberRef}
+                  data-testid="brightness-slider-value"
+                  className="tabular-nums text-[17px] leading-[1.05] font-semibold tracking-[-0.02em] text-ink"
+                >
+                  {brightness}%
+                </span>
+                <span className="max-w-full truncate text-[11px] leading-tight text-ink-muted">
+                  {modeSuffix}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="quick-brightness-plus"
+                aria-label="Увеличить яркость на 5% (удерживайте для плавного повышения)"
+                onPointerDown={(e) => handleBrightnessHoldStart(5, e)}
+                onPointerUp={() => stopBrightnessHold(true)}
+                onPointerCancel={() => stopBrightnessHold(true)}
+                onPointerLeave={() => stopBrightnessHold(true)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onPoleCross?.();
+                    stepBrightnessOnce(5, true);
+                  }
+                }}
+                className="pressable flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-2 text-ink"
+              >
+                <Plus className="h-4 w-4 stroke-[2.4]" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -254,57 +254,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.8.4 («Ореол»):
-//    — для установленного APK v1.8.3 (nativeSchema = '1.8.3') релиз v1.8.4 (minNativeVersion = '1.8.4')
+// 8. OTA-логика v1.8.5 («Ореол»):
+//    — для установленного APK v1.8.4 (nativeSchema = '1.8.4') релиз v1.8.5 (minNativeVersion = '1.8.5')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.8.4 (1.8.4 -> 1.8.5) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.8.5 (1.8.5 -> 1.8.6) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.8.4');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.4');
-  assert.equal(cleanVersion('v1.8.4-rc1'), '1.8.4');
-  assert.equal(isNewerVersion('1.8.4', '1.8.3'), true);
-  assert.equal(isNewerVersion('1.8.4', '1.8.4'), false);
+  assert.equal(APP_VERSION, '1.8.5');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.5');
+  assert.equal(cleanVersion('v1.8.5-rc1'), '1.8.5');
+  assert.equal(isNewerVersion('1.8.5', '1.8.4'), true);
+  assert.equal(isNewerVersion('1.8.5', '1.8.5'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade184 = parsePagesManifest(
+  const nativeUpgrade185 = parsePagesManifest(
     {
-      version: '1.8.4',
+      version: '1.8.5',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.4',
+      minNativeVersion: '1.8.5',
     },
-    '1.8.3',
+    '1.8.4',
   );
-  assert.ok(nativeUpgrade184 !== null);
-  assert.equal(nativeUpgrade184.version, '1.8.4');
+  assert.ok(nativeUpgrade185 !== null);
+  assert.equal(nativeUpgrade185.version, '1.8.5');
   assert.equal(
-    nativeUpgrade184.requiresApkUpdate,
+    nativeUpgrade185.requiresApkUpdate,
     true,
-    '1.8.3 -> 1.8.4 MUST require APK install due to Java Light-above-threshold G=8/B=9 codec & Dominance Lock',
+    '1.8.4 -> 1.8.5 MUST require APK install due to Java Pure Red / Scarlet codec sync',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade184, true),
+    canInstallOtaUpdate(nativeUpgrade185, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta185 = parsePagesManifest(
+  const futureOta186 = parsePagesManifest(
     {
-      version: '1.8.5',
+      version: '1.8.6',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.4',
+      minNativeVersion: '1.8.5',
     },
-    '1.8.4',
+    '1.8.5',
   );
-  assert.ok(futureOta185 !== null);
-  assert.equal(futureOta185.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta185, true), true);
+  assert.ok(futureOta186 !== null);
+  assert.equal(futureOta186.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta186, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta185, false),
+    canInstallOtaUpdate(futureOta186, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -923,8 +923,8 @@ import {
   assert.equal(describeRgbColor({ r: 255, g: 152, b: 46 }), 'Свечной 2200K');
   assert.equal(describeRgbColor({ r: 236, g: 245, b: 255 }), 'Дневной 5500K');
 
-  // КРИТИЧНЫЙ ТЕСТ v1.8.1: «Чистый красный» ТОЛЬКО при H ∈ [357°..3°] и S ≥ 85%
-  for (const h of [335, 342, 348, 353, 355, 7, 12]) {
+  // КРИТИЧНЫЙ ТЕСТ v1.8.5: «Чистый красный» ТОЛЬКО при H ∈ [357.3°..2.7°] и S ≥ 90% (1-в-1 с зоной (R,0,0)!)
+  for (const h of [335, 342, 348, 353, 355, 356, 4, 7, 12]) {
     const name = describeRgbColor(hsvToRgb({ h, s: 100, v: 100 }));
     assert.notEqual(
       name,
@@ -942,6 +942,9 @@ import {
   }
   assert.equal(describeRgbColor(hsvToRgb({ h: 0, s: 100, v: 100 })), 'Чистый красный');
   assert.equal(describeRgbColor(hsvToRgb({ h: 358, s: 95, v: 100 })), 'Чистый красный');
+  assert.equal(describeRgbColor(hsvToRgb({ h: 357.5, s: 100, v: 100 })), 'Чистый красный');
+  assert.equal(describeRgbColor(hsvToRgb({ h: 2.5, s: 100, v: 100 })), 'Чистый красный');
+  assert.notEqual(describeRgbColor(hsvToRgb({ h: 0, s: 85, v: 100 })), 'Чистый красный');
 
   // При обходе спектра через каждые 10° должно появляться >= 24 разных живых названий
   const ringNames = new Set<string>();
@@ -1110,5 +1113,5 @@ import {
 }
 
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Live Pastel & OTA v1.8.4 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Live Pastel & OTA v1.8.5 tests passed',
 );

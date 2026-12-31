@@ -126,7 +126,7 @@ export const DynamicPanel = memo(function DynamicPanel({
     <section
       data-testid="dynamic-panel"
       aria-label="Динамические сценарии"
-      className="flex w-full flex-col gap-2"
+      className="flex w-full flex-col gap-1.5"
       style={{ contain: 'layout style' }}
     >
       {/* Верхняя строка: Свои / Встроенные + кнопка «Студия» */}
@@ -181,7 +181,7 @@ export const DynamicPanel = memo(function DynamicPanel({
       </div>
 
       {source === 'custom' ? (
-        <div data-testid="custom-dynamic-builder" className="space-y-2">
+        <div data-testid="custom-dynamic-builder" className="space-y-1.5">
           {/* Живое 120 Гц превью (стартует на 2-й волне после открытия вкладки — 0 Long Tasks на 4× CPU) */}
           <DynamicPreviewStrip
             colors={colors}

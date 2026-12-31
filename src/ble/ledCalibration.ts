@@ -165,12 +165,13 @@ function mapChannelAboveFloor100(
   gain: number,
   balance: number,
   floor: number,
+  floorRamp: number,
 ): number {
   if (cNorm <= 0.002) return 0;
   const clamped = Math.max(0, Math.min(1, cNorm));
   const light = clamped ** gamma * gain * balance;
-  const floorRamp = Math.max(0, Math.min(1, clamped / 0.04));
-  return Math.max(0, Math.min(255, floor * floorRamp + light * (255 - floor)));
+  const safeRamp = Math.max(0, Math.min(1, floorRamp));
+  return Math.max(0, Math.min(255, floor * safeRamp + light * (255 - floor)));
 }
 
 function applyDominanceLock(
@@ -187,13 +188,13 @@ function applyDominanceLock(
 }
 
 /**
- * Откалиброванный дробный вектор на 100% яркости по реальным замерам Grisard 20м (v1.8.4, 1-к-1 с LedProtocolCodec.java):
+ * Откалиброванный дробный вектор на 100% яркости по реальным замерам Grisard 20м (v1.8.5, 1-к-1 с LedProtocolCodec.java):
+ * — Единая зона «Чистый красный» (H ∈ [357.3°..2.7°], S ≥ 90%): строго (R, 0, 0) без малиновой/оранжевой засветки;
  * — Красный: gamma 1.15, gain 1.00;
- * — Зелёный: gamma 1.26 (1.32 в 2835), мягкое ослабление 0.62 (0.58 в 2835) при участии R ->
- *   Алый строго алый (не оранжевый как в RAW), Морковный сохраняет здоровый запас G ≈ 48;
- * — Синий: gamma 1.12 (1.16 в 2835), gain 0.94 (0.90 в 2835) в красно-синей дуге (Вишнёвый как в RAW!)
- *   с мягкой компенсацией синего в тёпло-белой/коралловой зоне, чтобы Тёплый белый держал R > G > B;
- * — 2835 больше НЕ обнуляет единственный вторичный канал (Вишнёвый и Морковный остаются собой!).
+ * — Зелёный: gamma 1.48 (1.54 в 2835) + плавный выход от границы чистого красного -> Алый строго красно-алый (G=11),
+ *   а Морковный сохраняет сочный запас (G=42 на 100%, G=32 на 74%, G=20 на 40%);
+ * — Синий: gamma 1.12 (1.16 в 2835), gain 0.94 в ягодной дуге (Вишнёвый 100%=(255,0,25), 40%=(90,0,15) без изменений!)
+ *   + защита от малинового перекоса при разбелённом красном (B не превышает G, если на входе G >= B).
  */
 export function computeCalibratedBaseFloat(
   rgbFloat: FloatRgb,
@@ -237,24 +238,71 @@ export function computeCalibratedBaseFloat(
     }
   }
 
+  let gFloorRamp = Math.max(0, Math.min(1, gAdj / 0.04));
+  let bFloorRamp = Math.max(0, Math.min(1, bAdj / 0.04));
+
+  const isRedDom = rAdj >= 0.78 && rAdj > gAdj && rAdj > bAdj;
+  let pureRedZone = false;
+  if (isRedDom) {
+    const minGB = Math.min(gAdj, bAdj);
+    const sat = (rAdj - minGB) / rAdj;
+    const gChroma = (gAdj - minGB) / rAdj;
+    const bChroma = (bAdj - minGB) / rAdj;
+
+    // 1) Единая зона «Чистый красный» (синхронна с colorDictionary.ts: H ∈ [357.3°..2.7°], S ≥ 90%) -> строго (R, 0, 0)
+    if (sat >= 0.9 && bChroma <= 0.055 && gChroma <= 0.045) {
+      pureRedZone = true;
+      gAdj = 0;
+      bAdj = 0;
+      gFloorRamp = 0;
+      bFloorRamp = 0;
+    } else {
+      // 2) Отсекаем паразитный синий <= 0.055 (357°..360° и Алый) с плавным выходом к Вишнёвому (0.094)
+      const bRatio = bAdj / rAdj;
+      if (bRatio <= 0.055) {
+        bAdj = 0;
+        bFloorRamp = 0;
+      } else if (bRatio < 0.093) {
+        const u = (bRatio - 0.055) / (0.093 - 0.055);
+        bFloorRamp = u * u * (3 - 2 * u);
+      }
+      // 3) Отсекаем паразитный зелёный <= 0.045 (0°..2.7°) с плавным выходом к Алому (0.102 -> G=11) и Морковному (0.345 -> G=42)
+      const gRatio = gAdj / rAdj;
+      if (gRatio <= 0.045) {
+        gAdj = 0;
+        gFloorRamp = 0;
+      } else if (gRatio < 0.14) {
+        const u = (gRatio - 0.045) / (0.14 - 0.045);
+        gFloorRamp = u * u * (3 - 2 * u);
+      }
+    }
+  }
+
   const gammaR = 1.15;
-  const gammaG = isDiscrete ? 1.32 : 1.26;
+  const gammaG = isDiscrete ? 1.54 : 1.48;
   const gammaB = isDiscrete ? 1.16 : 1.12;
 
   const redPresence = Math.max(0, Math.min(1, rAdj / 0.5));
-  const greenPresence = Math.max(0, Math.min(1, (gAdj - 0.06) / 0.36));
+  const greenPresence = Math.max(0, Math.min(1, (gAdj - 0.05) / 0.3));
 
   const gainR = 1.0;
-  const gainG = 1.0 - redPresence * (isDiscrete ? 0.42 : 0.38);
+  const gainG = 1.0 - redPresence * (isDiscrete ? 0.38 : 0.34);
   const baseBlueGain = 1.0 - redPresence * (isDiscrete ? 0.1 : 0.06);
-  const gainB = baseBlueGain * (1.0 - redPresence * greenPresence * 0.38);
+  const gainB = baseBlueGain * (1.0 - redPresence * greenPresence * 0.42);
 
   const { floorR, floorG, floorB } = resolveTurnOnFloors(config);
-  return {
-    r: mapChannelAboveFloor100(rAdj, gammaR, gainR, balR, floorR),
-    g: mapChannelAboveFloor100(gAdj, gammaG, gainG, balG, floorG),
-    b: mapChannelAboveFloor100(bAdj, gammaB, gainB, balB, floorB),
-  };
+  const rFloorRamp = Math.max(0, Math.min(1, rAdj / 0.04));
+
+  const baseR = mapChannelAboveFloor100(rAdj, gammaR, gainR, balR, floorR, rFloorRamp);
+  const baseG = mapChannelAboveFloor100(gAdj, gammaG, gainG, balG, floorG, gFloorRamp);
+  let baseB = mapChannelAboveFloor100(bAdj, gammaB, gainB, balB, floorB, bFloorRamp);
+
+  // Защита от малинового перекоса в нейтрально-разбелённых красных/коралловых (если на входе G >= B, B не превышает G)
+  if (!pureRedZone && isRedDom && gAdj >= bAdj && baseG > 0.5 && baseB > baseG) {
+    baseB = baseG;
+  }
+
+  return { r: baseR, g: baseG, b: baseB };
 }
 
 /**

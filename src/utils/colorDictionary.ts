@@ -232,7 +232,8 @@ export function findNearestColorNameOklab(r255: number, g255: number, b255: numb
   const maxC = Math.max(r255, g255, b255);
   if (maxC <= 14) return 'Выключен';
 
-  // Жёсткая проверка зоны «Чистый красный»: ТОЛЬКО H ∈ [357°..3°] и S ≥ 85% (0 ложных срабатываний)
+  // Жёсткая синхронизация зоны «Чистый красный» с калибровкой v1.8.5:
+  // ТОЛЬКО H ∈ [357.3°..2.7°] и S ≥ 90% — ровно та область, где на ленту уходит строго (R, 0, 0)!
   const minC = Math.min(r255, g255, b255);
   const delta = maxC - minC;
   const satPct = (delta / maxC) * 100;
@@ -243,7 +244,7 @@ export function findNearestColorNameOklab(r255: number, g255: number, b255: numb
     else hueDeg = 60 * ((r255 - g255) / delta + 4);
     if (hueDeg < 0) hueDeg += 360;
   }
-  const allowPureRed = satPct >= 85 && (hueDeg >= 357 || hueDeg <= 3);
+  const allowPureRed = satPct >= 90 && (hueDeg >= 357.3 || hueDeg <= 2.7);
   if (allowPureRed) return 'Чистый красный';
 
   const r = srgbToLin(r255);

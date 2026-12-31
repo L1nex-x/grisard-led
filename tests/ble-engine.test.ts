@@ -324,7 +324,7 @@ assert.equal(
   );
 }
 
-// 15. КРИТИЧНЫЙ ТЕСТ v1.8.4: физический димминг «Свет над порогом» (G=8, B=9) + Dominance Lock (ELK-BLEDOM)
+// 15. КРИТИЧНЫЙ ТЕСТ v1.8.5: физический димминг «Свет над порогом» (G=8, B=9) + Dominance Lock + чистая зона красного (ELK-BLEDOM)
 //     — В «Точном ШИМ» (software) arm BR=100% + 1 атомарный RGB-пакет;
 //       Вишнёвый (255,0,24) на 40% держит B>=14; Морковный (255,88,14) на 74% и 40% держит G>=20 и B=0;
 //       Ни один оттенок красного на 40..2% никогда не переворачивается в G>R или B>R!
@@ -375,15 +375,24 @@ assert.equal(
     );
   }
 
-  // Чистый красный на 5% -> строго G=0, B=0
-  bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor({ r: 255, g: 0, b: 0 }, 5, true);
-  await new Promise((r) => setTimeout(r, 25));
-  const redPkt = bleManager
-    .getSnapshot()
-    .packetHistory.filter((p) => p.command === 'color')
-    .pop();
-  assert.ok(redPkt && redPkt.bytes[5] === 0 && redPkt.bytes[6] === 0, 'Pure Red keeps G=0, B=0');
+  // Чистый красный (вкл. H=358°/255,0,9) на 100% и 5% -> строго G=0, B=0
+  for (const [col, br] of [
+    [{ r: 255, g: 0, b: 0 }, 5],
+    [{ r: 255, g: 0, b: 9 }, 100],
+    [{ r: 255, g: 13, b: 21 }, 40],
+  ] as const) {
+    bleManager.getSnapshot().packetHistory = [];
+    bleManager.sendColor(col, br, true);
+    await new Promise((r) => setTimeout(r, 25));
+    const redPkt = bleManager
+      .getSnapshot()
+      .packetHistory.filter((p) => p.command === 'color')
+      .pop();
+    assert.ok(
+      redPkt && redPkt.bytes[5] === 0 && redPkt.bytes[6] === 0,
+      `Pure Red zone ${JSON.stringify(col)} at ${br}% must keep G=0, B=0`,
+    );
+  }
 
   // 15b. Режим «Регистр BR» (hardware) с предкомпенсацией: отправляет пару (sentRgb, brUsed)
   bleManager.setConfig({
@@ -416,5 +425,5 @@ assert.equal(
 }
 
 console.log(
-  '✓ BLE engine tests passed (v1.8.4: Light-above-threshold Exact PWM G=8/B=9, Dominance Lock, hardware BR precomp, flushPair & adaptive pacing)',
+  '✓ BLE engine tests passed (v1.8.5: Pure Red G=0/B=0, Light-above-threshold Exact PWM G=8/B=9, Dominance Lock, hardware BR precomp, flushPair & adaptive pacing)',
 );

@@ -39,6 +39,8 @@ export const PrecisionSlider = memo(function PrecisionSlider({
   const currentValRef = useRef<number>(value);
   const rectRef = useRef<DOMRect | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const pointerStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragLockedRef = useRef<boolean>(false);
   const rafRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(false);
@@ -110,11 +112,21 @@ export const PrecisionSlider = memo(function PrecisionSlider({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== null) return;
-    e.preventDefault();
+    const isTouch = e.pointerType === 'touch';
     activePointerIdRef.current = e.pointerId;
+    pointerStartRef.current = { x: e.clientX, y: e.clientY };
     rectRef.current = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.setPointerCapture(e.pointerId);
 
+    if (isTouch) {
+      // На тач-экране откладываем захват до горизонтального движения > 8px,
+      // чтобы вертикальный скролл панели никогда не сбивал значение ползунка!
+      dragLockedRef.current = false;
+      return;
+    }
+
+    e.preventDefault();
+    dragLockedRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
     const next = valueFromClientX(e.clientX);
     currentValRef.current = next;
     schedulePaint();
@@ -123,6 +135,21 @@ export const PrecisionSlider = memo(function PrecisionSlider({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
+
+    if (!dragLockedRef.current) {
+      const dx = Math.abs(e.clientX - pointerStartRef.current.x);
+      const dy = Math.abs(e.clientY - pointerStartRef.current.y);
+      if (Math.hypot(dx, dy) < 8) return;
+      if (dy > dx) {
+        // Пользователь скроллит вертикально — мгновенно отпускаем ползунок без изменения значения
+        activePointerIdRef.current = null;
+        rectRef.current = null;
+        return;
+      }
+      dragLockedRef.current = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+
     const next = valueFromClientX(e.clientX);
     if (next === currentValRef.current) return;
     currentValRef.current = next;
@@ -132,10 +159,12 @@ export const PrecisionSlider = memo(function PrecisionSlider({
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
-    const next = valueFromClientX(e.clientX);
-    currentValRef.current = next;
+    const wasLocked = dragLockedRef.current;
+    const isCancel = e.type === 'pointercancel';
+
     activePointerIdRef.current = null;
-    rectRef.current = null;
+    dragLockedRef.current = false;
+
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
@@ -144,6 +173,16 @@ export const PrecisionSlider = memo(function PrecisionSlider({
       rafRef.current = 0;
     }
     dirtyRef.current = false;
+
+    // Если браузер перехватил касание под вертикальный скролл (pointercancel до горизонтального lock) — не меняем!
+    if (isCancel && !wasLocked) {
+      rectRef.current = null;
+      return;
+    }
+
+    const next = valueFromClientX(e.clientX);
+    rectRef.current = null;
+    currentValRef.current = next;
     paintDom();
     onCommit(next);
   };
@@ -196,7 +235,7 @@ export const PrecisionSlider = memo(function PrecisionSlider({
         onPointerCancel={finishDrag}
         onKeyDown={handleKeyDown}
         className="relative flex h-7 w-full cursor-pointer select-none items-center"
-        style={{ touchAction: 'none' }}
+        style={{ touchAction: 'pan-y' }}
       >
         <div className="relative h-2.5 w-full overflow-hidden rounded-[6px] border border-line bg-well">
           <div

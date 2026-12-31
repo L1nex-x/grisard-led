@@ -40,13 +40,14 @@ public final class LedProtocolCodec {
         double gamma,
         double gain,
         double balance,
-        double floor
+        double floor,
+        double floorRamp
     ) {
         if (cNorm <= 0.002) return 0.0;
         double clamped = Math.max(0.0, Math.min(1.0, cNorm));
         double light = Math.pow(clamped, gamma) * gain * balance;
-        double floorRamp = Math.max(0.0, Math.min(1.0, clamped / 0.04));
-        return Math.max(0.0, Math.min(255.0, floor * floorRamp + light * (255.0 - floor)));
+        double safeRamp = Math.max(0.0, Math.min(1.0, floorRamp));
+        return Math.max(0.0, Math.min(255.0, floor * safeRamp + light * (255.0 - floor)));
     }
 
     private static double applyDominanceLock(
@@ -85,7 +86,7 @@ public final class LedProtocolCodec {
         );
     }
 
-    /** Откалиброванный дробный вектор на 100% яркости по замерам Grisard 20м (v1.8.4, 1-к-1 с ledCalibration.ts) */
+    /** Откалиброванный дробный вектор на 100% яркости по замерам Grisard 20м (v1.8.5, 1-к-1 с ledCalibration.ts) */
     public static double[] computeCalibratedBaseFloat(
         double rFloat,
         double gFloat,
@@ -132,26 +133,69 @@ public final class LedProtocolCodec {
             }
         }
 
+        double gFloorRamp = Math.max(0.0, Math.min(1.0, gAdj / 0.04));
+        double bFloorRamp = Math.max(0.0, Math.min(1.0, bAdj / 0.04));
+
+        boolean isRedDom = rAdj >= 0.78 && rAdj > gAdj && rAdj > bAdj;
+        boolean pureRedZone = false;
+        if (isRedDom) {
+            double minGB = Math.min(gAdj, bAdj);
+            double sat = (rAdj - minGB) / rAdj;
+            double gChroma = (gAdj - minGB) / rAdj;
+            double bChroma = (bAdj - minGB) / rAdj;
+
+            if (sat >= 0.90 && bChroma <= 0.055 && gChroma <= 0.045) {
+                pureRedZone = true;
+                gAdj = 0.0;
+                bAdj = 0.0;
+                gFloorRamp = 0.0;
+                bFloorRamp = 0.0;
+            } else {
+                double bRatio = bAdj / rAdj;
+                if (bRatio <= 0.055) {
+                    bAdj = 0.0;
+                    bFloorRamp = 0.0;
+                } else if (bRatio < 0.093) {
+                    double u = (bRatio - 0.055) / (0.093 - 0.055);
+                    bFloorRamp = u * u * (3.0 - 2.0 * u);
+                }
+
+                double gRatio = gAdj / rAdj;
+                if (gRatio <= 0.045) {
+                    gAdj = 0.0;
+                    gFloorRamp = 0.0;
+                } else if (gRatio < 0.140) {
+                    double u = (gRatio - 0.045) / (0.140 - 0.045);
+                    gFloorRamp = u * u * (3.0 - 2.0 * u);
+                }
+            }
+        }
+
         double gammaR = 1.15;
-        double gammaG = isDiscrete ? 1.32 : 1.26;
+        double gammaG = isDiscrete ? 1.54 : 1.48;
         double gammaB = isDiscrete ? 1.16 : 1.12;
 
         double redPresence = Math.max(0.0, Math.min(1.0, rAdj / 0.5));
-        double greenPresence = Math.max(0.0, Math.min(1.0, (gAdj - 0.06) / 0.36));
+        double greenPresence = Math.max(0.0, Math.min(1.0, (gAdj - 0.05) / 0.30));
 
         double gainR = 1.0;
-        double gainG = 1.0 - redPresence * (isDiscrete ? 0.42 : 0.38);
+        double gainG = 1.0 - redPresence * (isDiscrete ? 0.38 : 0.34);
         double baseBlueGain = 1.0 - redPresence * (isDiscrete ? 0.10 : 0.06);
-        double gainB = baseBlueGain * (1.0 - redPresence * greenPresence * 0.38);
+        double gainB = baseBlueGain * (1.0 - redPresence * greenPresence * 0.42);
 
         double fG = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorG));
         double fB = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorB));
+        double rFloorRamp = Math.max(0.0, Math.min(1.0, rAdj / 0.04));
 
-        return new double[] {
-            mapChannelAboveFloor100(rAdj, gammaR, gainR, br, 1.0),
-            mapChannelAboveFloor100(gAdj, gammaG, gainG, bg, fG),
-            mapChannelAboveFloor100(bAdj, gammaB, gainB, bb, fB),
-        };
+        double baseR = mapChannelAboveFloor100(rAdj, gammaR, gainR, br, 1.0, rFloorRamp);
+        double baseG = mapChannelAboveFloor100(gAdj, gammaG, gainG, bg, fG, gFloorRamp);
+        double baseB = mapChannelAboveFloor100(bAdj, gammaB, gainB, bb, fB, bFloorRamp);
+
+        if (!pureRedZone && isRedDom && gAdj >= bAdj && baseG > 0.5 && baseB > baseG) {
+            baseB = baseG;
+        }
+
+        return new double[] { baseR, baseG, baseB };
     }
 
     /**

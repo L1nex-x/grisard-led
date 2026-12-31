@@ -119,6 +119,7 @@ function oklabDistance(
   let maxSingleStep = 0;
   let bAt336 = 0;
   let bAt348 = 0;
+  let bAt351 = 0;
   let bAt354 = 0;
 
   for (let angle = 300; angle <= 360; angle += 3) {
@@ -137,14 +138,16 @@ function oklabDistance(
     }
     if (angle === 336) bAt336 = cal.b;
     if (angle === 348) bAt348 = cal.b;
+    if (angle === 351) bAt351 = cal.b;
     if (angle === 354) bAt354 = cal.b;
     prevB = cal.b;
   }
 
   assert.equal(prevB, 0, 'At exact 360°/0° red, calibrated B must reach 0');
+  assert.equal(bAt354, 0, 'At angle=354° (H=357.3°, «Чистый красный» zone), B must be strictly 0');
   assert.ok(
-    bAt336 >= 30 && bAt348 >= 18 && bAt354 >= 10,
-    `Blue channel must stay visibly alive through 336°..354° above threshold (b336=${bAt336}, b348=${bAt348}, b354=${bAt354})`,
+    bAt336 >= 35 && bAt348 >= 20 && bAt351 >= 10,
+    `Blue channel must stay visibly alive through 336°..351° above threshold (b336=${bAt336}, b348=${bAt348}, b351=${bAt351})`,
   );
   assert.ok(
     maxSingleStep <= 16,
@@ -191,17 +194,17 @@ function oklabDistance(
     `Cherry 10% must stay lit above threshold with R>=2.5*B (got ${JSON.stringify(cherry10)})`,
   );
 
-  // Факт 4: Алый в «Ореол 20м» строго менее оранжевый чем RAW (G < 26), но живой на 100..10%
+  // Факт 4 (уточнён в v1.8.5): Алый в «Ореол 20м» строго красно-алый (G ∈ [9..12], без оранжевого), но живой на 100..10%
   const scarlet100 = calibrateAtomicStreamBytes(scarlet, DEFAULT_CALIBRATION_CONFIG, 100);
   const scarlet40 = calibrateAtomicStreamBytes(scarlet, DEFAULT_CALIBRATION_CONFIG, 40);
   const scarlet10 = calibrateAtomicStreamBytes(scarlet, DEFAULT_CALIBRATION_CONFIG, 10);
   assert.ok(
-    scarlet100.r === 255 && scarlet100.g >= 14 && scarlet100.g <= 23 && scarlet100.b === 0,
-    `Scarlet 100% must be strictly redder than RAW (G=26) yet alive (got ${JSON.stringify(scarlet100)})`,
+    scarlet100.r === 255 && scarlet100.g >= 9 && scarlet100.g <= 12 && scarlet100.b === 0,
+    `Scarlet 100% must be strictly crimson-scarlet (G ∈ 9..12, not orange) with B=0 (got ${JSON.stringify(scarlet100)})`,
   );
   assert.ok(
-    scarlet40.g >= 10 && scarlet40.r >= scarlet40.g * 3,
-    `Scarlet 40% must keep G above threshold (got ${JSON.stringify(scarlet40)})`,
+    scarlet40.g >= 9 && scarlet40.g <= 11 && scarlet40.r >= scarlet40.g * 3,
+    `Scarlet 40% must keep G above threshold without turning orange (got ${JSON.stringify(scarlet40)})`,
   );
   assert.ok(
     scarlet10.g >= 8 && scarlet10.r >= scarlet10.g * 2.1,
@@ -214,15 +217,15 @@ function oklabDistance(
   const carrot40 = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, 40);
   const carrot10 = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, 10);
   assert.ok(
-    carrot100.r === 255 && carrot100.g >= 44 && carrot100.g <= 65 && carrot100.b === 0,
+    carrot100.r === 255 && carrot100.g >= 35 && carrot100.g <= 50 && carrot100.b === 0,
     `Carrot 100% must have healthy G margin and clean B=0 (got ${JSON.stringify(carrot100)})`,
   );
   assert.ok(
-    carrot74.g >= 32 && carrot74.b === 0,
+    carrot74.g >= 28 && carrot74.b === 0,
     `Carrot 74% must stay strongly orange, never red (got ${JSON.stringify(carrot74)})`,
   );
   assert.ok(
-    carrot40.g >= 20 && carrot40.b === 0,
+    carrot40.g >= 18 && carrot40.b === 0,
     `Carrot 40% must stay clearly orange (got ${JSON.stringify(carrot40)})`,
   );
   assert.ok(
@@ -323,13 +326,34 @@ function oklabDistance(
     }
   }
 
-  // Чистый красный (255,0,0) -> строго G=0, B=0 на 100..1%
-  for (const br of allLevels) {
-    const out = calibrateAtomicStreamBytes(pureRed, DEFAULT_CALIBRATION_CONFIG, br);
-    assert.equal(out.g, 0, `Чистый красный at ${br}% must keep G=0`);
-    assert.equal(out.b, 0, `Чистый красный at ${br}% must keep B=0`);
-    assert.ok(out.r >= 1, `Чистый красный at ${br}% must stay lit`);
+  // Чистый красный (255,0,0) и ВСЯ зона H ∈ [357.5°..2.5°], S ∈ [92..100%] -> строго G=0, B=0 на 100..1%!
+  const pureRedZonePoints = [
+    pureRed,
+    hsvToRgb({ h: 357.5, s: 100, v: 100 }),
+    hsvToRgb({ h: 358, s: 100, v: 100 }),
+    hsvToRgb({ h: 358, s: 95, v: 100 }),
+    hsvToRgb({ h: 0, s: 92, v: 100 }),
+    hsvToRgb({ h: 2.5, s: 100, v: 100 }),
+  ];
+  for (const pt of pureRedZonePoints) {
+    for (const br of allLevels) {
+      const out = calibrateAtomicStreamBytes(pt, DEFAULT_CALIBRATION_CONFIG, br);
+      assert.equal(out.g, 0, `Чистый красный zone ${JSON.stringify(pt)} at ${br}% must keep G=0`);
+      assert.equal(out.b, 0, `Чистый красный zone ${JSON.stringify(pt)} at ${br}% must keep B=0`);
+      assert.ok(out.r >= 1, `Чистый красный zone ${JSON.stringify(pt)} at ${br}% must stay lit`);
+    }
   }
+
+  // Разбелённый красный H=0° S=85% (255,38,38) никогда не перекашивается в малиновый (B <= G на 100%)
+  const softRed100 = calibrateAtomicStreamBytes(
+    hsvToRgb({ h: 0, s: 85, v: 100 }),
+    DEFAULT_CALIBRATION_CONFIG,
+    100,
+  );
+  assert.ok(
+    softRed100.r === 255 && softRed100.b <= softRed100.g,
+    `Soft red must never skew magenta (B <= G, got ${JSON.stringify(softRed100)})`,
+  );
 
   // Бирюзовый (12,208,214) отсекает слабую 3-ю примесь R=12
   for (const br of [100, 25, 10, 5]) {
@@ -396,5 +420,5 @@ function oklabDistance(
 }
 
 console.log(
-  '✓ LED hardware calibration tests passed (v1.8.4: 5 live 20m strip measurements, Light-above-threshold G=8/B=9, Dominance Lock on 0..16, fixed 2835 & RAW protection)',
+  '✓ LED hardware calibration tests passed (v1.8.5: Pure Red strictly G=0/B=0 across 357.3°..2.7°, Scarlet G=11, Carrot G=42/32/20, Cherry & Carmine intact, Dominance Lock 0..16)',
 );
