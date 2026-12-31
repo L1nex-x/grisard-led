@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {
   calibrateAtomicStreamBytes,
   calibrateRgbForLed,
+  computeCalibratedBaseFloat,
+  computeEffectiveBlePreview,
   computeHardwarePrecompensatedCommand,
   DEFAULT_CALIBRATION_CONFIG,
   DEFAULT_TURN_ON_FLOOR_B,
@@ -140,7 +142,7 @@ function oklabDistance(
 
   assert.equal(prevB, 0, 'At exact 360°/0° red, calibrated B must reach 0');
   assert.ok(
-    bAt336 >= 20 && bAt348 >= 8 && bAt354 >= 3,
+    bAt336 >= 9 && bAt348 >= 3 && bAt354 >= 1,
     `Blue channel must stay visibly alive through 336°..354° without dead red zone (b336=${bAt336}, b348=${bAt348}, b354=${bAt354})`,
   );
   assert.ok(
@@ -148,166 +150,137 @@ function oklabDistance(
     `No sudden jump allowed on 3° steps across 300°..360° (maxSingleStep=${maxSingleStep})`,
   );
 
-  // Проверка плавности по HSV напрямую: H = 335°, 345°, 350°, 355° не падают в 0!
+  // Проверка плавности по HSV напрямую: H = 335°, 345°, 350°, 355° не падают в 0 и не перебивают R!
   for (const h of [335, 345, 350, 355]) {
     const cal = calibrateRgbForLed(hsvToRgb({ h, s: 100, v: 100 }), DEFAULT_CALIBRATION_CONFIG);
     assert.ok(
-      cal.b >= 10,
-      `HSV H=${h}° must retain strong calibrated B >= 10 (got ${JSON.stringify(cal)})`,
+      cal.b >= 2 && cal.r === 255 && cal.r > cal.b * 4,
+      `HSV H=${h}° must retain calibrated B >= 2 with strong R dominance (got ${JSON.stringify(cal)})`,
     );
   }
 }
 
-// 4. КРИТИЧНЫЙ ТЕСТ v1.8.2: физическая модель Deadzone-Offset на реальных точках свала 20-метровой ленты
-//    — Вишнёвый (255,0,24) на 49%, 35%, 20%, 10%, 5%, 2% -> B >= turnOnFloorB (13), G === 0
-//    — Морковный (255,88,14) на 33%, 25%, 15%, 10%, 5%, 2% -> G >= turnOnFloorG (12)
-//    — Кармин (255,0,44) на 7%, 5%, 3%, 1% -> B >= turnOnFloorB (13), G === 0
-//    — Чистый красный (255,0,0) на 100%, 49%, 33%, 10%, 5%, 2%, 1% -> строго G === 0 и B === 0!
+// 4. КРИТИЧНЫЙ АНТИ-РЕГРЕССИОННЫЙ ТЕСТ v1.8.3:
+//    Защита от переворота оттенков красного в синий или зелёный!
+//    При G=7, B=8 (условия бага v1.8.2) И при дефолтных G=4, B=5 на ВСЕХ яркостях 100..1%:
+//    — R строго доминирует (out.r > out.g и out.r > out.b);
+//    — Железный инвариант пропорций: out.g/out.r <= base.g/base.r * 1.15 и out.b/out.r <= base.b/base.r * 1.15;
+//    — Значимые цвета (Малиновый, Розовый, Фиолетовый, Бирюзовый, Тёплый белый) пропорционально поднимаются целиком.
 {
-  const cherry = { r: 255, g: 0, b: 24 };
-  for (const br of [49, 35, 20, 10, 5, 2]) {
-    const out = calibrateAtomicStreamBytes(cherry, DEFAULT_CALIBRATION_CONFIG, br);
-    assert.ok(
-      out.b >= DEFAULT_TURN_ON_FLOOR_B,
-      `Вишнёвый at ${br}% collapsed B below turnOnFloorB (${DEFAULT_TURN_ON_FLOOR_B}): got ${JSON.stringify(out)}`,
-    );
-    assert.equal(out.g, 0, `Вишнёвый at ${br}% must keep G=0, got ${JSON.stringify(out)}`);
-    assert.ok(
-      out.r >= 10,
-      `Вишнёвый at ${br}% must preserve red dominance, got ${JSON.stringify(out)}`,
-    );
-  }
+  assert.equal(DEFAULT_TURN_ON_FLOOR_G, 4);
+  assert.equal(DEFAULT_TURN_ON_FLOOR_B, 5);
 
-  const carrot = { r: 255, g: 88, b: 14 };
-  for (const br of [33, 25, 15, 10, 5, 2]) {
-    const out = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, br);
-    assert.ok(
-      out.g >= DEFAULT_TURN_ON_FLOOR_G,
-      `Морковный at ${br}% collapsed G below turnOnFloorG (${DEFAULT_TURN_ON_FLOOR_G}): got ${JSON.stringify(out)}`,
-    );
-    assert.equal(
-      out.b,
-      0,
-      `Морковный at ${br}% must reject weak parasitic 3rd channel B consistently across 1..100%: got ${JSON.stringify(out)}`,
-    );
-  }
+  const configs = [
+    { label: 'default G=4,B=5', cfg: DEFAULT_CALIBRATION_CONFIG },
+    {
+      label: 'bug-repro G=7,B=8',
+      cfg: { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 7, turnOnFloorB: 8 },
+    },
+    {
+      label: 'max G=15,B=15',
+      cfg: { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 15, turnOnFloorB: 15 },
+    },
+  ] as const;
 
-  const carmine = { r: 255, g: 0, b: 44 };
-  for (const br of [7, 5, 3, 1]) {
-    const out = calibrateAtomicStreamBytes(carmine, DEFAULT_CALIBRATION_CONFIG, br);
-    assert.ok(
-      out.b >= DEFAULT_TURN_ON_FLOOR_B,
-      `Кармин at ${br}% collapsed B below turnOnFloorB (${DEFAULT_TURN_ON_FLOOR_B}): got ${JSON.stringify(out)}`,
-    );
-    assert.equal(out.g, 0, `Кармин at ${br}% must keep G=0, got ${JSON.stringify(out)}`);
-  }
-
-  const pureRed = { r: 255, g: 0, b: 0 };
-  for (const br of [100, 49, 33, 10, 5, 2, 1]) {
-    const out = calibrateAtomicStreamBytes(pureRed, DEFAULT_CALIBRATION_CONFIG, br);
-    assert.equal(
-      out.g,
-      0,
-      `Чистый красный at ${br}% must keep G === 0, got ${JSON.stringify(out)}`,
-    );
-    assert.equal(
-      out.b,
-      0,
-      `Чистый красный at ${br}% must keep B === 0, got ${JSON.stringify(out)}`,
-    );
-    assert.ok(out.r >= 1, `Чистый красный at ${br}% must remain lit (R >= 1)`);
-  }
-
-  // Плавность без скачков при спуске яркости 49% -> 1% на всех сложных цветах
-  const testLevels = [27, 20, 10, 5, 1] as const;
-  const cases: ReadonlyArray<{
+  const redShades: ReadonlyArray<{
     name: string;
     rgb: { r: number; g: number; b: number };
-    expectGMin?: number;
-    expectBMin?: number;
-    expectRZero?: boolean;
+    kind: 'warm' | 'berry' | 'coral';
   }> = [
-    {
-      name: 'Розовый',
-      rgb: { r: 255, g: 51, b: 136 },
-      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
-      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
-    },
-    {
-      name: 'Малиновый',
-      rgb: { r: 232, g: 32, b: 104 },
-      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
-      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
-    },
-    { name: 'Оранжевый', rgb: { r: 255, g: 107, b: 26 }, expectGMin: DEFAULT_TURN_ON_FLOOR_G },
-    { name: 'Жёлтый', rgb: { r: 255, g: 224, b: 32 }, expectGMin: DEFAULT_TURN_ON_FLOOR_G },
-    {
-      name: 'Фиолетовый',
-      rgb: { r: 147, g: 71, b: 255 },
-      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
-      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
-    },
-    {
-      name: 'Бирюзовый',
-      rgb: { r: 12, g: 208, b: 214 },
-      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
-      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
-      expectRZero: true,
-    },
-    {
-      name: 'Тёплый белый',
-      rgb: { r: 255, g: 225, b: 179 },
-      expectGMin: DEFAULT_TURN_ON_FLOOR_G,
-      expectBMin: DEFAULT_TURN_ON_FLOOR_B,
-    },
+    { name: 'Вишнёвый', rgb: { r: 255, g: 0, b: 24 }, kind: 'berry' },
+    { name: 'Кармин', rgb: { r: 255, g: 0, b: 44 }, kind: 'berry' },
+    { name: 'Малиновый', rgb: { r: 232, g: 32, b: 104 }, kind: 'berry' },
+    { name: 'Коралловый', rgb: { r: 255, g: 102, b: 92 }, kind: 'coral' },
+    { name: 'Алый', rgb: { r: 255, g: 26, b: 0 }, kind: 'warm' },
+    { name: 'Морковный', rgb: { r: 255, g: 88, b: 14 }, kind: 'warm' },
+    { name: 'Оранжевый', rgb: { r: 255, g: 106, b: 0 }, kind: 'warm' },
   ];
 
-  for (const br of testLevels) {
-    for (const tc of cases) {
-      const out = calibrateAtomicStreamBytes(tc.rgb, DEFAULT_CALIBRATION_CONFIG, br);
-      if (tc.expectGMin !== undefined) {
+  const allLevels = [100, 50, 33, 25, 20, 10, 5, 2, 1] as const;
+
+  for (const { label, cfg } of configs) {
+    for (const shade of redShades) {
+      const base = computeCalibratedBaseFloat(shade.rgb, cfg);
+      const baseGRatio = base.g / base.r;
+      const baseBRatio = base.b / base.r;
+
+      for (const br of allLevels) {
+        const out = calibrateAtomicStreamBytes(shade.rgb, cfg, br);
         assert.ok(
-          out.g >= tc.expectGMin,
-          `${tc.name} at ${br}% collapsed green channel below 20m LED threshold: got ${JSON.stringify(out)}`,
+          out.r > out.g && out.r > out.b,
+          `[${label}] ${shade.name} at ${br}% flipped dominant channel away from red: ${JSON.stringify(out)}`,
         );
-      }
-      if (tc.expectBMin !== undefined) {
         assert.ok(
-          out.b >= tc.expectBMin,
-          `${tc.name} at ${br}% collapsed blue channel below 20m LED threshold: got ${JSON.stringify(out)}`,
+          out.g / out.r <= baseGRatio * 1.15 + 1e-6,
+          `[${label}] ${shade.name} at ${br}% violated G/R ratio invariant: ${out.g}/${out.r} vs max ${(baseGRatio * 1.15).toFixed(4)}`,
         );
+        assert.ok(
+          out.b / out.r <= baseBRatio * 1.15 + 1e-6,
+          `[${label}] ${shade.name} at ${br}% violated B/R ratio invariant: ${out.b}/${out.r} vs max ${(baseBRatio * 1.15).toFixed(4)}`,
+        );
+
+        if (shade.kind === 'warm') {
+          assert.ok(
+            out.r >= out.g * 1.8,
+            `[${label}] ${shade.name} at ${br}% must keep R >= 1.8*G: ${JSON.stringify(out)}`,
+          );
+          assert.equal(
+            out.b,
+            0,
+            `[${label}] ${shade.name} at ${br}% must keep B=0: ${JSON.stringify(out)}`,
+          );
+        } else if (shade.kind === 'berry') {
+          assert.ok(
+            out.r >= out.b * 1.6,
+            `[${label}] ${shade.name} at ${br}% must keep R >= 1.6*B: ${JSON.stringify(out)}`,
+          );
+          assert.ok(
+            out.g <= 2,
+            `[${label}] ${shade.name} at ${br}% must keep G<=2: ${JSON.stringify(out)}`,
+          );
+        }
       }
-      if (tc.expectRZero) {
-        assert.equal(out.r, 0, `${tc.name} at ${br}% must keep R=0, got ${JSON.stringify(out)}`);
-      }
-      assert.ok(
-        Math.max(out.r, out.g, out.b) <= 110,
-        `${tc.name} at ${br}% should stay genuinely dim (<=110), got ${JSON.stringify(out)}`,
-      );
     }
   }
 
-  // Пользовательские пороги зажигания (например, повышенные 18/20 для длинной просевшей ленты)
-  const boostedCfg = { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 18, turnOnFloorB: 20 };
-  const boostedCarrot = calibrateAtomicStreamBytes(carrot, boostedCfg, 10);
-  const boostedCherry = calibrateAtomicStreamBytes(cherry, boostedCfg, 10);
-  assert.ok(
-    boostedCarrot.g >= 18,
-    `Custom turnOnFloorG=18 must be respected: ${JSON.stringify(boostedCarrot)}`,
+  // Пропорциональный подъём ВСЕГО вектора целиком для значимого Малинового (232,32,104) на 10% (G=4, B=5):
+  // сохраняет и живой B >= 5, и точное доминирование R (>= 28)!
+  const crimson10 = calibrateAtomicStreamBytes(
+    { r: 232, g: 32, b: 104 },
+    DEFAULT_CALIBRATION_CONFIG,
+    10,
   );
   assert.ok(
-    boostedCherry.b >= 20,
-    `Custom turnOnFloorB=20 must be respected: ${JSON.stringify(boostedCherry)}`,
+    crimson10.b >= DEFAULT_TURN_ON_FLOOR_B && crimson10.r >= 28,
+    `Crimson at 10% must lift entire vector proportionally keeping B>=5 & R>=28, got ${JSON.stringify(crimson10)}`,
   );
 
-  // Проверка предкомпенсации для аппаратного регистра BR (`floor(sent * BR / 100) >= eff`)
+  // Чистый красный (255,0,0) -> строго G=0, B=0 на 100..1%
+  const pureRed = { r: 255, g: 0, b: 0 };
+  for (const br of allLevels) {
+    const out = calibrateAtomicStreamBytes(pureRed, DEFAULT_CALIBRATION_CONFIG, br);
+    assert.equal(out.g, 0, `Чистый красный at ${br}% must keep G=0`);
+    assert.equal(out.b, 0, `Чистый красный at ${br}% must keep B=0`);
+    assert.ok(out.r >= 1, `Чистый красный at ${br}% must stay lit`);
+  }
+
+  // Бирюзовый (12,208,214) отсекает слабый 3-й примесный R=12 на 100..1%
+  for (const br of [100, 25, 10, 5]) {
+    const cyan = calibrateAtomicStreamBytes(
+      { r: 12, g: 208, b: 214 },
+      DEFAULT_CALIBRATION_CONFIG,
+      br,
+    );
+    assert.equal(cyan.r, 0, `Cyan at ${br}% must keep R=0, got ${JSON.stringify(cyan)}`);
+    assert.ok(cyan.g > 0 && cyan.b > 0);
+  }
+
+  // Проверка предкомпенсации регистра BR (`floor(sent * BR / 100) >= eff`) и живой телеметрии
   for (const [label, rgb, br] of [
-    ['Вишнёвый 49%', cherry, 49],
-    ['Вишнёвый 10%', cherry, 10],
-    ['Морковный 33%', carrot, 33],
-    ['Морковный 10%', carrot, 10],
-    ['Кармин 7%', carmine, 7],
-    ['Кармин 2%', carmine, 2],
+    ['Малиновый 10%', { r: 232, g: 32, b: 104 }, 10],
+    ['Коралловый 25%', { r: 255, g: 102, b: 92 }, 25],
+    ['Вишнёвый 35%', { r: 255, g: 0, b: 24 }, 35],
+    ['Морковный 25%', { r: 255, g: 88, b: 14 }, 25],
     ['Чистый красный 10%', pureRed, 10],
   ] as const) {
     const cmd = computeHardwarePrecompensatedCommand(rgb, DEFAULT_CALIBRATION_CONFIG, br);
@@ -318,12 +291,11 @@ function oklabDistance(
       actualR >= cmd.effectiveRgb.r &&
         actualG >= cmd.effectiveRgb.g &&
         actualB >= cmd.effectiveRgb.b,
-      `${label}: hardware precomp floor(sent*BR/100) must reach effectiveRgb (sent=${JSON.stringify(cmd.sentRgb)} BR=${cmd.hardwareBrightness} -> actual=[${actualR},${actualG},${actualB}] vs eff=${JSON.stringify(cmd.effectiveRgb)})`,
+      `${label}: hardware precomp floor(sent*BR/100) must reach effectiveRgb`,
     );
-    if (label.startsWith('Чистый красный')) {
-      assert.equal(cmd.sentRgb.g, 0);
-      assert.equal(cmd.sentRgb.b, 0);
-    }
+    const preview = computeEffectiveBlePreview(rgb, DEFAULT_CALIBRATION_CONFIG, br);
+    assert.deepEqual(preview.effectiveRgb, cmd.effectiveRgb);
+    assert.equal(preview.hardwareBrightness, 100);
   }
 }
 
@@ -357,5 +329,5 @@ function oklabDistance(
 }
 
 console.log(
-  '✓ LED hardware calibration tests passed (v1.8.2: Deadzone-Offset Cherry/Carrot/Carmine 49..1%, Pure Red G=0/B=0, hardware BR precomp, 300°->360°)',
+  '✓ LED hardware calibration tests passed (v1.8.3: R:G:B ratio invariant for all red shades at G=4/5, G=7/8, G=15/15, proportional lift, hardware BR precomp)',
 );

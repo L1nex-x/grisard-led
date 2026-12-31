@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
-import { sampleCustomDynamicFrame } from '../ble/dynamicEngine';
+import { customDynamicEngine, sampleCustomDynamicFrame } from '../ble/dynamicEngine';
 import type { DynamicTransitionStyle, SpectrumSubMode } from '../ble/types';
 import { hexToRgb } from '../utils/colorMath';
 
@@ -51,20 +51,35 @@ export const DynamicPreviewStrip = memo(function DynamicPreviewStrip({
         depth: dp,
         brightness: br,
       } = paramsRef.current;
-      const totalCycleMs = Math.max(800, list.length * sec * 1000);
+      const live = customDynamicEngine.getLiveParams();
+      const effStyle = live.running && live.style === st ? live.style : st;
+      const effMode = live.running && live.style === st ? live.spectrumMode : sm;
+      const effSec = live.running && live.style === st ? live.stepSeconds : sec;
+      const effDepth = live.running && live.style === st ? live.depth : dp;
+      const effBr = live.running && live.style === st ? live.baseBrightness : br;
+
+      const totalCycleMs = Math.max(800, list.length * effSec * 1000);
       // Показываем пространственную волну вдоль ленты, охватывающую текущее звено или весь длинный спектр
       const phaseSpanMs =
-        st === 'strobe' || st === 'breathe'
+        effStyle === 'strobe' || effStyle === 'breathe'
           ? 0
-          : st === 'spectrum'
-            ? Math.max(2400, sec * 450)
-            : Math.min(totalCycleMs * 0.45, Math.max(900, sec * 320));
+          : effStyle === 'spectrum'
+            ? Math.max(2400, effSec * 450)
+            : Math.min(totalCycleMs * 0.45, Math.max(900, effSec * 320));
 
       for (let i = 0; i < LED_COUNT; i += 1) {
         const el = cellRefs.current[i];
         if (!el) continue;
         const localElapsed = elapsed + (i / (LED_COUNT - 1)) * phaseSpanMs;
-        const sample = sampleCustomDynamicFrame(list, st, sec, localElapsed, br, dp, sm);
+        const sample = sampleCustomDynamicFrame(
+          list,
+          effStyle,
+          effSec,
+          localElapsed,
+          effBr,
+          effDepth,
+          effMode,
+        );
         el.style.backgroundColor = `rgb(${sample.color.r},${sample.color.g},${sample.color.b})`;
         el.style.opacity = Math.max(0.1, Math.min(1, sample.brightnessFloat / 100)).toFixed(2);
       }

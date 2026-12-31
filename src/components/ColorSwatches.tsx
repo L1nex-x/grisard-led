@@ -114,7 +114,7 @@ export const ColorSwatches = memo(function ColorSwatches({
                 }
                 onSelectColor(hexToRgb(swatch.hex));
               }}
-              className={`pressable relative flex h-[34px] w-[34px] shrink-0 cursor-pointer select-none items-center justify-center rounded-full ${
+              className={`pressable relative flex h-[36px] w-[36px] shrink-0 cursor-pointer select-none items-center justify-center rounded-full ${
                 active
                   ? 'scale-[1.06] ring-2 ring-ink ring-offset-2 ring-offset-canvas'
                   : 'ring-1 ring-line-strong'
@@ -136,7 +136,7 @@ export const ColorSwatches = memo(function ColorSwatches({
               aria-label={swatch.name}
               aria-pressed={active}
               onClick={() => onSelectColor(hexToRgb(swatch.hex))}
-              className={`pressable h-[34px] w-[34px] shrink-0 cursor-pointer rounded-full ${
+              className={`pressable h-[36px] w-[36px] shrink-0 cursor-pointer rounded-full ${
                 active
                   ? 'scale-[1.06] ring-2 ring-ink ring-offset-2 ring-offset-canvas'
                   : 'ring-1 ring-line-strong'
@@ -152,7 +152,7 @@ export const ColorSwatches = memo(function ColorSwatches({
           aria-label="Сохранить текущий цвет в избранное"
           title="Сохранить текущий цвет"
           onClick={onAddCurrent}
-          className="pressable flex h-[34px] w-[34px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-line-strong bg-surface text-ink-muted"
+          className="pressable flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-line-strong bg-surface text-ink-muted"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -164,7 +164,7 @@ export const ColorSwatches = memo(function ColorSwatches({
           type="button"
           data-testid="open-photo-palette"
           onClick={onOpenPhotoPalette}
-          className="pressable inline-flex h-9 cursor-pointer items-center justify-center gap-2 rounded-full border border-line bg-surface px-4 text-[13.5px] font-medium text-ink"
+          className="pressable inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-full border border-line bg-surface px-4 text-[13.5px] font-medium text-ink"
         >
           <ImageIcon className="h-4 w-4 text-accent-bright" aria-hidden="true" />
           <span>Цвет по фото</span>
@@ -174,7 +174,7 @@ export const ColorSwatches = memo(function ColorSwatches({
           type="button"
           data-testid="quick-warm-2700k"
           onClick={() => onQuickWarmWhite(WARM_2700K_RGB)}
-          className="pressable inline-flex h-9 cursor-pointer items-center justify-center rounded-full border border-line bg-surface px-4 text-[13.5px] font-medium text-ink"
+          className="pressable inline-flex h-10 cursor-pointer items-center justify-center rounded-full border border-line bg-surface px-4 text-[13.5px] font-medium text-ink"
         >
           Тёплый 2700K
         </button>

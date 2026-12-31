@@ -1,4 +1,4 @@
-import { Power } from 'lucide-react';
+import { Minus, Plus, Power } from 'lucide-react';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { hueToWarpedAngle, SPECTRUM_POLE_ANGLES, warpedAngleToHue } from '../ble/ledCalibration';
 import type { RgbColor, StripMode } from '../ble/types';
@@ -16,7 +16,7 @@ import {
 
 export type WheelSurfaceMode = 'spectrum' | 'white';
 
-const QUICK_BRIGHTNESS_STEPS = [15, 50, 100] as const;
+const QUICK_BRIGHTNESS_STEPS = [10, 35, 70, 100] as const;
 const WARM_WHITE_2700K = kelvinToRgb(2700, 0.86);
 
 /**
@@ -109,6 +109,7 @@ interface LightStageProps {
   power: boolean;
   mode: StripMode;
   fullSpectrumActive?: boolean;
+  activeModeLabel?: string | null;
   overrideTitle?: string | null;
   overrideHint?: string | null;
   onDragColor: (rgb: RgbColor) => void;
@@ -194,6 +195,7 @@ export const LightStage = memo(function LightStage({
   power,
   mode,
   fullSpectrumActive = false,
+  activeModeLabel = null,
   overrideTitle = null,
   overrideHint = null,
   onDragColor,
@@ -627,16 +629,19 @@ export const LightStage = memo(function LightStage({
     }
   };
 
+  const resetQuickBrAutoClose = () => {
+    if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
+    quickBrTimerRef.current = window.setTimeout(() => {
+      quickBrTimerRef.current = null;
+      setQuickBrOpen(false);
+    }, 4500);
+  };
+
   const handleToggleQuickBr = () => {
     setQuickBrOpen((prev) => {
       const next = !prev;
       if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
-      if (next) {
-        quickBrTimerRef.current = window.setTimeout(() => {
-          quickBrTimerRef.current = null;
-          setQuickBrOpen(false);
-        }, 4200);
-      }
+      if (next) resetQuickBrAutoClose();
       return next;
     });
   };
@@ -649,20 +654,29 @@ export const LightStage = memo(function LightStage({
     onCommitBrightness(val);
   };
 
+  const handleNudgeQuickBrightness = (delta: number) => {
+    const next = Math.max(1, Math.min(100, brightnessRef.current + delta));
+    brightnessRef.current = next;
+    syncArcDom(true);
+    onCommitBrightness(next);
+    resetQuickBrAutoClose();
+  };
+
   const initialRatio = Math.max(0, Math.min(1, (brightness - 1) / 99));
   const initialDashOffset = ARC_CIRCUMFERENCE * (1 - initialRatio);
   const [initKx, initKy] = polarPoint(CX, CY, R_ARC, ARC_START_DEG + ARC_SWEEP_DEG * initialRatio);
 
   const isSpectrumTab = !fullSpectrumActive && surfaceMode === 'spectrum';
   const isWhiteTab = !fullSpectrumActive && surfaceMode === 'white';
-  const modeSuffix =
-    power && fullSpectrumActive && mode === 'custom-dynamic'
-      ? 'Весь RGB'
-      : power && mode !== 'static'
-        ? (MODE_STATUS_LABELS[mode] ?? 'Включена')
-        : power
-          ? 'Включена'
-          : 'Выключена';
+  const modeSuffix = !power
+    ? 'Выключена'
+    : activeModeLabel
+      ? activeModeLabel
+      : fullSpectrumActive && mode === 'custom-dynamic'
+        ? 'Весь RGB'
+        : mode !== 'static'
+          ? (MODE_STATUS_LABELS[mode] ?? 'Включена')
+          : 'Включена';
 
   return (
     <section
@@ -691,7 +705,7 @@ export const LightStage = memo(function LightStage({
           role="tablist"
           aria-label="Режим палитры"
           data-testid="wheel-mode-switch"
-          className="inline-flex items-center gap-5"
+          className="inline-flex items-center gap-2"
         >
           <button
             type="button"
@@ -699,7 +713,7 @@ export const LightStage = memo(function LightStage({
             aria-selected={isSpectrumTab}
             data-testid="wheel-tab-spectrum"
             onClick={() => handleSurfaceSwitch('spectrum')}
-            className={`pressable relative cursor-pointer pb-2 text-[13.5px] ${
+            className={`pressable relative inline-flex min-h-[34px] cursor-pointer items-center px-2.5 pb-1 text-[13.5px] ${
               isSpectrumTab ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
             }`}
           >
@@ -743,7 +757,7 @@ export const LightStage = memo(function LightStage({
               }
               handleSurfaceSwitch('white');
             }}
-            className={`pressable relative cursor-pointer pb-2 text-[13.5px] ${
+            className={`pressable relative inline-flex min-h-[34px] cursor-pointer items-center px-2.5 pb-1 text-[13.5px] ${
               isWhiteTab ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
             }`}
           >
@@ -764,7 +778,7 @@ export const LightStage = memo(function LightStage({
               setSurfaceMode('spectrum');
               onStartFullSpectrum?.();
             }}
-            className={`pressable relative cursor-pointer pb-2 text-[13.5px] ${
+            className={`pressable relative inline-flex min-h-[34px] cursor-pointer items-center px-2.5 pb-1 text-[13.5px] ${
               fullSpectrumActive ? 'font-semibold text-ink' : 'font-normal text-ink-muted'
             }`}
           >
@@ -925,10 +939,10 @@ export const LightStage = memo(function LightStage({
             <button
               type="button"
               data-testid="quick-brightness-trigger"
-              aria-label={`Яркость ${brightness}%. Нажмите для быстрого выбора 15, 50 или 100 процентов`}
+              aria-label={`Яркость ${brightness}%. Нажмите для точного выбора яркости`}
               aria-expanded={quickBrOpen}
               onClick={handleToggleQuickBr}
-              className="pressable flex min-w-[66px] cursor-pointer flex-col items-start text-left"
+              className="pressable flex min-w-[74px] max-w-[118px] cursor-pointer flex-col items-start text-left"
             >
               <span
                 ref={bigNumberRef}
@@ -937,7 +951,7 @@ export const LightStage = memo(function LightStage({
               >
                 {brightness}%
               </span>
-              <span className="truncate text-[11.5px] leading-tight text-ink-muted">
+              <span className="max-w-full truncate text-[11.5px] leading-tight text-ink-muted">
                 {modeSuffix}
               </span>
             </button>
@@ -945,19 +959,28 @@ export const LightStage = memo(function LightStage({
             {quickBrOpen ? (
               <fieldset
                 data-testid="quick-brightness-popover"
-                aria-label="Быстрый выбор яркости"
-                className="pop-enter absolute bottom-[calc(100%+8px)] left-1/2 z-40 inline-flex -translate-x-1/2 divide-x divide-line overflow-hidden rounded-full border border-line-strong bg-surface p-0"
-                style={{ contain: 'layout style' }}
+                aria-label="Точный выбор яркости"
+                className="pop-enter absolute bottom-[calc(100%+10px)] left-1/2 z-40 inline-flex -translate-x-1/2 items-center divide-x divide-line overflow-hidden rounded-full border border-line-strong bg-surface p-0"
+                style={{ contain: 'layout style', transformOrigin: 'bottom center' }}
               >
+                <button
+                  type="button"
+                  data-testid="quick-brightness-minus"
+                  aria-label="Уменьшить яркость на 5%"
+                  onClick={() => handleNudgeQuickBrightness(-5)}
+                  className="pressable flex h-10 w-10 cursor-pointer items-center justify-center text-ink"
+                >
+                  <Minus className="h-3.5 w-3.5 stroke-[2.4]" aria-hidden="true" />
+                </button>
                 {QUICK_BRIGHTNESS_STEPS.map((step) => {
-                  const isNear = Math.abs(brightness - step) <= 3;
+                  const isNear = Math.abs(brightness - step) <= 2;
                   return (
                     <button
                       key={step}
                       type="button"
                       data-testid={`quick-brightness-${step}`}
                       onClick={() => handleSelectQuickBrightness(step)}
-                      className={`pressable tabular-nums flex h-8 cursor-pointer items-center justify-center px-3 text-[12.5px] ${
+                      className={`pressable tabular-nums flex h-10 cursor-pointer items-center justify-center px-2.5 text-[12.5px] ${
                         isNear
                           ? 'bg-accent-soft font-semibold text-accent-bright'
                           : 'font-medium text-ink-muted'
@@ -967,6 +990,15 @@ export const LightStage = memo(function LightStage({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  data-testid="quick-brightness-plus"
+                  aria-label="Увеличить яркость на 5%"
+                  onClick={() => handleNudgeQuickBrightness(5)}
+                  className="pressable flex h-10 w-10 cursor-pointer items-center justify-center text-ink"
+                >
+                  <Plus className="h-3.5 w-3.5 stroke-[2.4]" aria-hidden="true" />
+                </button>
               </fieldset>
             ) : null}
           </div>

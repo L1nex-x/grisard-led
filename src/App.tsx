@@ -17,6 +17,11 @@ import {
   DYNAMIC_STYLES,
   FULL_SPECTRUM_PRESET,
 } from './ble/dynamicEngine';
+import {
+  DEFAULT_CALIBRATION_CONFIG,
+  MAX_TURN_ON_FLOOR,
+  MIN_TURN_ON_FLOOR,
+} from './ble/ledCalibration';
 import { isNativeLedAvailable, NativeLed } from './ble/nativeLed';
 import type {
   BleDeviceInfo,
@@ -802,6 +807,22 @@ export default function App() {
     });
   }, [showToast]);
 
+  const handleSelectAppearance = useCallback(
+    (mode: 'dark' | 'light' | 'oled') => {
+      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      setState((prev) => {
+        if (mode === 'oled') {
+          return { ...prev, theme: 'dark', oledNightMode: true };
+        }
+        return { ...prev, theme: mode, oledNightMode: false };
+      });
+      showToast(
+        mode === 'oled' ? 'Ночной OLED-пульт' : mode === 'light' ? 'Светлая тема' : 'Тёмная тема',
+      );
+    },
+    [showToast],
+  );
+
   const buildCurrentBackdrop = useCallback((fromTab: DockTab): MusicBackdrop => {
     const s = stateRef.current;
     if (fromTab === 'dynamic' || s.mode === 'custom-dynamic') {
@@ -1333,11 +1354,13 @@ export default function App() {
 
   const handleUpdateDynamicStepColor = useCallback((index: number, hex: string) => {
     triggerHaptic('light', stateRef.current.hapticsEnabled);
-    setState((prev) => {
-      const next = [...prev.dynamicColors];
-      if (index >= 0 && index < next.length) next[index] = hex;
-      return { ...prev, dynamicColors: next };
-    });
+    const next = [...stateRef.current.dynamicColors];
+    if (index >= 0 && index < next.length) next[index] = hex;
+    customDynamicEngine.updateParams({ colors: next, immediate: true });
+    setState((prev) => ({ ...prev, dynamicColors: next }));
+    if (stateRef.current.mode !== 'custom-dynamic') {
+      bleManager.sendColor(hexToRgb(hex), stateRef.current.brightness, true);
+    }
   }, []);
 
   const handleAddColorStep = useCallback(() => {
@@ -1457,11 +1480,29 @@ export default function App() {
   const handleChangeSpectrumMode = useCallback(
     (spectrumMode: SpectrumSubMode) => {
       triggerHaptic('light', stateRef.current.hapticsEnabled);
-      customDynamicEngine.updateParams({ spectrumMode });
+      const nextDepth =
+        spectrumMode === 'ring' && stateRef.current.dynamicDepth === 85
+          ? 100
+          : stateRef.current.dynamicDepth;
+      customDynamicEngine.updateParams({ spectrumMode, depth: nextDepth, immediate: true });
+      if (stateRef.current.mode === 'music') {
+        audioEngine.updateRuntimeParams({
+          dynamicLayer: {
+            colorsHex: stateRef.current.dynamicColors,
+            colorsRgb: stateRef.current.dynamicColors.map(hexToRgb),
+            style: stateRef.current.dynamicStyle,
+            spectrumMode,
+            stepSeconds: stateRef.current.dynamicStepSeconds,
+            depth: nextDepth,
+            brightness: stateRef.current.dynamicBrightness,
+            label: currentDynamicEffectLabel,
+          },
+        });
+      }
       setState((prev) => ({
         ...prev,
         dynamicSpectrumMode: spectrumMode,
-        dynamicDepth: spectrumMode === 'ring' && prev.dynamicDepth === 85 ? 100 : prev.dynamicDepth,
+        dynamicDepth: nextDepth,
       }));
       showToast(
         spectrumMode === 'ring'
@@ -1469,7 +1510,7 @@ export default function App() {
           : 'Весь RGB · макс. цветов (весь охват)',
       );
     },
-    [showToast],
+    [currentDynamicEffectLabel, showToast],
   );
 
   const handleExitFullSpectrum = useCallback(() => {
@@ -1484,30 +1525,49 @@ export default function App() {
   }, []);
 
   const handleDynamicTempoDrag = useCallback((sec: number) => {
-    customDynamicEngine.updateParams({ stepSeconds: sec });
+    customDynamicEngine.updateParams({ stepSeconds: sec, immediate: false });
   }, []);
 
   const handleDynamicTempoCommit = useCallback((sec: number) => {
-    customDynamicEngine.updateParams({ stepSeconds: sec });
+    customDynamicEngine.updateParams({ stepSeconds: sec, immediate: true });
     setState((prev) => ({ ...prev, dynamicStepSeconds: sec }));
   }, []);
 
-  const handleDynamicDepthDrag = useCallback((depth: number) => {
-    customDynamicEngine.updateParams({ depth });
-  }, []);
+  const handleDynamicDepthDrag = useCallback(
+    (depth: number) => {
+      const rounded = Math.round(depth);
+      customDynamicEngine.updateParams({ depth: rounded, immediate: false });
+      if (stateRef.current.mode === 'music') {
+        audioEngine.updateRuntimeParams({
+          dynamicLayer: {
+            colorsHex: stateRef.current.dynamicColors,
+            colorsRgb: stateRef.current.dynamicColors.map(hexToRgb),
+            style: stateRef.current.dynamicStyle,
+            spectrumMode: stateRef.current.dynamicSpectrumMode,
+            stepSeconds: stateRef.current.dynamicStepSeconds,
+            depth: rounded,
+            brightness: stateRef.current.dynamicBrightness,
+            label: currentDynamicEffectLabel,
+          },
+        });
+      }
+    },
+    [currentDynamicEffectLabel],
+  );
 
   const handleDynamicDepthCommit = useCallback((depth: number) => {
-    customDynamicEngine.updateParams({ depth });
-    setState((prev) => ({ ...prev, dynamicDepth: Math.round(depth) }));
+    const rounded = Math.round(depth);
+    customDynamicEngine.updateParams({ depth: rounded, immediate: true });
+    setState((prev) => ({ ...prev, dynamicDepth: rounded }));
   }, []);
 
   const handleDynamicBrightnessDrag = useCallback((br: number) => {
-    customDynamicEngine.updateParams({ baseBrightness: br });
+    customDynamicEngine.updateParams({ baseBrightness: br, immediate: false });
   }, []);
 
   const handleDynamicBrightnessCommit = useCallback((br: number) => {
     const rounded = Math.round(br);
-    customDynamicEngine.updateParams({ baseBrightness: rounded });
+    customDynamicEngine.updateParams({ baseBrightness: rounded, immediate: true });
     setState((prev) => ({ ...prev, dynamicBrightness: rounded, brightness: rounded }));
   }, []);
 
@@ -1830,8 +1890,8 @@ export default function App() {
   );
 
   const handleChangeTurnOnFloors = useCallback((floorG: number, floorB: number) => {
-    const nextG = Math.max(0, Math.min(28, Math.round(floorG)));
-    const nextB = Math.max(0, Math.min(28, Math.round(floorB)));
+    const nextG = Math.max(MIN_TURN_ON_FLOOR, Math.min(MAX_TURN_ON_FLOOR, Math.round(floorG)));
+    const nextB = Math.max(MIN_TURN_ON_FLOOR, Math.min(MAX_TURN_ON_FLOOR, Math.round(floorB)));
     const nextCal = {
       ...stateRef.current.calibration,
       turnOnFloorG: nextG,
@@ -1841,6 +1901,21 @@ export default function App() {
     setState((prev) => ({ ...prev, calibration: nextCal }));
     bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true, true);
   }, []);
+
+  const handleResetCalibration = useCallback(() => {
+    triggerHaptic('medium', stateRef.current.hapticsEnabled);
+    const resetCal = {
+      profile: DEFAULT_CALIBRATION_CONFIG.profile,
+      balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
+      staticDimming: DEFAULT_CALIBRATION_CONFIG.staticDimming,
+      turnOnFloorG: DEFAULT_CALIBRATION_CONFIG.turnOnFloorG,
+      turnOnFloorB: DEFAULT_CALIBRATION_CONFIG.turnOnFloorB,
+    };
+    bleManager.setConfig({ calibration: resetCal, channelOrder: 'RGB' });
+    setState((prev) => ({ ...prev, calibration: resetCal, channelOrder: 'RGB' }));
+    bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true, true);
+    showToast('Калибровка сброшена (5050 RGB · G4/B5)');
+  }, [showToast]);
 
   const handleTestCalibrationPreset = useCallback(
     (color: RgbColor, brightness: number, label: string) => {
@@ -2108,6 +2183,35 @@ export default function App() {
 
   const activeStageColor = isFullSpectrumRunning ? dynamicSnap.currentColor : wheelDisplayColor;
 
+  const activeStageModeLabel = useMemo(() => {
+    if (!state.power) return null;
+    if (circadianView) return circadianView.kind === 'sleep' ? 'Засыпание' : 'Рассвет';
+    if (isFullSpectrumRunning) {
+      return state.dynamicSpectrumMode === 'ring' ? 'Весь RGB · Круг' : 'Весь RGB';
+    }
+    if (state.mode === 'custom-dynamic') return currentDynamicEffectLabel;
+    if (state.mode === 'music') {
+      const subLabel =
+        state.musicSubMode === 'rhythm'
+          ? 'Шаг'
+          : state.musicSubMode === 'boost'
+            ? 'Разгон'
+            : state.musicSubMode === 'flow'
+              ? 'Поток'
+              : 'Пульс';
+      return `Музыка · ${subLabel}`;
+    }
+    return null;
+  }, [
+    state.power,
+    circadianView,
+    isFullSpectrumRunning,
+    state.dynamicSpectrumMode,
+    state.mode,
+    currentDynamicEffectLabel,
+    state.musicSubMode,
+  ]);
+
   return (
     <div className="flex min-h-dvh w-full justify-center bg-canvas text-ink sm:items-center sm:py-5">
       <div className="relative flex min-h-dvh w-full max-w-[420px] flex-col bg-canvas sm:min-h-[820px] sm:max-h-[860px] sm:overflow-hidden sm:rounded-[28px] sm:border sm:border-line">
@@ -2140,6 +2244,7 @@ export default function App() {
             power={state.power}
             mode={state.mode}
             fullSpectrumActive={isFullSpectrumRunning}
+            activeModeLabel={activeStageModeLabel}
             overrideTitle={wheelOverrideTitle}
             overrideHint={wheelOverrideHint}
             onDragColor={handleWheelDrag}
@@ -2273,6 +2378,8 @@ export default function App() {
             onClose={handleCloseDeviceSheet}
             ble={ble}
             audio={audio}
+            theme={state.theme}
+            oledNightMode={state.oledNightMode}
             currentColor={state.color}
             brightness={state.brightness}
             channelOrder={state.channelOrder}
@@ -2298,10 +2405,12 @@ export default function App() {
             onChangeCalibrationProfile={handleChangeCalibrationProfile}
             onChangeCalibrationBalance={handleChangeCalibrationBalance}
             onChangeTurnOnFloors={handleChangeTurnOnFloors}
+            onResetCalibration={handleResetCalibration}
             onTestCalibrationPreset={handleTestCalibrationPreset}
             onChangeStaticDimming={handleChangeStaticDimming}
             onChangeTransitionSpeed={handleChangeTransitionSpeed}
             onChangeStreamSmoothness={handleChangeStreamSmoothness}
+            onSelectAppearance={handleSelectAppearance}
             onToggleHaptics={handleToggleHaptics}
             onToggleBackgroundMode={handleToggleBackgroundMode}
             onRequestIgnoreBatteryOpt={handleRequestIgnoreBatteryOpt}
@@ -2331,6 +2440,7 @@ export default function App() {
             onMoveColorStep={handleMoveColorStep}
             onReplaceAllColors={handleReplaceDynamicColors}
             onChangeStyle={handleDynamicStyleChange}
+            onChangeSpectrumMode={handleChangeSpectrumMode}
             onDragStepSeconds={handleDynamicTempoDrag}
             onCommitStepSeconds={handleDynamicTempoCommit}
             onDragDepth={handleDynamicDepthDrag}

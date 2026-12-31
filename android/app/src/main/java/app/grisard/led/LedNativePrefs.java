@@ -26,6 +26,7 @@ public final class LedNativePrefs {
     private static final String KEY_STREAM_SMOOTHNESS = "stream_smoothness";
     private static final String KEY_STATIC_DIMMING = "static_dimming";
     private static final String KEY_DIMMING_MIGRATED_182 = "dimming_migrated_182";
+    private static final String KEY_FLOOR_MIGRATED_183 = "floor_migrated_183";
     private static final String KEY_TURN_ON_FLOOR_G = "turn_on_floor_g";
     private static final String KEY_TURN_ON_FLOOR_B = "turn_on_floor_b";
     private static final String KEY_MUSIC_BACKDROP_JSON = "music_backdrop_json";
@@ -110,12 +111,25 @@ public final class LedNativePrefs {
         return p.getString(KEY_STATIC_DIMMING, "software");
     }
 
+    private static void ensureFloorMigration183(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        if (!p.getBoolean(KEY_FLOOR_MIGRATED_183, false)) {
+            p.edit()
+                .putBoolean(KEY_FLOOR_MIGRATED_183, true)
+                .putInt(KEY_TURN_ON_FLOOR_G, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G)
+                .putInt(KEY_TURN_ON_FLOOR_B, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B)
+                .apply();
+        }
+    }
+
     public static int getTurnOnFloorG(Context ctx) {
-        return Math.max(0, Math.min(28, prefs(ctx).getInt(KEY_TURN_ON_FLOOR_G, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G)));
+        ensureFloorMigration183(ctx);
+        return Math.max(0, Math.min(LedProtocolCodec.MAX_TURN_ON_FLOOR, prefs(ctx).getInt(KEY_TURN_ON_FLOOR_G, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G)));
     }
 
     public static int getTurnOnFloorB(Context ctx) {
-        return Math.max(0, Math.min(28, prefs(ctx).getInt(KEY_TURN_ON_FLOOR_B, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B)));
+        ensureFloorMigration183(ctx);
+        return Math.max(0, Math.min(LedProtocolCodec.MAX_TURN_ON_FLOOR, prefs(ctx).getInt(KEY_TURN_ON_FLOOR_B, LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B)));
     }
 
     public static void saveStreamSmoothness(Context ctx, String smoothness) {
@@ -158,9 +172,10 @@ public final class LedNativePrefs {
             .putInt(KEY_CAL_B, Math.max(50, Math.min(100, balB)))
             .putString(KEY_STREAM_SMOOTHNESS, smooth)
             .putBoolean(KEY_DIMMING_MIGRATED_182, true)
+            .putBoolean(KEY_FLOOR_MIGRATED_183, true)
             .putString(KEY_STATIC_DIMMING, dimming)
-            .putInt(KEY_TURN_ON_FLOOR_G, Math.max(0, Math.min(28, turnOnFloorG)))
-            .putInt(KEY_TURN_ON_FLOOR_B, Math.max(0, Math.min(28, turnOnFloorB)))
+            .putInt(KEY_TURN_ON_FLOOR_G, Math.max(0, Math.min(LedProtocolCodec.MAX_TURN_ON_FLOOR, turnOnFloorG)))
+            .putInt(KEY_TURN_ON_FLOOR_B, Math.max(0, Math.min(LedProtocolCodec.MAX_TURN_ON_FLOOR, turnOnFloorB)))
             .apply();
     }
 

@@ -62,6 +62,7 @@ interface DynamicStudioSheetProps {
   onMoveColorStep: (index: number, delta: -1 | 1) => void;
   onReplaceAllColors: (colors: string[]) => void;
   onChangeStyle: (style: DynamicTransitionStyle) => void;
+  onChangeSpectrumMode?: (mode: SpectrumSubMode) => void;
   onDragStepSeconds: (sec: number) => void;
   onCommitStepSeconds: (sec: number) => void;
   onDragDepth: (depth: number) => void;
@@ -100,6 +101,7 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
   onMoveColorStep,
   onReplaceAllColors,
   onChangeStyle,
+  onChangeSpectrumMode,
   onDragStepSeconds,
   onCommitStepSeconds,
   onDragDepth,
@@ -230,6 +232,45 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
               })}
             </div>
           </section>
+
+          {/* Подрежим «Весь RGB» прямо в Студии */}
+          {mountStage >= 1 && isSpectrum && onChangeSpectrumMode ? (
+            <section className="space-y-1.5" style={{ contain: 'layout style' }}>
+              <p className="text-[13px] font-semibold text-ink">Охват спектра</p>
+              <div
+                role="tablist"
+                aria-label="Подрежим Весь RGB"
+                className="grid grid-cols-2 rounded-full border border-line bg-surface-2 p-0.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spectrumMode === 'gamut'}
+                  onClick={() => onChangeSpectrumMode('gamut')}
+                  className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full text-[13px] ${
+                    spectrumMode === 'gamut'
+                      ? 'bg-accent-soft font-semibold text-accent-bright'
+                      : 'font-normal text-ink-muted'
+                  }`}
+                >
+                  Макс. цветов
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spectrumMode === 'ring'}
+                  onClick={() => onChangeSpectrumMode('ring')}
+                  className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full text-[13px] ${
+                    spectrumMode === 'ring'
+                      ? 'bg-accent-soft font-semibold text-accent-bright'
+                      : 'font-normal text-ink-muted'
+                  }`}
+                >
+                  Чистый круг
+                </button>
+              </div>
+            </section>
+          ) : null}
 
           {/* 3. Безлимитная цепочка цветов (2..∞) + быстрые инструменты (скрыто в режиме «Весь RGB») */}
           {mountStage >= 1 && !isSpectrum ? (

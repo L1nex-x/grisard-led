@@ -29,10 +29,10 @@ export const CALIBRATION_PROFILES: readonly CalibrationProfileMeta[] = [
   },
 ] as const;
 
-export const DEFAULT_TURN_ON_FLOOR_G = 12;
-export const DEFAULT_TURN_ON_FLOOR_B = 13;
+export const DEFAULT_TURN_ON_FLOOR_G = 4;
+export const DEFAULT_TURN_ON_FLOOR_B = 5;
 export const MIN_TURN_ON_FLOOR = 0;
-export const MAX_TURN_ON_FLOOR = 28;
+export const MAX_TURN_ON_FLOOR = 15;
 
 export const DEFAULT_CALIBRATION_CONFIG: LedCalibrationConfig = {
   profile: 'grisard-rgb',
@@ -42,7 +42,7 @@ export const DEFAULT_CALIBRATION_CONFIG: LedCalibrationConfig = {
   turnOnFloorB: DEFAULT_TURN_ON_FLOOR_B,
 };
 
-/** Извлекает безопасные значения физических порогов зажигания диодов (0..28) */
+/** Извлекает безопасные значения физических порогов зажигания диодов (0..15) */
 export function resolveTurnOnFloors(config: LedCalibrationConfig): {
   floorR: number;
   floorG: number;
@@ -168,7 +168,6 @@ function computeAdjustedNormalized(
   gAdj: number;
   bAdj: number;
   roseWeight: number;
-  coralWeight: number;
   isDiscrete: boolean;
   isRaw: boolean;
 } {
@@ -186,7 +185,6 @@ function computeAdjustedNormalized(
       gAdj: gn * balG,
       bAdj: bn * balB,
       roseWeight: 0,
-      coralWeight: 0,
       isDiscrete: false,
       isRaw: true,
     };
@@ -194,37 +192,20 @@ function computeAdjustedNormalized(
 
   const isDiscrete = config.profile === 'discrete-2835';
   const baseGainR = 1.0;
-  let baseGainG = isDiscrete ? 0.68 : 0.74;
-  let baseGainB = isDiscrete ? 0.64 : 0.72;
+  let baseGainG = isDiscrete ? 0.66 : 0.72;
+  let baseGainB = isDiscrete ? 0.62 : 0.68;
 
-  // 1. Гладкий C∞-вес красно-вишнёво-малиновой дуги (300°..360°):
-  //    защищает B от сжатия у Вишнёвого (255,0,24) и Кармина (255,0,44)
+  // Деликатная компенсация красно-розово-малиновой дуги (300°..360°) без перебора синего
   const roseWeight =
     rn > 0.35 && rn > gn
       ? Math.max(0, Math.min(1, ((rn - gn) / Math.max(0.01, rn)) * Math.min(1, (rn - 0.35) / 0.35)))
       : 0;
-  if (roseWeight > 0 && bn > 0.002) {
-    const roseTargetB = isDiscrete ? 0.8 : 0.88;
-    baseGainB += (roseTargetB - baseGainB) * roseWeight;
-  }
 
-  // 2. Гладкий вес красно-морковно-алой дуги (2°..38°, малый G при доминирующем R и малом B):
-  //    не даёт гамме 2.15 сжигать G в ноль у Морковного (255,88,14) и Алого (255,26,0),
-  //    плавно затухая к жёлтому (gn/rn >= 0.62), чтобы жёлтый и янтарь не зеленили!
-  let coralWeight = 0;
-  if (rn > 0.45 && gn > 0.002 && rn > bn) {
-    const gRatio = gn / Math.max(0.01, rn);
-    const bSuppression = Math.max(0, Math.min(1, (rn - bn) / Math.max(0.01, rn)));
-    const lowGreenZone = Math.max(0, Math.min(1, (0.62 - gRatio) / 0.28));
-    coralWeight = bSuppression * lowGreenZone * Math.min(1, (rn - 0.45) / 0.35);
-  }
-
-  const warmthFactor = rn > 0.45 && gn > 0.15 && rn >= gn ? Math.min(1, (rn - bn) * 1.15) : 0;
+  // Тёплая зона (красный/оранжевый/янтарь/тёплый белый): приглушаем паразитный зелёный и синий
+  const warmthFactor = rn > 0.45 && gn > 0.12 && rn >= gn ? Math.min(1, (rn - bn) * 1.15) : 0;
   if (warmthFactor > 0) {
-    // На морковной дуге ослабляем урезание зелёного, сохраняя полное приглушение на жёлтом
-    const greenTame = (isDiscrete ? 0.16 : 0.12) * (1 - coralWeight * 0.65);
-    baseGainG *= 1 - warmthFactor * greenTame;
-    baseGainB *= 1 - warmthFactor * 0.1;
+    baseGainG *= 1 - warmthFactor * (isDiscrete ? 0.18 : 0.14);
+    baseGainB *= 1 - warmthFactor * 0.12;
   }
 
   let rAdj = rn;
@@ -241,57 +222,68 @@ function computeAdjustedNormalized(
     }
   }
 
+  // При двух сильных каналах отсекаем микроскопическую 3-ю примесь (<7% от ведущего),
+  // например B=14 в Морковном (255,88,14) или R=12 в Бирюзовом (12,208,214)
+  const maxIn = Math.max(rgb.r, rgb.g, rgb.b);
+  if (maxIn > 0.5) {
+    const strongThreshold = maxIn * 0.18;
+    const strongCount =
+      (rgb.r >= strongThreshold ? 1 : 0) +
+      (rgb.g >= strongThreshold ? 1 : 0) +
+      (rgb.b >= strongThreshold ? 1 : 0);
+    if (strongCount >= 2) {
+      const weakCutoff = maxIn * 0.07;
+      if (rgb.r < weakCutoff) rAdj = 0;
+      if (rgb.g < weakCutoff) gAdj = 0;
+      if (rgb.b < weakCutoff) bAdj = 0;
+    }
+  }
+
   return {
     rAdj: rAdj * baseGainR * balR,
     gAdj: gAdj * baseGainG * balG,
     bAdj: bAdj * baseGainB * balB,
     roseWeight,
-    coralWeight,
     isDiscrete,
     isRaw: false,
   };
 }
 
-/** Определяет активные каналы исходного цвета (Чистый красный -> строго G=0, B=0; Вишнёвый/Морковный -> оба активны) */
-function resolveActiveChannels(
+/**
+ * Идеальный откалиброванный дробный вектор на 100% яркости (1-к-1 с LedProtocolCodec.java v1.8.3).
+ * Без плоской добавки +floor и без задирания G/B на оттенках красного!
+ */
+export function computeCalibratedBaseFloat(
   rgbFloat: FloatRgb,
-  isRaw: boolean,
-): { rActive: boolean; gActive: boolean; bActive: boolean } {
-  const maxIn = Math.max(rgbFloat.r, rgbFloat.g, rgbFloat.b);
-  if (maxIn <= 0.5) return { rActive: false, gActive: false, bActive: false };
+  config: LedCalibrationConfig,
+): FloatRgb {
+  const { rAdj, gAdj, bAdj, roseWeight, isDiscrete, isRaw } = computeAdjustedNormalized(
+    rgbFloat,
+    config,
+  );
   if (isRaw) {
     return {
-      rActive: rgbFloat.r > 0.5,
-      gActive: rgbFloat.g > 0.5,
-      bActive: rgbFloat.b > 0.5,
+      r: Math.max(0, Math.min(255, rAdj * 255)),
+      g: Math.max(0, Math.min(255, gAdj * 255)),
+      b: Math.max(0, Math.min(255, bAdj * 255)),
     };
   }
-
-  // Единый гладкий порог на всём диапазоне 1%..100% (0 скачков на границе яркости):
-  // отсекаем только СЛАБЫЙ 3-й примесный канал (<7% от ведущего при двух сильных),
-  // например B=14 в Морковном (255,88,14) или R=12 в Бирюзовом (12,208,214) —
-  // при этом единственный вторичный (B в Вишнёвом 255,0,24 или Кармине 255,0,44) всегда активен!
-  const strongThreshold = maxIn * 0.18;
-  const strongCount =
-    (rgbFloat.r >= strongThreshold ? 1 : 0) +
-    (rgbFloat.g >= strongThreshold ? 1 : 0) +
-    (rgbFloat.b >= strongThreshold ? 1 : 0);
-  const weakCutoff = strongCount >= 2 ? maxIn * 0.07 : 2.5;
-
+  const baseGamma = isDiscrete ? 2.25 : 2.15;
+  const gammaB = baseGamma - 0.55 * roseWeight;
   return {
-    rActive: rgbFloat.r >= weakCutoff,
-    gActive: rgbFloat.g >= weakCutoff,
-    bActive: rgbFloat.b >= weakCutoff,
+    r: rAdj > 0.002 ? Math.max(0, Math.min(1, rAdj)) ** baseGamma * 255 : 0,
+    g: gAdj > 0.002 ? Math.max(0, Math.min(1, gAdj)) ** baseGamma * 255 : 0,
+    b: bAdj > 0.002 ? Math.max(0, Math.min(1, bAdj)) ** gammaB * 255 : 0,
   };
 }
 
 /**
- * Единая физическая модель Deadzone-Offset v1.8.2 (1-к-1 с LedProtocolCodec.java):
- *   effectivePwm_c = floor_c + L_c * brScale * (255 - floor_c)  для активных каналов,
- *   effectivePwm_c = 0                                          для неактивных (Чистый красный -> G=0, B=0!).
- * — Учитывает физический порог зажигания 20-метровой RGB-ленты (`turnOnFloorG`, `turnOnFloorB`);
- * — Смягчает гамму на обеих проблемных дугах (вишнёво-карминной и морковно-алой);
- * — Исключает свал Вишнёвого (49%..2%), Морковного (33%..2%) и Кармина (7%..1%) в чистый красный.
+ * Пропорциональная калибровка с ЖЁСТКИМ ИНВАРИАНТОМ пропорции R:G:B (v1.8.3, 1-к-1 с LedProtocolCodec.java):
+ * — Никакой плоской добавки `+floor` к одному каналу — при необходимости весь вектор (R,G,B)
+ *   поднимается целиком на общий скаляр `lift`, сохраняя точное отношение R:G:B;
+ * — Если канал не значимый (base_c < 18 или base_c / baseMax < 0.08), остаётся строго пропорциональным;
+ * — Финальный Post-Round Ratio Guard гарантирует `out_c / outMax <= (base_c / baseMax) * 1.15`,
+ *   поэтому оттенки красного НИКОГДА не превращаются в зелёный или синий ни на какой яркости 1–100%!
  */
 export function calibrateAtomicStreamBytes(
   rgbFloat: FloatRgb,
@@ -303,17 +295,16 @@ export function calibrateAtomicStreamBytes(
     return { r: 0, g: 0, b: 0 };
   }
 
-  const { rAdj, gAdj, bAdj, roseWeight, coralWeight, isDiscrete, isRaw } =
-    computeAdjustedNormalized(rgbFloat, config);
-  const maxAdj = Math.max(rAdj, gAdj, bAdj);
-  if (maxAdj <= 0.002) {
+  const base = computeCalibratedBaseFloat(rgbFloat, config);
+  const baseMax = Math.max(base.r, base.g, base.b);
+  if (baseMax <= 0.05) {
     return { r: 0, g: 0, b: 0 };
   }
 
-  if (isRaw) {
-    const rf = rAdj * 255 * brFactor;
-    const gf = gAdj * 255 * brFactor;
-    const bf = bAdj * 255 * brFactor;
+  if (config.profile === 'raw') {
+    const rf = base.r * brFactor;
+    const gf = base.g * brFactor;
+    const bf = base.b * brFactor;
     const outR = clampByte(rf);
     const outG = clampByte(gf);
     const outB = clampByte(bf);
@@ -324,46 +315,32 @@ export function calibrateAtomicStreamBytes(
     return { r: outR, g: outG, b: outB };
   }
 
-  const { floorR, floorG, floorB } = resolveTurnOnFloors(config);
-  const rawActive = resolveActiveChannels(rgbFloat, false);
-  const rActive = rawActive.rActive && rAdj > 0.002;
-  const gActive = rawActive.gActive && gAdj > 0.002;
-  const bActive = rawActive.bActive && bAdj > 0.002;
+  const { floorG, floorB } = resolveTurnOnFloors(config);
+  const scale = brFactor ** 1.2;
+  const rawR = base.r * scale;
+  const rawG = base.g * scale;
+  const rawB = base.b * scale;
+  const rawMax = Math.max(rawR, rawG, rawB);
 
-  const baseGamma = isDiscrete ? 2.3 : 2.15;
-  const lowGamma = isDiscrete ? 1.48 : 1.4;
-  const lowT = Math.max(0, Math.min(1, (45 - brightnessPct) / 44));
-  const smoothLow = lowT * lowT * (3 - 2 * lowT);
-  const effGamma = baseGamma - (baseGamma - lowGamma) * smoothLow;
-
-  // Выравнивание гаммы на обеих дугах: B на вишнёво-розовой (до 1.25) и G на морковно-алой (до 1.48)
-  const gammaR = effGamma;
-  const gammaG = Math.max(1.38, effGamma - coralWeight * (0.68 * (1 - 0.45 * smoothLow)));
-  const gammaB = Math.max(1.22, effGamma - roseWeight * (0.88 * (1 - 0.45 * smoothLow)));
-
-  const lightR0 = rActive ? Math.max(0, Math.min(1, rAdj)) ** gammaR : 0;
-  const lightG0 = gActive ? Math.max(0, Math.min(1, gAdj)) ** gammaG : 0;
-  const lightB0 = bActive ? Math.max(0, Math.min(1, bAdj)) ** gammaB : 0;
-
-  // Плавная перцептивная кривая яркости по световому потоку (без провала на 1..5%)
-  const brScale = brFactor ** 1.12;
-  let rf = rActive ? floorR + lightR0 * brScale * (255 - floorR) : 0;
-  const gf = gActive ? floorG + lightG0 * brScale * (255 - floorG) : 0;
-  const bf = bActive ? floorB + lightB0 * brScale * (255 - floorB) : 0;
-
-  // Подстраховка баланса R на сверхнизкой яркости (1..12%): если доминирует красный при активном G/B,
-  // удерживаем минимальный полезный световой запас красного, чтобы оттенок не ушёл в синий/зелёный на допуске Vf
-  if (rActive && (gActive || bActive) && lightR0 > Math.max(lightG0, lightB0) * 1.4) {
-    const activeSecFloor = Math.max(gActive ? floorG : 0, bActive ? floorB : 0);
-    const safeMinRed = Math.min(26, floorR + Math.max(5, activeSecFloor * 0.72));
-    if (rf < safeMinRed) {
-      rf = safeMinRed;
-    }
+  // Пропорциональный подъём ВСЕГО вектора целиком только для значимых вторичных каналов (base >= 18 и >= 8%)
+  let neededLift = 1.0;
+  if (floorG > 0 && base.g >= 18 && base.g / baseMax >= 0.08 && rawG > 0 && rawG < floorG) {
+    neededLift = Math.max(neededLift, floorG / rawG);
+  }
+  if (floorB > 0 && base.b >= 18 && base.b / baseMax >= 0.08 && rawB > 0 && rawB < floorB) {
+    neededLift = Math.max(neededLift, floorB / rawB);
   }
 
-  const outR = clampByte(rf);
-  const outG = clampByte(gf);
-  const outB = clampByte(bf);
+  let lift = 1.0;
+  if (neededLift > 1.0 && rawMax > 0.001) {
+    const noClipMaxLift = 255.0 / rawMax;
+    const softPeakCap = Math.min(255.0, Math.max(rawMax * 2.5, 18.0 + brightnessPct * 2.4));
+    lift = Math.max(1.0, Math.min(neededLift, noClipMaxLift, softPeakCap / rawMax));
+  }
+
+  let outR = clampByte(rawR * lift);
+  let outG = clampByte(rawG * lift);
+  let outB = clampByte(rawB * lift);
 
   if (
     outR === 0 &&
@@ -372,30 +349,53 @@ export function calibrateAtomicStreamBytes(
     brightnessPct >= 1 &&
     (rgbFloat.r > 1 || rgbFloat.g > 1 || rgbFloat.b > 1)
   ) {
-    const maxCh = Math.max(rAdj, gAdj, bAdj);
     return {
-      r: rAdj === maxCh ? 1 : 0,
-      g: gAdj === maxCh ? 1 : 0,
-      b: bAdj === maxCh ? 1 : 0,
+      r: base.r === baseMax ? 1 : 0,
+      g: base.g === baseMax ? 1 : 0,
+      b: base.b === baseMax ? 1 : 0,
     };
+  }
+
+  // Жёсткий Post-Round Ratio Guard: ни один недоминирующий канал не может превысить базовую долю > 1.15x
+  const outMax = Math.max(outR, outG, outB);
+  if (outMax > 0) {
+    if (base.r < baseMax && outR > 0) {
+      const capR = Math.floor(outMax * (base.r / baseMax) * 1.15 + 1e-9);
+      if (outR > capR) outR = Math.max(0, capR);
+    }
+    if (base.g < baseMax && outG > 0) {
+      const capG = Math.floor(outMax * (base.g / baseMax) * 1.15 + 1e-9);
+      if (outG > capG) outG = Math.max(0, capG);
+    }
+    if (base.b < baseMax && outB > 0) {
+      const capB = Math.floor(outMax * (base.b / baseMax) * 1.15 + 1e-9);
+      if (outB > capB) outB = Math.max(0, capB);
+    }
   }
 
   return { r: outR, g: outG, b: outB };
 }
 
 /**
- * Статическая калибровка RGB на 100% яркости (идентична Deadzone-Offset модели при br = 100%).
+ * Статическая калибровка RGB на 100% яркости (идентична computeCalibratedBaseFloat).
  */
 export function calibrateRgbForLed(rgb: RgbColor, config: LedCalibrationConfig): RgbColor {
-  if (config.profile === 'raw') {
-    const { rAdj, gAdj, bAdj } = computeAdjustedNormalized(rgb, config);
-    return {
-      r: clampByte(rAdj * 255),
-      g: clampByte(gAdj * 255),
-      b: clampByte(bAdj * 255),
-    };
-  }
   return calibrateAtomicStreamBytes(rgb, config, 100);
+}
+
+/**
+ * Вычисляет реальные байты (R, G, B, BR), уходящие на ленту прямо сейчас (для живой телеметрии в DeviceSheet).
+ */
+export function computeEffectiveBlePreview(
+  rgb: RgbColor,
+  config: LedCalibrationConfig,
+  brightnessPct: number,
+): { sentRgb: RgbColor; hardwareBrightness: number; effectiveRgb: RgbColor } {
+  if ((config.staticDimming ?? 'software') === 'hardware') {
+    return computeHardwarePrecompensatedCommand(rgb, config, brightnessPct);
+  }
+  const eff = calibrateAtomicStreamBytes(rgb, config, brightnessPct);
+  return { sentRgb: eff, hardwareBrightness: 100, effectiveRgb: eff };
 }
 
 /**

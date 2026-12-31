@@ -1,8 +1,8 @@
-# Архитектура приложения «Ореол» v1.8.2
+# Архитектура приложения «Ореол» v1.8.3
 
-Авторское офлайн-приложение управления Bluetooth RGB-лентой **Grisard Electric 20 м** (и совместимыми BLE-контроллерами `ELK-BLEDOM` / `MELK` / `Triones` / `Zengge`) в эстетике **«Ореол»** (Nordic Tactile Lamp: локальная переменная гарнитура `Onest`, живой световой купол без `blur`, `264°` тактильная дуга яркости вокруг `216px` калиброванного RGB-круга, круглая клавиша питания + `%` в нижнем проёме дуги, воздушные свотчи-бусины и плавающий нижний док) с **автономным нативным Java-ядром Android**, **физической моделью компенсации порога зажигания 20-метровой ленты (Deadzone-Offset для G/B)**, **выровненным переходом розовый/малиновый ↔ красный**, **словарем 165+ живых русских названий цветов (OKLab)** и **3-осевым режимом «Весь RGB · Макс. цветов»** (квазипериодическая спираль золотого сечения $\varphi$ по всему цветовому охвату).
+Авторское офлайн-приложение управления Bluetooth RGB-лентой **Grisard Electric 20 м** (и совместимыми BLE-контроллерами `ELK-BLEDOM` / `MELK` / `Triones` / `Zengge`) в эстетике **«Ореол»** (Nordic Tactile Lamp: локальная переменная гарнитура `Onest`, живой световой купол без `blur`, `264°` тактильная дуга яркости вокруг `216px` калиброванного RGB-круга, круглая клавиша питания + `%` с быстрой панелью `±5%`, воздушные свотчи-бусины и плавающий нижний док) с **автономным нативным Java-ядром Android**, **пропорциональной калибровкой с жёстким инвариантом R:G:B** (красные оттенки никогда не уходят в синий/зелёный), **словарем 165+ живых русских названий цветов (OKLab)** и **3-осевым режимом «Весь RGB · Макс. цветов»** с мгновенным живым «Охватом пастели».
 
-> **Совместимость обновлений:** при обновлении до **«Ореол v1.8.2»** строго сохранены `applicationId = "app.grisard.led"`, ключ `localStorage` (`grisard_led_state_v1`), `SharedPreferences` (`grisard_led_native_v16`) и ключ подписи APK, поэтому `v1.8.2` устанавливается поверх `v1.8.1`/`v1.8.0`/`v1.7.0` без потери настроек, калибровки, пресетов и расписаний.
+> **Совместимость обновлений:** при обновлении до **«Ореол v1.8.3»** строго сохранены `applicationId = "app.grisard.led"`, ключ `localStorage` (`grisard_led_state_v1`), `SharedPreferences` (`grisard_led_native_v16`) и ключ подписи APK, поэтому `v1.8.3` устанавливается поверх `v1.8.2`/`v1.8.1`/`v1.8.0`/`v1.7.0` без потери настроек, пресетов и расписаний.
 
 ---
 
@@ -12,15 +12,15 @@
 grisard-led/
 ├── public/
 │   └── icon.svg                     # Авторская векторная иконка «Ореол» (тёплый купол + тёмный сдвиг + светлое ядро)
-├── android/                         # Нативный Android-проект (Capacitor 9, targetSdk 37, схема 1.8.2, versionCode 10802)
+├── android/                         # Нативный Android-проект (Capacitor 9, targetSdk 37, схема 1.8.3, versionCode 10803)
 │   └── app/src/main/
 │       ├── AndroidManifest.xml      # BLE API 31+ (neverForLocation), RECORD_AUDIO, FGS (connectedDevice|microphone|mediaProjection), POST_NOTIFICATIONS, WAKE_LOCK, SCHEDULE_EXACT_ALARM, RECEIVE_BOOT_COMPLETED, Quick Settings Tile
 │       ├── java/app/grisard/led/
 │       │   ├── MainActivity.java         # Регистрация NativeLedPlugin + SystemAudioPlugin, WebView RESOURCE_AUDIO_CAPTURE, удержание таймеров WebView пока активен LedBackgroundService
-│       │   ├── NativeLedPlugin.java      # Единый Capacitor-мост к автономному Java-ядру (turnOnFloorG/B, staticDimming, spectrumMode gamut/ring, темп до 180 с, Audio поверх Динамики/Сцен/Весь RGB, безлимитная Динамика, Циркад, Таймер, Расписания, Exact Alarms, QuickTile)
-│       │   ├── LedBackgroundService.java # Автономное нативное ядро: единственный владелец BluetoothGatt, ~33 Гц (30 мс) тикер безлимитной Динамики и 3-осевого «Весь RGB · Макс. цветов» (цикл 5–180 с), автономная Java-музыка поверх унаследованного режима (включая золотой угол 137.5° в Шаге для gamut), Циркад, ночные будильники, QuickTile, PARTIAL_WAKE_LOCK, уведомления «Ореол»
+│       │   ├── NativeLedPlugin.java      # Единый Capacitor-мост к автономному Java-ядру (turnOnFloorG/B 0..15, staticDimming, spectrumMode gamut/ring, живой depth, темп до 180 с, Audio поверх Динамики/Сцен/Весь RGB, безлимитная Динамика, Циркад, Таймер, Расписания, Exact Alarms, QuickTile)
+│       │   ├── LedBackgroundService.java # Автономное нативное ядро: единственный владелец BluetoothGatt, ~33 Гц (30 мс) тикер безлимитной Динамики и «Весь RGB · Макс. цветов» (флаг dynForceImmediate для мгновенного отклика Охвата пастели), автономная Java-музыка поверх унаследованного режима, Циркад, ночные будильники, QuickTile, PARTIAL_WAKE_LOCK, уведомления «Ореол»
 │       │   ├── NativeBleController.java  # Нативный BluetoothGatt-контроллер: Adaptive Frame Pacing (20/30/Макс 28..54 мс по RTT), 1-пакетный «Точный ШИМ» (software, BR=100%) по умолчанию + предкомпенсация регистра BR (hardware), парная очередь pendingElkArm + pendingPriorityFollowUp, deadband = 1, таймаут 500 мс, автореконнект
-│       │   ├── LedProtocolCodec.java     # 1:1 порт цветовой математики v1.8.2: Deadzone-Offset (effectivePwm = floor + L*brScale*(255-floor) для активных, 0 для неактивных), смягчение гаммы на вишнёвой (B) и морковной (G) дугах, computeHardwarePrecompensated, 3-осевая спираль золотого сечения (gamut) + чистый круг (ring), OKLab Catmull-Rom сплайн, кодировщики ELK-BLEDOM / Triones / Zengge
+│       │   ├── LedProtocolCodec.java     # 1:1 порт цветовой математики v1.8.3: пропорциональная защита оттенка R:G:B (скалярный lift всего вектора для значимых каналов + Post-Round Ratio Guard <= 1.15x, дефолты G=4/B=5, диапазон 0..15), computeHardwarePrecompensated, 3-осевая спираль золотого сечения с мгновенным Охватом пастели + чистый круг (ring), OKLab Catmull-Rom сплайн, кодировщики ELK-BLEDOM / Triones / Zengge
 │       │   ├── NativeBeatDetector.java   # Нативный 1:1 порт Rolling Peak/Valley DSP-детектора (Бит/Баланс/Голос/Спектр, 0 привыкания)
 │       │   ├── LedNativePrefs.java       # SharedPreferences для автономной работы без WebView (последнее устройство, калибровка, streamSmoothness, musicBackdrop, таймер, расписания, статус питания)
 │       │   ├── LedAlarmScheduler.java    # Планировщик AlarmManager.setAlarmClock (пробивает Doze) + проверка canScheduleExactAlarms()
@@ -58,8 +58,8 @@ grisard-led/
 │   ├── data/
 │   │   └── scenes.ts                # 4 сцены атмосферы (Кино, Фокус, Закат, Ночник 10%)
 │   ├── storage/
-│   │   ├── storage.ts               # Валидируемый localStorage v6 (ключ grisard_led_state_v1, turnOnFloorG/B, staticDimming='software', dynamicSpectrumMode, темп до 180 с)
-│   │   └── updater.ts               # OTA-апдейтер (@capgo/capacitor-updater@9 + GitHub Pages + SHA-256, nativeSchema 1.8.2)
+│   │   ├── storage.ts               # Валидируемый localStorage v7 (ключ grisard_led_state_v1, миграция порогов на 4/5 в 0..15, staticDimming='software', dynamicSpectrumMode, темп до 180 с)
+│   │   └── updater.ts               # OTA-апдейтер (@capgo/capacitor-updater@9 + GitHub Pages + SHA-256, nativeSchema 1.8.3)
 │   ├── design-system/
 │   │   ├── ModalDialog.tsx          # Нативная шторка на <dialog> (closedby="any", allow-discrete, 0 blur, 0 Long Tasks на открытии/закрытии)
 │   │   └── ToggleSwitch.tsx         # Тактильный переключатель (строго GPU transform)
@@ -99,18 +99,18 @@ grisard-led/
 
 ---
 
-## 2. Ключевые архитектурные решения `v1.8.2` («Ореол»)
+## 2. Ключевые архитектурные решения `v1.8.3` («Ореол»)
 
-- **Физическая модель Deadzone-Offset для 20-метровой RGB-ленты (`ledCalibration.ts`, `LedProtocolCodec.java`, `BleManager.ts`, `NativeBleController.java`):**
-  - На 20-метровой ленте `ELK-BLEDOM` красный диод (`Vf ≈ 1.9 В`) светится от ШИМ `1–3`, тогда как зелёный и синий (`Vf ≈ 3.1 В` + падение на линии) гаснут при эффективном ШИМ ниже `~10–14 / 255`.
-  - Введена калибруемая физическая модель порога зажигания (`turnOnFloorG = 12`, `turnOnFloorB = 13`, диапазон `0..28`, `turnOnFloorR = 1`): для каждого активного канала вычисляется `effectivePwm_c = floor_c + L_c * br^1.12 * (255 - floor_c)`, а неактивные каналы остаются строго `0` (Чистый красный `(255, 0, 0)` всегда даёт `G = 0, B = 0`).
-  - Смягчена гамма на **обеих** проблемных дугах — красно-вишнёво-карминной (`roseWeight` → `gammaB` до `1.22`) и красно-морковно-алой (`coralWeight` → `gammaG` до `1.38`, затухает к жёлтому, чтобы жёлтый не зеленил).
-  - По умолчанию в статике включён 1-пакетный **«Точный ШИМ»** (`staticDimming: 'software'`, одноразовый arm `BR = 100%`, разрешение `1/255` без целочисленной обрезки `floor(ch * BR / 100)` внутри прошивки `ELK-BLEDOM`). Альтернативный режим **«Регистр BR»** (`staticDimming: 'hardware'`) использует математическую предкомпенсацию `computeHardwarePrecompensatedCommand` (`floor(sent * brUsed / 100) >= eff`).
-  - В `DeviceSheet` добавлен компактный блок **«Порог зажигания (20 м)»** с ползунками `Зелёный (G)` и `Синий (B)` (`0..28`) и тремя 1-тап тестами (`Морковный 25%`, `Вишнёвый 35%`, `Кармин 5%`) для 5-секундной подгонки под конкретный блок питания и длину ленты.
-- **Прокачанный «Весь RGB · Макс. цветов» (`dynamicEngine.ts`, `LedProtocolCodec.java`, `LedBackgroundService.java`, `AudioEngine.ts`, `DynamicPanel.tsx`):**
-  - Внутри режима «Весь RGB» появились два подрежима:
-    - **`Макс. цветов` (`gamut`, по умолчанию):** 3-осевая квазипериодическая спираль на золотом сечении ($\varphi \approx 1.61803398875$): непрерывный оттенок $H$ + несоизмеримая волна насыщенности на частоте $1/\varphi^2 \approx 0.381966$ (уход к пастелям, персику, лаванде, льду) + третья волна $1/\varphi^3 \approx 0.236068$ и микродыхание яркости $V \in [90..100\%]$ на $1/\varphi^4 \approx 0.145898$. Даёт > 2 500 уникальных калиброванных RGB-троек за 6 000 шагов с шагом 1 единица ШИМ (`AtomicRgbDeadband(1)`) и работает автономно в Java-фоне при выключенном экране.
-    - **`Чистый круг` (`ring`):** классический 100%-насыщенный обход внешнего периметра `0°–360°`.
-  - Темп витка расширен до **`5–180 с`**, в `DynamicPanel` добавлены переключатель подрежима и регулятор `Охват пастели` / `Насыщенность`, а в «Музыке» при наследовании `gamut` подрежим `Шаг` прыгает на золотой угол `137.508°` с модуляцией насыщенности.
-- **Обновление нативной оболочки `v1.8.2`:**
-  - Из-за обновлений в Java-ядре (`LedProtocolCodec`, `NativeBleController`, `LedBackgroundService`, `LedNativePrefs`, `NativeLedPlugin`) `minNativeVersion` поднят до **`"1.8.2"`** (`versionCode 10802`). После установки **`Oreol-v1.8.2.apk`** последующие веб-релизы `1.8.2+` доставляются по OTA внутри приложения.
+- **Пропорциональная калибровка с жёстким инвариантом `R:G:B` (`ledCalibration.ts`, `LedProtocolCodec.java`):**
+  - Полностью убрана плоская добавка `+floor` к одному каналу и чрезмерное ослабление гаммы на красных дугах, которые на низкой яркости превращали оттенки красного в синий/зелёный.
+  - Идеальный откалиброванный вектор `base = (baseR, baseG, baseB)` на 100% яркости масштабируется по кривой `br^1.2`. Если значимый вторичный канал (`base_c >= 18` и `base_c / baseMax >= 0.08`) опускается ниже порога зажигания `turnOnFloorG/B` (дефолт `4 / 5`, диапазон `0..15`), поднимается **весь вектор целиком** общим скаляром `lift`, строго сохраняя пропорцию `R:G:B` без клиппинга.
+  - Финальный **Post-Round Ratio Guard** гарантирует `out_c / outMax <= (base_c / baseMax) * 1.15` для всех цветов, яркостей `1%..100%` и порогов `0..15` — ни один оттенок красного (Вишнёвый, Кармин, Малиновый, Коралловый, Алый, Морковный, Оранжевый) физически не может перевернуться в синий или зелёный.
+- **Мгновенный живой «Охват пастели» в «Весь RGB» (`dynamicEngine.ts`, `DynamicPreviewStrip.tsx`, `LedProtocolCodec.java`, `LedBackgroundService.java`):**
+  - Обновлена фаза и частота волны насыщенности в `gamut` (`1/φ ≈ 0.618`, фазовый сдвиг `+1.05 + p·1.6`, `minSat = 100 - 92·p`): при `0%` строго чистый 100% спектр, а при перетаскивании `0% → 100%` насыщенность и цвет на ленте, на маркере круга и на 12-диодной полосе превью меняются мгновенно в реальном времени без перезапуска движка.
+  - В `CustomDynamicEngine.updateParams` добавлены немедленный пересчёт/отправка кадра (в JS), 28-мс коалесинг вызовов `NativeLed.updateNativeDynamicParams` и флаг `dynForceImmediate` в `LedBackgroundService.java`.
+- **Эргономика и чистый UX «Ореол» (`DeviceSheet.tsx`, `LightStage.tsx`, `TopBar.tsx`, `ColorSwatches.tsx`, `DynamicStudioSheet.tsx`):**
+  - Шторка настроек `DeviceSheet` разделена на **3 чистые вкладки сверху (`Лента` | `Цвет` | `Ореол`)** с живой строкой исходящих байтов `R · G · B · %`, кнопкой сброса калибровки и 3-сегментным выбором оформления (`Тёмная | Светлая | OLED`).
+  - По тапу на `%` яркости под кнопкой питания в `LightStage` открывается компактная панель точной регулировки **`−5% · 10% · 35% · 70% · 100% · +5%`** (шаги `±5%` не закрывают панель для точной настройки ночью) и выводится живой статус активного режима.
+  - Увеличены touch-зоны в шапке, палитре свотчей и вкладках спектра; в `DynamicStudioSheet` добавлен переключатель `Макс. цветов | Чистый круг` для «Весь RGB».
+- **Обновление нативной оболочки `v1.8.3`:**
+  - Из-за обновлений в Java-ядре (`LedProtocolCodec`, `LedBackgroundService`, `NativeBleController`, `LedNativePrefs`) `minNativeVersion` поднят до **`"1.8.3"`** (`versionCode 10803`). После установки **`Oreol-v1.8.3.apk`** последующие веб-релизы `1.8.3+` доставляются по OTA внутри приложения.

@@ -254,57 +254,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.8.2 («Ореол»):
-//    — для установленного APK v1.8.1 (nativeSchema = '1.8.1') релиз v1.8.2 (minNativeVersion = '1.8.2')
+// 8. OTA-логика v1.8.3 («Ореол»):
+//    — для установленного APK v1.8.2 (nativeSchema = '1.8.2') релиз v1.8.3 (minNativeVersion = '1.8.3')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.8.2 (1.8.2 -> 1.8.3) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.8.3 (1.8.3 -> 1.8.4) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.8.2');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.2');
-  assert.equal(cleanVersion('v1.8.2-rc1'), '1.8.2');
-  assert.equal(isNewerVersion('1.8.2', '1.8.1'), true);
-  assert.equal(isNewerVersion('1.8.2', '1.8.2'), false);
+  assert.equal(APP_VERSION, '1.8.3');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.3');
+  assert.equal(cleanVersion('v1.8.3-rc1'), '1.8.3');
+  assert.equal(isNewerVersion('1.8.3', '1.8.2'), true);
+  assert.equal(isNewerVersion('1.8.3', '1.8.3'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade182 = parsePagesManifest(
+  const nativeUpgrade183 = parsePagesManifest(
     {
-      version: '1.8.2',
+      version: '1.8.3',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.2',
+      minNativeVersion: '1.8.3',
     },
-    '1.8.1',
+    '1.8.2',
   );
-  assert.ok(nativeUpgrade182 !== null);
-  assert.equal(nativeUpgrade182.version, '1.8.2');
+  assert.ok(nativeUpgrade183 !== null);
+  assert.equal(nativeUpgrade183.version, '1.8.3');
   assert.equal(
-    nativeUpgrade182.requiresApkUpdate,
+    nativeUpgrade183.requiresApkUpdate,
     true,
-    '1.8.1 -> 1.8.2 MUST require APK install due to Java Deadzone-Offset & 3-axis Full RGB gamut',
+    '1.8.2 -> 1.8.3 MUST require APK install due to Java R:G:B ratio-preserving codec & live pastel fix',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade182, true),
+    canInstallOtaUpdate(nativeUpgrade183, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta183 = parsePagesManifest(
+  const futureOta184 = parsePagesManifest(
     {
-      version: '1.8.3',
+      version: '1.8.4',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.2',
+      minNativeVersion: '1.8.3',
     },
-    '1.8.2',
+    '1.8.3',
   );
-  assert.ok(futureOta183 !== null);
-  assert.equal(futureOta183.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta183, true), true);
+  assert.ok(futureOta184 !== null);
+  assert.equal(futureOta184.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta184, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta183, false),
+    canInstallOtaUpdate(futureOta184, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -1064,8 +1064,51 @@ import {
     assert.ok(out.targetBrightness > 10, `Full RGB music submode ${sm} must produce lit output`);
   }
   musicSpec.dispose();
+
+  // 19d. КРИТИЧНЫЙ ТЕСТ v1.8.3: живое изменение «Охвата пастели» (0% -> 100%) на уже запущенном CustomDynamicEngine
+  //      без перезапуска движка МГНОВЕННО меняет насыщенность кадра, snapshot.currentColor и BLE-пакет!
+  bleManager.enableDemoMode();
+  const liveDyn = new CustomDynamicEngine();
+  liveDyn.updateParams({
+    style: 'spectrum',
+    spectrumMode: 'gamut',
+    stepSeconds: 28,
+    depth: 0,
+    baseBrightness: 85,
+  });
+  liveDyn.start();
+  const cAt0 = liveDyn.getSnapshot().currentColor;
+  const minAt0 = Math.min(cAt0.r, cAt0.g, cAt0.b);
+  assert.equal(
+    minAt0,
+    0,
+    `At pastelDepth=0%, saturation must be pure 100% (got ${JSON.stringify(cAt0)})`,
+  );
+
+  bleManager.getSnapshot().packetHistory = [];
+  liveDyn.updateParams({ depth: 100, immediate: true });
+  await new Promise((r) => setTimeout(r, 35));
+
+  const cAt100 = liveDyn.getSnapshot().currentColor;
+  const minAt100 = Math.min(cAt100.r, cAt100.g, cAt100.b);
+  assert.ok(
+    minAt100 >= 75,
+    `Live pastelDepth 0% -> 100% MUST immediately lift pastel floor >= 75 without restart (got ${JSON.stringify(cAt100)})`,
+  );
+  const pastelPkts = bleManager.getSnapshot().packetHistory.filter((p) => p.command === 'color');
+  assert.ok(
+    pastelPkts.length >= 1,
+    'Live pastelDepth change MUST immediately emit a new BLE color packet',
+  );
+  const lastPkt = pastelPkts[pastelPkts.length - 1];
+  assert.ok(
+    Math.min(lastPkt.bytes[4], lastPkt.bytes[5], lastPkt.bytes[6]) >= 25,
+    `Emitted BLE packet after pastelDepth=100% must carry raised pastel channels (got ${lastPkt.hex})`,
+  );
+  assert.equal(liveDyn.getLiveParams().depth, 100);
+  liveDyn.dispose();
 }
 
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Max-Colors (>2500 triplets) & OTA v1.8.2 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Live Pastel & OTA v1.8.3 tests passed',
 );

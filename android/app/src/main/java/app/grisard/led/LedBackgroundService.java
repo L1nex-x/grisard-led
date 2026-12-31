@@ -196,6 +196,7 @@ public class LedBackgroundService extends Service {
     private static volatile int dynDepthPct = 70;
     private static volatile int dynBrightness = 82;
     private static volatile String dynLabel = "Динамика";
+    private static volatile boolean dynForceImmediate = false;
 
     // Параметры автономного Циркадного режима
     private static volatile String circadianKind = "sleep";
@@ -413,6 +414,7 @@ public class LedBackgroundService extends Service {
             dynDepthPct = Math.max(0, Math.min(100, depthPct));
             dynBrightness = Math.max(1, Math.min(100, brightness));
             if (label != null && !label.isEmpty()) dynLabel = label;
+            dynForceImmediate = true;
         }
     }
 
@@ -961,6 +963,7 @@ public class LedBackgroundService extends Service {
                     double stepSec;
                     int depth;
                     int br;
+                    boolean forceNow;
                     synchronized (ENGINE_LOCK) {
                         colors = dynColors;
                         style = dynStyle;
@@ -968,6 +971,8 @@ public class LedBackgroundService extends Service {
                         stepSec = dynStepSeconds;
                         depth = dynDepthPct;
                         br = dynBrightness;
+                        forceNow = dynForceImmediate;
+                        dynForceImmediate = false;
                     }
                     LedProtocolCodec.DynamicSample sample = LedProtocolCodec.sampleDynamicFrame(
                         colors,
@@ -984,11 +989,11 @@ public class LedBackgroundService extends Service {
                         sample.bFloat,
                         sample.brightnessFloat,
                         1,
-                        false
+                        forceNow
                     );
 
                     NativeCallbacks ncb = nativeCallbacks;
-                    if (ncb != null && uiVisible && (now - lastDynamicUiEmitMs >= 80L)) {
+                    if (ncb != null && uiVisible && (forceNow || now - lastDynamicUiEmitMs >= 80L)) {
                         lastDynamicUiEmitMs = now;
                         ncb.onDynamicFrame(sample.r, sample.g, sample.b, sample.brightness, sample.activeIndex);
                     }

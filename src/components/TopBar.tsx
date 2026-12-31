@@ -78,7 +78,7 @@ export const TopBar = memo(function TopBar({
             ? 'Ореол: подключение ленты и настройки (музыкальный режим активен)'
             : 'Ореол: подключение ленты и настройки'
         }
-        className="pressable -ml-1 flex h-9 min-w-0 max-w-[190px] cursor-pointer items-center gap-2 rounded-full px-1.5 text-left"
+        className="pressable -ml-1.5 flex h-11 min-w-0 max-w-[196px] cursor-pointer items-center gap-2 rounded-full px-2 text-left"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
         <span className="truncate text-[14.5px] font-medium tracking-[-0.01em] text-ink">
@@ -102,9 +102,9 @@ export const TopBar = memo(function TopBar({
             onClick={onOpenUpdateSheet}
             aria-label={`Доступно обновление v${updateVersion}`}
             title={`Доступно обновление v${updateVersion}`}
-            className="pressable flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-accent/40 bg-accent-soft text-accent-bright"
+            className="pressable flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-accent/40 bg-accent-soft text-accent-bright"
           >
-            <ArrowUpCircle className="h-[17px] w-[17px]" aria-hidden="true" />
+            <ArrowUpCircle className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
         ) : null}
 
@@ -115,13 +115,13 @@ export const TopBar = memo(function TopBar({
           onClick={onToggleOledNight}
           aria-label={oledNightMode ? 'Выйти из ночного OLED-пульта' : 'Включить ночной OLED-пульт'}
           title="Ночной OLED-пульт"
-          className={`pressable flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border ${
+          className={`pressable flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border ${
             oledNightMode
               ? 'border-accent/45 bg-accent-soft text-accent-bright'
               : 'border-line bg-surface text-ink-muted'
           }`}
         >
-          <Eclipse className="h-[16px] w-[16px]" aria-hidden="true" />
+          <Eclipse className="h-[17px] w-[17px]" aria-hidden="true" />
         </button>
 
         <button
@@ -131,13 +131,13 @@ export const TopBar = memo(function TopBar({
           aria-label={
             timerLabel ? `Таймер и расписание: ${timerLabel}` : 'Таймер выключения и расписание'
           }
-          className={`pressable flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-full border ${
+          className={`pressable flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-full border ${
             timerLabel
               ? 'border-accent/45 bg-accent-soft px-3 text-accent-bright'
-              : 'w-9 border-line bg-surface text-ink-muted'
+              : 'w-10 border-line bg-surface text-ink-muted'
           }`}
         >
-          <Timer className="h-[16px] w-[16px] shrink-0" aria-hidden="true" />
+          <Timer className="h-[17px] w-[17px] shrink-0" aria-hidden="true" />
           {timerLabel ? (
             <span
               data-testid="timer-badge"
@@ -153,12 +153,12 @@ export const TopBar = memo(function TopBar({
           data-testid="theme-toggle"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
-          className="pressable flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-muted"
+          className="pressable flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-muted"
         >
           {theme === 'dark' || oledNightMode ? (
-            <Sun className="h-[16px] w-[16px]" aria-hidden="true" />
+            <Sun className="h-[17px] w-[17px]" aria-hidden="true" />
           ) : (
-            <Moon className="h-[16px] w-[16px]" aria-hidden="true" />
+            <Moon className="h-[17px] w-[17px]" aria-hidden="true" />
           )}
         </button>
       </div>

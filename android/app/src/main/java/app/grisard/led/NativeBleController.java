@@ -292,8 +292,8 @@ public final class NativeBleController {
         if (staticDimming != null && !staticDimming.isEmpty()) {
             this.staticDimming = "hardware".equals(staticDimming) ? "hardware" : "software";
         }
-        this.turnOnFloorG = Math.max(0, Math.min(28, turnOnFloorG));
-        this.turnOnFloorB = Math.max(0, Math.min(28, turnOnFloorB));
+        this.turnOnFloorG = Math.max(0, Math.min(LedProtocolCodec.MAX_TURN_ON_FLOOR, turnOnFloorG));
+        this.turnOnFloorB = Math.max(0, Math.min(LedProtocolCodec.MAX_TURN_ON_FLOOR, turnOnFloorB));
         LedNativePrefs.saveConfig(
             appCtx,
             this.protocolOverride,

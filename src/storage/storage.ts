@@ -64,7 +64,7 @@ export interface RoomMoment {
 }
 
 export interface PersistedAppState {
-  schemaVersion: 6;
+  schemaVersion: 7;
   theme: AppTheme;
   oledNightMode: boolean;
   power: boolean;
@@ -110,7 +110,7 @@ export interface PersistedAppState {
 export const STORAGE_KEY = 'grisard_led_state_v1';
 
 export const DEFAULT_APP_STATE: PersistedAppState = {
-  schemaVersion: 6,
+  schemaVersion: 7,
   theme: 'dark',
   oledNightMode: false,
   power: true,
@@ -339,20 +339,27 @@ export function loadPersistedState(): PersistedAppState {
             ? 'hardware'
             : 'software'
           : 'software';
-      const turnOnFloorG = clampPercent(
-        typeof parsed.calibration.turnOnFloorG === 'number'
-          ? parsed.calibration.turnOnFloorG
-          : DEFAULT_TURN_ON_FLOOR_G,
-        MIN_TURN_ON_FLOOR,
-        MAX_TURN_ON_FLOOR,
-      );
-      const turnOnFloorB = clampPercent(
-        typeof parsed.calibration.turnOnFloorB === 'number'
-          ? parsed.calibration.turnOnFloorB
-          : DEFAULT_TURN_ON_FLOOR_B,
-        MIN_TURN_ON_FLOOR,
-        MAX_TURN_ON_FLOOR,
-      );
+      // При миграции с v1.8.2 (schemaVersion < 7) мягко переводим пороги G/B на безопасные 4/5 (0..15)
+      const turnOnFloorG =
+        prevSchema >= 7
+          ? clampPercent(
+              typeof parsed.calibration.turnOnFloorG === 'number'
+                ? parsed.calibration.turnOnFloorG
+                : DEFAULT_TURN_ON_FLOOR_G,
+              MIN_TURN_ON_FLOOR,
+              MAX_TURN_ON_FLOOR,
+            )
+          : DEFAULT_TURN_ON_FLOOR_G;
+      const turnOnFloorB =
+        prevSchema >= 7
+          ? clampPercent(
+              typeof parsed.calibration.turnOnFloorB === 'number'
+                ? parsed.calibration.turnOnFloorB
+                : DEFAULT_TURN_ON_FLOOR_B,
+              MIN_TURN_ON_FLOOR,
+              MAX_TURN_ON_FLOOR,
+            )
+          : DEFAULT_TURN_ON_FLOOR_B;
       calibration = {
         profile,
         balance: {
@@ -596,7 +603,7 @@ export function loadPersistedState(): PersistedAppState {
       typeof parsed.backgroundModeEnabled === 'boolean' ? parsed.backgroundModeEnabled : true;
 
     return {
-      schemaVersion: 6,
+      schemaVersion: 7,
       theme,
       oledNightMode,
       power,

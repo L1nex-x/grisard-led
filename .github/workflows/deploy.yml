@@ -66,11 +66,11 @@ jobs:
             }
             const manifest = {
               version: v,
-              minNativeVersion: "1.8.2",
+              minNativeVersion: "1.8.3",
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               bundleUrl: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Ореол v" + v + ": физическая компенсация порога зажигания 20-метровой RGB-ленты (Вишнёвый, Морковный и Кармин больше не уходят в красный на любой яркости 1–100%), быстрая калибровка G/B в настройках и обновлённый «Весь RGB · Макс. цветов» (золотое сечение по всему цветовому охвату).",
+              notes: "Ореол v" + v + ": пропорциональная защита оттенков R:G:B (красные больше не становятся синими/зелёными на любой яркости), мгновенный живой «Охват пастели» в «Весь RGB», 3 вкладки в настройках (Лента/Цвет/Ореол) с живой телеметрией байтов и быстрая панель яркости с шагом ±5%.",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Oreol-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),
