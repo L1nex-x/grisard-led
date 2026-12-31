@@ -78,10 +78,10 @@ export const TopBar = memo(function TopBar({
             ? 'Ореол: подключение ленты и настройки (музыкальный режим активен)'
             : 'Ореол: подключение ленты и настройки'
         }
-        className="pressable -ml-1.5 flex h-11 min-w-0 max-w-[196px] cursor-pointer items-center gap-2 rounded-full px-2 text-left"
+        className="pressable flex h-10 min-w-0 max-w-[196px] cursor-pointer items-center gap-2 rounded-full border border-line bg-surface pl-3 pr-2.5 text-left"
       >
         <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
-        <span className="truncate text-[14.5px] font-medium tracking-[-0.01em] text-ink">
+        <span className="truncate text-[14px] font-medium tracking-[-0.01em] text-ink">
           {titleText}
         </span>
         {musicBackgroundBadge ? (

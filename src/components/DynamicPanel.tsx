@@ -143,7 +143,7 @@ export const DynamicPanel = memo(function DynamicPanel({
             aria-selected={source === 'custom'}
             data-testid="dynamic-source-custom"
             onClick={() => onChangeSource('custom')}
-            className={`pressable flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 text-[12.5px] ${
+            className={`pressable flex h-8 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3.5 text-[13px] ${
               source === 'custom'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
                 : 'font-normal text-ink-muted'
@@ -157,7 +157,7 @@ export const DynamicPanel = memo(function DynamicPanel({
             aria-selected={source === 'hardware'}
             data-testid="dynamic-source-hardware"
             onClick={() => onChangeSource('hardware')}
-            className={`pressable flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3 text-[12.5px] ${
+            className={`pressable flex h-8 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-3.5 text-[13px] ${
               source === 'hardware'
                 ? 'bg-accent-soft font-semibold text-accent-bright'
                 : 'font-normal text-ink-muted'
@@ -172,7 +172,7 @@ export const DynamicPanel = memo(function DynamicPanel({
             type="button"
             data-testid="open-dynamic-studio"
             onClick={onOpenStudio}
-            className="pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-accent-soft px-3.5 text-[12.5px] font-semibold text-accent-bright"
+            className="pressable inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-accent-soft px-3.5 text-[13px] font-semibold text-accent-bright"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Студия{!isSpectrum && colors.length > 5 ? ` · ${colors.length}` : ''}</span>
@@ -329,7 +329,7 @@ export const DynamicPanel = memo(function DynamicPanel({
                       }
                       onApplyPreset(preset);
                     }}
-                    className={`pressable inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] ${
+                    className={`pressable inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-[12.5px] ${
                       isCur
                         ? 'border-accent/50 bg-accent-soft font-semibold text-accent-bright'
                         : 'border-line bg-surface font-normal text-ink-muted'
@@ -353,7 +353,7 @@ export const DynamicPanel = memo(function DynamicPanel({
               })}
             </div>
           ) : (
-            <div aria-hidden="true" className="h-[28px]" />
+            <div aria-hidden="true" className="h-[32px]" />
           )}
 
           {panelStage >= 2 ? (
@@ -361,7 +361,7 @@ export const DynamicPanel = memo(function DynamicPanel({
               role="tablist"
               aria-label="Алгоритм динамики"
               data-testid="dynamic-style-switch"
-              className="flex items-center gap-1 overflow-x-auto no-scrollbar"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar"
             >
               {DYNAMIC_STYLES.map((item) => {
                 const selected = style === item.id;
@@ -373,7 +373,7 @@ export const DynamicPanel = memo(function DynamicPanel({
                     aria-selected={selected}
                     data-testid={`dynamic-style-${item.id}`}
                     onClick={() => onChangeStyle(item.id)}
-                    className={`pressable flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-[12px] ${
+                    className={`pressable flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-full border px-3 text-[12.5px] ${
                       selected
                         ? 'border-accent/45 bg-accent-soft font-semibold text-accent-bright'
                         : 'border-line bg-surface font-normal text-ink-muted'
@@ -385,7 +385,7 @@ export const DynamicPanel = memo(function DynamicPanel({
               })}
             </div>
           ) : (
-            <div aria-hidden="true" className="h-[28px]" />
+            <div aria-hidden="true" className="h-[32px]" />
           )}
 
           <PrecisionSlider

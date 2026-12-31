@@ -31,81 +31,38 @@ public final class LedProtocolCodec {
         }
     }
 
-    public static final int DEFAULT_TURN_ON_FLOOR_G = 4;
-    public static final int DEFAULT_TURN_ON_FLOOR_B = 5;
-    public static final int MAX_TURN_ON_FLOOR = 15;
+    public static final int DEFAULT_TURN_ON_FLOOR_G = 8;
+    public static final int DEFAULT_TURN_ON_FLOOR_B = 9;
+    public static final int MAX_TURN_ON_FLOOR = 16;
 
-    private static double[] computeAdjustedNormalized(
-        double rIn,
-        double gIn,
-        double bIn,
-        String profile,
-        int balR,
-        int balG,
-        int balB
+    private static double mapChannelAboveFloor100(
+        double cNorm,
+        double gamma,
+        double gain,
+        double balance,
+        double floor
     ) {
-        double br = Math.max(0.5, Math.min(1.0, balR / 100.0));
-        double bg = Math.max(0.5, Math.min(1.0, balG / 100.0));
-        double bb = Math.max(0.5, Math.min(1.0, balB / 100.0));
-
-        double rn = Math.max(0.0, Math.min(255.0, rIn)) / 255.0;
-        double gn = Math.max(0.0, Math.min(255.0, gIn)) / 255.0;
-        double bn = Math.max(0.0, Math.min(255.0, bIn)) / 255.0;
-
-        if ("raw".equals(profile)) {
-            return new double[] { rn * br, gn * bg, bn * bb, 0.0 };
-        }
-
-        boolean isDiscrete = "discrete-2835".equals(profile);
-        double gainR = 1.0;
-        double gainG = isDiscrete ? 0.66 : 0.72;
-        double gainB = isDiscrete ? 0.62 : 0.68;
-
-        // Деликатная компенсация красно-розово-малиновой дуги (300°..360°) без перебора синего
-        double roseWeight = (rn > 0.35 && rn > gn)
-            ? Math.max(0.0, Math.min(1.0, ((rn - gn) / Math.max(0.01, rn)) * Math.min(1.0, (rn - 0.35) / 0.35)))
-            : 0.0;
-
-        double warmthFactor = (rn > 0.45 && gn > 0.12 && rn >= gn)
-            ? Math.min(1.0, (rn - bn) * 1.15)
-            : 0.0;
-        if (warmthFactor > 0.0) {
-            gainG *= 1.0 - warmthFactor * (isDiscrete ? 0.18 : 0.14);
-            gainB *= 1.0 - warmthFactor * 0.12;
-        }
-
-        double rAdj = rn;
-        double gAdj = gn;
-        double bAdj = bn;
-        if (isDiscrete) {
-            double maxC = Math.max(rAdj, Math.max(gAdj, bAdj));
-            double minC = Math.min(rAdj, Math.min(gAdj, bAdj));
-            double sat = maxC > 0.0 ? (maxC - minC) / maxC : 0.0;
-            if (sat > 0.55) {
-                if (rAdj < maxC * 0.14) rAdj = 0.0;
-                if (gAdj < maxC * 0.14) gAdj = 0.0;
-                if (bAdj < maxC * 0.14) bAdj = 0.0;
-            }
-        }
-
-        double maxIn = Math.max(rIn, Math.max(gIn, bIn));
-        if (maxIn > 0.5) {
-            double strongThreshold = maxIn * 0.18;
-            int strongCount = (rIn >= strongThreshold ? 1 : 0)
-                + (gIn >= strongThreshold ? 1 : 0)
-                + (bIn >= strongThreshold ? 1 : 0);
-            if (strongCount >= 2) {
-                double weakCutoff = maxIn * 0.07;
-                if (rIn < weakCutoff) rAdj = 0.0;
-                if (gIn < weakCutoff) gAdj = 0.0;
-                if (bIn < weakCutoff) bAdj = 0.0;
-            }
-        }
-
-        return new double[] { rAdj * gainR * br, gAdj * gainG * bg, bAdj * gainB * bb, roseWeight };
+        if (cNorm <= 0.002) return 0.0;
+        double clamped = Math.max(0.0, Math.min(1.0, cNorm));
+        double light = Math.pow(clamped, gamma) * gain * balance;
+        double floorRamp = Math.max(0.0, Math.min(1.0, clamped / 0.04));
+        return Math.max(0.0, Math.min(255.0, floor * floorRamp + light * (255.0 - floor)));
     }
 
-    /** Идеальный откалиброванный дробный вектор на 100% яркости (1-к-1 с ledCalibration.ts v1.8.3) */
+    private static double applyDominanceLock(
+        double domBase,
+        double secBase,
+        double domEff,
+        double secEff,
+        double maxMinRatio
+    ) {
+        if (secEff <= 0.05 || secBase >= domBase * 0.88) return domEff;
+        double baseRatio = domBase / Math.max(1.0, secBase);
+        double minFactor = Math.max(1.6, Math.min(maxMinRatio, baseRatio * 0.72));
+        return Math.min(255.0, Math.max(domEff, secEff * minFactor));
+    }
+
+    /** Перегрузка с дефолтными порогами зажигания (G=8, B=9) */
     public static double[] computeCalibratedBaseFloat(
         double rFloat,
         double gFloat,
@@ -115,21 +72,85 @@ public final class LedProtocolCodec {
         int balG,
         int balB
     ) {
-        double[] adj = computeAdjustedNormalized(rFloat, gFloat, bFloat, profile, balR, balG, balB);
+        return computeCalibratedBaseFloat(
+            rFloat,
+            gFloat,
+            bFloat,
+            profile,
+            balR,
+            balG,
+            balB,
+            DEFAULT_TURN_ON_FLOOR_G,
+            DEFAULT_TURN_ON_FLOOR_B
+        );
+    }
+
+    /** Откалиброванный дробный вектор на 100% яркости по замерам Grisard 20м (v1.8.4, 1-к-1 с ledCalibration.ts) */
+    public static double[] computeCalibratedBaseFloat(
+        double rFloat,
+        double gFloat,
+        double bFloat,
+        String profile,
+        int balR,
+        int balG,
+        int balB,
+        int turnOnFloorG,
+        int turnOnFloorB
+    ) {
+        double br = Math.max(0.5, Math.min(1.0, balR / 100.0));
+        double bg = Math.max(0.5, Math.min(1.0, balG / 100.0));
+        double bb = Math.max(0.5, Math.min(1.0, balB / 100.0));
+
+        double rn = Math.max(0.0, Math.min(255.0, rFloat)) / 255.0;
+        double gn = Math.max(0.0, Math.min(255.0, gFloat)) / 255.0;
+        double bn = Math.max(0.0, Math.min(255.0, bFloat)) / 255.0;
+
         if ("raw".equals(profile)) {
             return new double[] {
-                Math.max(0.0, Math.min(255.0, adj[0] * 255.0)),
-                Math.max(0.0, Math.min(255.0, adj[1] * 255.0)),
-                Math.max(0.0, Math.min(255.0, adj[2] * 255.0)),
+                Math.max(0.0, Math.min(255.0, rn * br * 255.0)),
+                Math.max(0.0, Math.min(255.0, gn * bg * 255.0)),
+                Math.max(0.0, Math.min(255.0, bn * bb * 255.0)),
             };
         }
+
         boolean isDiscrete = "discrete-2835".equals(profile);
-        double baseGamma = isDiscrete ? 2.25 : 2.15;
-        double gammaB = baseGamma - 0.55 * adj[3];
+        double rAdj = rn;
+        double gAdj = gn;
+        double bAdj = bn;
+
+        double maxIn = Math.max(rFloat, Math.max(gFloat, bFloat));
+        if (maxIn > 0.5) {
+            double strongThreshold = maxIn * 0.18;
+            int strongCount = (rFloat >= strongThreshold ? 1 : 0)
+                + (gFloat >= strongThreshold ? 1 : 0)
+                + (bFloat >= strongThreshold ? 1 : 0);
+            if (strongCount >= 2) {
+                double weakCutoff = maxIn * (isDiscrete ? 0.11 : 0.07);
+                if (rFloat < weakCutoff) rAdj = 0.0;
+                if (gFloat < weakCutoff) gAdj = 0.0;
+                if (bFloat < weakCutoff) bAdj = 0.0;
+            }
+        }
+
+        double gammaR = 1.15;
+        double gammaG = isDiscrete ? 1.32 : 1.26;
+        double gammaB = isDiscrete ? 1.16 : 1.12;
+
+        double redPresence = Math.max(0.0, Math.min(1.0, rAdj / 0.5));
+        double greenPresence = Math.max(0.0, Math.min(1.0, (gAdj - 0.06) / 0.36));
+
+        double gainR = 1.0;
+        double gainG = 1.0 - redPresence * (isDiscrete ? 0.42 : 0.38);
+        double baseBlueGain = 1.0 - redPresence * (isDiscrete ? 0.10 : 0.06);
+        double gainB = baseBlueGain * (1.0 - redPresence * greenPresence * 0.38);
+
+        double fG = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorG));
+        double fB = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorB));
+
         return new double[] {
-            adj[0] > 0.002 ? Math.pow(Math.max(0.0, Math.min(1.0, adj[0])), baseGamma) * 255.0 : 0.0,
-            adj[1] > 0.002 ? Math.pow(Math.max(0.0, Math.min(1.0, adj[1])), baseGamma) * 255.0 : 0.0,
-            adj[2] > 0.002 ? Math.pow(Math.max(0.0, Math.min(1.0, adj[2])), gammaB) * 255.0 : 0.0,
+            mapChannelAboveFloor100(rAdj, gammaR, gainR, br, 1.0),
+            mapChannelAboveFloor100(gAdj, gammaG, gainG, bg, fG),
+            mapChannelAboveFloor100(bAdj, gammaB, gainB, bb, fB),
         };
     }
 
@@ -275,9 +296,10 @@ public final class LedProtocolCodec {
     }
 
     /**
-     * Пропорциональная калибровка с ЖЁСТКИМ ИНВАРИАНТОМ пропорции R:G:B (v1.8.3, 1-к-1 с ledCalibration.ts):
-     * — Никакой плоской добавки +floor к одному каналу;
-     * — Общий скалярный lift всего вектора для значимых каналов (base >= 18 и >= 8%) + Post-Round Ratio Guard.
+     * Физически точный димминг «Свет над порогом» + Dominance Lock (v1.8.4, 1-к-1 с ledCalibration.ts):
+     * — Активные каналы масштабируют свет СВЕРХ физического порога зажигания (G=8, B=9);
+     * — Выключенные каналы строго 0 (Чистый красный всегда G=0, B=0);
+     * — Dominance Lock удерживает ведущий канал строго впереди на 1–15% (исключая переворот в синий/зелёный).
      */
     public static int[] calibrateAtomicStreamBytes(
         double rFloat,
@@ -296,52 +318,45 @@ public final class LedProtocolCodec {
             return new int[] { 0, 0, 0 };
         }
 
-        double[] base = computeCalibratedBaseFloat(rFloat, gFloat, bFloat, profile, balR, balG, balB);
+        int fGInt = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorG));
+        int fBInt = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorB));
+
+        double[] base = computeCalibratedBaseFloat(
+            rFloat, gFloat, bFloat, profile, balR, balG, balB, fGInt, fBInt
+        );
         double baseMax = Math.max(base[0], Math.max(base[1], base[2]));
         if (baseMax <= 0.05) {
             return new int[] { 0, 0, 0 };
         }
 
-        if ("raw".equals(profile)) {
-            double rf = base[0] * brFactor;
-            double gf = base[1] * brFactor;
-            double bf = base[2] * brFactor;
-            int outR = clampByte(rf);
-            int outG = clampByte(gf);
-            int outB = clampByte(bf);
-            if (outR == 0 && outG == 0 && outB == 0 && brightnessPct >= 1.0) {
-                double m = Math.max(rf, Math.max(gf, bf));
-                return new int[] { rf == m ? 1 : 0, gf == m ? 1 : 0, bf == m ? 1 : 0 };
-            }
-            return new int[] { outR, outG, outB };
+        boolean isRaw = "raw".equals(profile);
+        if (isRaw && brightnessPct >= 99.9) {
+            return new int[] { clampByte(base[0]), clampByte(base[1]), clampByte(base[2]) };
         }
 
-        double floorG = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorG));
-        double floorB = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorB));
-        double scale = Math.pow(brFactor, 1.2);
-        double rawR = base[0] * scale;
-        double rawG = base[1] * scale;
-        double rawB = base[2] * scale;
-        double rawMax = Math.max(rawR, Math.max(rawG, rawB));
+        double floorG = fGInt;
+        double floorB = fBInt;
+        double floorR = (isRaw && fGInt == 0 && fBInt == 0) ? 0.0 : 1.0;
+        double scale = Math.pow(brFactor, 1.15);
 
-        double neededLift = 1.0;
-        if (floorG > 0.0 && base[1] >= 18.0 && (base[1] / baseMax) >= 0.08 && rawG > 0.0 && rawG < floorG) {
-            neededLift = Math.max(neededLift, floorG / rawG);
-        }
-        if (floorB > 0.0 && base[2] >= 18.0 && (base[2] / baseMax) >= 0.08 && rawB > 0.0 && rawB < floorB) {
-            neededLift = Math.max(neededLift, floorB / rawB);
-        }
+        double er = dimChannelAboveFloor(base[0], floorR, scale);
+        double eg = dimChannelAboveFloor(base[1], floorG, scale);
+        double eb = dimChannelAboveFloor(base[2], floorB, scale);
 
-        double lift = 1.0;
-        if (neededLift > 1.0 && rawMax > 0.001) {
-            double noClipMaxLift = 255.0 / rawMax;
-            double softPeakCap = Math.min(255.0, Math.max(rawMax * 2.5, 18.0 + brightnessPct * 2.4));
-            lift = Math.max(1.0, Math.min(neededLift, Math.min(noClipMaxLift, softPeakCap / rawMax)));
+        if (base[0] == baseMax) {
+            er = applyDominanceLock(base[0], base[1], er, eg, 2.35);
+            er = applyDominanceLock(base[0], base[2], er, eb, 2.65);
+        } else if (base[1] == baseMax) {
+            eg = applyDominanceLock(base[1], base[0], eg, er, 2.2);
+            eg = applyDominanceLock(base[1], base[2], eg, eb, 2.2);
+        } else if (base[2] == baseMax) {
+            eb = applyDominanceLock(base[2], base[0], eb, er, 2.2);
+            eb = applyDominanceLock(base[2], base[1], eb, eg, 2.2);
         }
 
-        int outR = clampByte(rawR * lift);
-        int outG = clampByte(rawG * lift);
-        int outB = clampByte(rawB * lift);
+        int outR = clampByte(er);
+        int outG = clampByte(eg);
+        int outB = clampByte(eb);
 
         if (
             outR == 0 &&
@@ -353,24 +368,14 @@ public final class LedProtocolCodec {
             return new int[] { base[0] == baseMax ? 1 : 0, base[1] == baseMax ? 1 : 0, base[2] == baseMax ? 1 : 0 };
         }
 
-        // Жёсткий Post-Round Ratio Guard (1-к-1 с ledCalibration.ts)
-        int outMax = Math.max(outR, Math.max(outG, outB));
-        if (outMax > 0) {
-            if (base[0] < baseMax && outR > 0) {
-                int capR = (int) Math.floor(outMax * (base[0] / baseMax) * 1.15 + 1e-9);
-                if (outR > capR) outR = Math.max(0, capR);
-            }
-            if (base[1] < baseMax && outG > 0) {
-                int capG = (int) Math.floor(outMax * (base[1] / baseMax) * 1.15 + 1e-9);
-                if (outG > capG) outG = Math.max(0, capG);
-            }
-            if (base[2] < baseMax && outB > 0) {
-                int capB = (int) Math.floor(outMax * (base[2] / baseMax) * 1.15 + 1e-9);
-                if (outB > capB) outB = Math.max(0, capB);
-            }
-        }
-
         return new int[] { outR, outG, outB };
+    }
+
+    private static double dimChannelAboveFloor(double baseVal, double floor, double scale) {
+        if (baseVal <= 0.05) return 0.0;
+        if (floor <= 0.0) return baseVal * scale;
+        double effFloor = Math.min(baseVal, floor);
+        return effFloor + Math.max(0.0, baseVal - effFloor) * scale;
     }
 
     /**

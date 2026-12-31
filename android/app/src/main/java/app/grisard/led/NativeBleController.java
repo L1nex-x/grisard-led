@@ -1001,7 +1001,9 @@ public final class NativeBleController {
 
     public void sendHardwareMode(String mode, int speedPct, int r, int g, int b, int brightnessPct) {
         elkFullScaleArmed = false;
-        int[] cal = LedProtocolCodec.calibrateRgb(r, g, b, calProfile, calBalR, calBalG, calBalB);
+        int[] cal = LedProtocolCodec.calibrateRgb(
+            r, g, b, calProfile, calBalR, calBalG, calBalB, turnOnFloorG, turnOnFloorB
+        );
         byte[] pkt = LedProtocolCodec.buildHardwareModePacket(getEffectiveProtocol(), mode, speedPct, cal[0], cal[1], cal[2], brightnessPct, channelOrder);
         enqueuePacket(pkt, true);
     }

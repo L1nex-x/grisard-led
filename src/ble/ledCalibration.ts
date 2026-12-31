@@ -11,28 +11,31 @@ export interface CalibrationProfileMeta {
 export const CALIBRATION_PROFILES: readonly CalibrationProfileMeta[] = [
   {
     id: 'grisard-rgb',
-    label: 'Стандарт 5050 RGB',
-    shortLabel: '5050 RGB',
-    description: 'Гамма 2.15, баланс зелёного и защита оттенка на низкой яркости',
+    label: 'Ореол 20м (5050 RGB)',
+    shortLabel: 'Ореол 20м',
+    description:
+      'Точные раздельные кривые под 20-метровую ленту Grisard: чистый алый, сочный вишнёвый и защита цвета на низкой яркости',
   },
   {
     id: 'discrete-2835',
     label: '2835 / Раздельные диоды',
     shortLabel: '2835',
-    description: 'Усиленная коррекция смешения и аккуратные чистые комбинации R/G/B',
+    description:
+      'Умеренное сглаживание раздельных кристаллов с сохранением вишнёвого и морковного на 10–100%',
   },
   {
     id: 'raw',
     label: 'Чистый RAW',
     shortLabel: 'RAW',
-    description: 'Отправка исходных RGB-байт без гаммы (учитывается только баланс R/G/B)',
+    description:
+      'Прямые RGB-байты на 100% яркости (с балансом R/G/B и опциональной защитой низкой яркости по порогам G/B)',
   },
 ] as const;
 
-export const DEFAULT_TURN_ON_FLOOR_G = 4;
-export const DEFAULT_TURN_ON_FLOOR_B = 5;
+export const DEFAULT_TURN_ON_FLOOR_G = 8;
+export const DEFAULT_TURN_ON_FLOOR_B = 9;
 export const MIN_TURN_ON_FLOOR = 0;
-export const MAX_TURN_ON_FLOOR = 15;
+export const MAX_TURN_ON_FLOOR = 16;
 
 export const DEFAULT_CALIBRATION_CONFIG: LedCalibrationConfig = {
   profile: 'grisard-rgb',
@@ -42,15 +45,12 @@ export const DEFAULT_CALIBRATION_CONFIG: LedCalibrationConfig = {
   turnOnFloorB: DEFAULT_TURN_ON_FLOOR_B,
 };
 
-/** Извлекает безопасные значения физических порогов зажигания диодов (0..15) */
+/** Извлекает безопасные значения физических порогов зажигания диодов (0..16) */
 export function resolveTurnOnFloors(config: LedCalibrationConfig): {
   floorR: number;
   floorG: number;
   floorB: number;
 } {
-  if (config.profile === 'raw') {
-    return { floorR: 0, floorG: 0, floorB: 0 };
-  }
   const rawG =
     typeof config.turnOnFloorG === 'number' && Number.isFinite(config.turnOnFloorG)
       ? config.turnOnFloorG
@@ -59,11 +59,10 @@ export function resolveTurnOnFloors(config: LedCalibrationConfig): {
     typeof config.turnOnFloorB === 'number' && Number.isFinite(config.turnOnFloorB)
       ? config.turnOnFloorB
       : DEFAULT_TURN_ON_FLOOR_B;
-  return {
-    floorR: 1,
-    floorG: Math.max(MIN_TURN_ON_FLOOR, Math.min(MAX_TURN_ON_FLOOR, Math.round(rawG))),
-    floorB: Math.max(MIN_TURN_ON_FLOOR, Math.min(MAX_TURN_ON_FLOOR, Math.round(rawB))),
-  };
+  const floorG = Math.max(MIN_TURN_ON_FLOOR, Math.min(MAX_TURN_ON_FLOOR, Math.round(rawG)));
+  const floorB = Math.max(MIN_TURN_ON_FLOOR, Math.min(MAX_TURN_ON_FLOOR, Math.round(rawB)));
+  const floorR = config.profile === 'raw' && floorG === 0 && floorB === 0 ? 0 : 1;
+  return { floorR, floorG, floorB };
 }
 
 /**
@@ -160,130 +159,111 @@ export function applySmoothToeChannelFloat(linear01: number, gamma: number, toeK
   return toeKnee + curved * (255 - toeKnee);
 }
 
-function computeAdjustedNormalized(
-  rgb: FloatRgb,
-  config: LedCalibrationConfig,
-): {
-  rAdj: number;
-  gAdj: number;
-  bAdj: number;
-  roseWeight: number;
-  isDiscrete: boolean;
-  isRaw: boolean;
-} {
-  const balR = Math.max(0.5, Math.min(1, config.balance.r / 100));
-  const balG = Math.max(0.5, Math.min(1, config.balance.g / 100));
-  const balB = Math.max(0.5, Math.min(1, config.balance.b / 100));
+function mapChannelAboveFloor100(
+  cNorm: number,
+  gamma: number,
+  gain: number,
+  balance: number,
+  floor: number,
+): number {
+  if (cNorm <= 0.002) return 0;
+  const clamped = Math.max(0, Math.min(1, cNorm));
+  const light = clamped ** gamma * gain * balance;
+  const floorRamp = Math.max(0, Math.min(1, clamped / 0.04));
+  return Math.max(0, Math.min(255, floor * floorRamp + light * (255 - floor)));
+}
 
-  const rn = Math.max(0, Math.min(255, rgb.r)) / 255;
-  const gn = Math.max(0, Math.min(255, rgb.g)) / 255;
-  const bn = Math.max(0, Math.min(255, rgb.b)) / 255;
-
-  if (config.profile === 'raw') {
-    return {
-      rAdj: rn * balR,
-      gAdj: gn * balG,
-      bAdj: bn * balB,
-      roseWeight: 0,
-      isDiscrete: false,
-      isRaw: true,
-    };
-  }
-
-  const isDiscrete = config.profile === 'discrete-2835';
-  const baseGainR = 1.0;
-  let baseGainG = isDiscrete ? 0.66 : 0.72;
-  let baseGainB = isDiscrete ? 0.62 : 0.68;
-
-  // Деликатная компенсация красно-розово-малиновой дуги (300°..360°) без перебора синего
-  const roseWeight =
-    rn > 0.35 && rn > gn
-      ? Math.max(0, Math.min(1, ((rn - gn) / Math.max(0.01, rn)) * Math.min(1, (rn - 0.35) / 0.35)))
-      : 0;
-
-  // Тёплая зона (красный/оранжевый/янтарь/тёплый белый): приглушаем паразитный зелёный и синий
-  const warmthFactor = rn > 0.45 && gn > 0.12 && rn >= gn ? Math.min(1, (rn - bn) * 1.15) : 0;
-  if (warmthFactor > 0) {
-    baseGainG *= 1 - warmthFactor * (isDiscrete ? 0.18 : 0.14);
-    baseGainB *= 1 - warmthFactor * 0.12;
-  }
-
-  let rAdj = rn;
-  let gAdj = gn;
-  let bAdj = bn;
-  if (isDiscrete) {
-    const maxC = Math.max(rAdj, gAdj, bAdj);
-    const minC = Math.min(rAdj, gAdj, bAdj);
-    const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
-    if (sat > 0.55) {
-      if (rAdj < maxC * 0.14) rAdj = 0;
-      if (gAdj < maxC * 0.14) gAdj = 0;
-      if (bAdj < maxC * 0.14) bAdj = 0;
-    }
-  }
-
-  // При двух сильных каналах отсекаем микроскопическую 3-ю примесь (<7% от ведущего),
-  // например B=14 в Морковном (255,88,14) или R=12 в Бирюзовом (12,208,214)
-  const maxIn = Math.max(rgb.r, rgb.g, rgb.b);
-  if (maxIn > 0.5) {
-    const strongThreshold = maxIn * 0.18;
-    const strongCount =
-      (rgb.r >= strongThreshold ? 1 : 0) +
-      (rgb.g >= strongThreshold ? 1 : 0) +
-      (rgb.b >= strongThreshold ? 1 : 0);
-    if (strongCount >= 2) {
-      const weakCutoff = maxIn * 0.07;
-      if (rgb.r < weakCutoff) rAdj = 0;
-      if (rgb.g < weakCutoff) gAdj = 0;
-      if (rgb.b < weakCutoff) bAdj = 0;
-    }
-  }
-
-  return {
-    rAdj: rAdj * baseGainR * balR,
-    gAdj: gAdj * baseGainG * balG,
-    bAdj: bAdj * baseGainB * balB,
-    roseWeight,
-    isDiscrete,
-    isRaw: false,
-  };
+function applyDominanceLock(
+  domBase: number,
+  secBase: number,
+  domEff: number,
+  secEff: number,
+  maxMinRatio: number,
+): number {
+  if (secEff <= 0.05 || secBase >= domBase * 0.88) return domEff;
+  const baseRatio = domBase / Math.max(1, secBase);
+  const minFactor = Math.max(1.6, Math.min(maxMinRatio, baseRatio * 0.72));
+  return Math.min(255, Math.max(domEff, secEff * minFactor));
 }
 
 /**
- * Идеальный откалиброванный дробный вектор на 100% яркости (1-к-1 с LedProtocolCodec.java v1.8.3).
- * Без плоской добавки +floor и без задирания G/B на оттенках красного!
+ * Откалиброванный дробный вектор на 100% яркости по реальным замерам Grisard 20м (v1.8.4, 1-к-1 с LedProtocolCodec.java):
+ * — Красный: gamma 1.15, gain 1.00;
+ * — Зелёный: gamma 1.26 (1.32 в 2835), мягкое ослабление 0.62 (0.58 в 2835) при участии R ->
+ *   Алый строго алый (не оранжевый как в RAW), Морковный сохраняет здоровый запас G ≈ 48;
+ * — Синий: gamma 1.12 (1.16 в 2835), gain 0.94 (0.90 в 2835) в красно-синей дуге (Вишнёвый как в RAW!)
+ *   с мягкой компенсацией синего в тёпло-белой/коралловой зоне, чтобы Тёплый белый держал R > G > B;
+ * — 2835 больше НЕ обнуляет единственный вторичный канал (Вишнёвый и Морковный остаются собой!).
  */
 export function computeCalibratedBaseFloat(
   rgbFloat: FloatRgb,
   config: LedCalibrationConfig,
 ): FloatRgb {
-  const { rAdj, gAdj, bAdj, roseWeight, isDiscrete, isRaw } = computeAdjustedNormalized(
-    rgbFloat,
-    config,
-  );
-  if (isRaw) {
+  const balR = Math.max(0.5, Math.min(1, config.balance.r / 100));
+  const balG = Math.max(0.5, Math.min(1, config.balance.g / 100));
+  const balB = Math.max(0.5, Math.min(1, config.balance.b / 100));
+
+  const rn = Math.max(0, Math.min(255, rgbFloat.r)) / 255;
+  const gn = Math.max(0, Math.min(255, rgbFloat.g)) / 255;
+  const bn = Math.max(0, Math.min(255, rgbFloat.b)) / 255;
+
+  if (config.profile === 'raw') {
     return {
-      r: Math.max(0, Math.min(255, rAdj * 255)),
-      g: Math.max(0, Math.min(255, gAdj * 255)),
-      b: Math.max(0, Math.min(255, bAdj * 255)),
+      r: Math.max(0, Math.min(255, rn * balR * 255)),
+      g: Math.max(0, Math.min(255, gn * balG * 255)),
+      b: Math.max(0, Math.min(255, bn * balB * 255)),
     };
   }
-  const baseGamma = isDiscrete ? 2.25 : 2.15;
-  const gammaB = baseGamma - 0.55 * roseWeight;
+
+  const isDiscrete = config.profile === 'discrete-2835';
+  let rAdj = rn;
+  let gAdj = gn;
+  let bAdj = bn;
+
+  // Отсекаем слабую 3-ю паразитную примесь ТОЛЬКО когда есть минимум 2 сильных канала
+  // (очищает B=14 в Морковном (255,88,14) и R=12 в Бирюзовом, но никогда не трогает Вишнёвый и Алый!)
+  const maxIn = Math.max(rgbFloat.r, rgbFloat.g, rgbFloat.b);
+  if (maxIn > 0.5) {
+    const strongThreshold = maxIn * 0.18;
+    const strongCount =
+      (rgbFloat.r >= strongThreshold ? 1 : 0) +
+      (rgbFloat.g >= strongThreshold ? 1 : 0) +
+      (rgbFloat.b >= strongThreshold ? 1 : 0);
+    if (strongCount >= 2) {
+      const weakCutoff = maxIn * (isDiscrete ? 0.11 : 0.07);
+      if (rgbFloat.r < weakCutoff) rAdj = 0;
+      if (rgbFloat.g < weakCutoff) gAdj = 0;
+      if (rgbFloat.b < weakCutoff) bAdj = 0;
+    }
+  }
+
+  const gammaR = 1.15;
+  const gammaG = isDiscrete ? 1.32 : 1.26;
+  const gammaB = isDiscrete ? 1.16 : 1.12;
+
+  const redPresence = Math.max(0, Math.min(1, rAdj / 0.5));
+  const greenPresence = Math.max(0, Math.min(1, (gAdj - 0.06) / 0.36));
+
+  const gainR = 1.0;
+  const gainG = 1.0 - redPresence * (isDiscrete ? 0.42 : 0.38);
+  const baseBlueGain = 1.0 - redPresence * (isDiscrete ? 0.1 : 0.06);
+  const gainB = baseBlueGain * (1.0 - redPresence * greenPresence * 0.38);
+
+  const { floorR, floorG, floorB } = resolveTurnOnFloors(config);
   return {
-    r: rAdj > 0.002 ? Math.max(0, Math.min(1, rAdj)) ** baseGamma * 255 : 0,
-    g: gAdj > 0.002 ? Math.max(0, Math.min(1, gAdj)) ** baseGamma * 255 : 0,
-    b: bAdj > 0.002 ? Math.max(0, Math.min(1, bAdj)) ** gammaB * 255 : 0,
+    r: mapChannelAboveFloor100(rAdj, gammaR, gainR, balR, floorR),
+    g: mapChannelAboveFloor100(gAdj, gammaG, gainG, balG, floorG),
+    b: mapChannelAboveFloor100(bAdj, gammaB, gainB, balB, floorB),
   };
 }
 
 /**
- * Пропорциональная калибровка с ЖЁСТКИМ ИНВАРИАНТОМ пропорции R:G:B (v1.8.3, 1-к-1 с LedProtocolCodec.java):
- * — Никакой плоской добавки `+floor` к одному каналу — при необходимости весь вектор (R,G,B)
- *   поднимается целиком на общий скаляр `lift`, сохраняя точное отношение R:G:B;
- * — Если канал не значимый (base_c < 18 или base_c / baseMax < 0.08), остаётся строго пропорциональным;
- * — Финальный Post-Round Ratio Guard гарантирует `out_c / outMax <= (base_c / baseMax) * 1.15`,
- *   поэтому оттенки красного НИКОГДА не превращаются в зелёный или синий ни на какой яркости 1–100%!
+ * Физически точный димминг «Свет над порогом» + Dominance Lock (v1.8.4, 1-к-1 с LedProtocolCodec.java):
+ * — Активные каналы масштабируют именно излучаемый свет СВЕРХ физического порога зажигания диода (G=8, B=9):
+ *   `eff_c = min(base_c, floor_c) + max(0, base_c - floor_c) * (br / 100)^1.15`;
+ * — Выключенные каналы (base_c = 0) строго остаются 0 (Чистый красный всегда G=0, B=0);
+ * — Dominance Lock удерживает ведущий канал строго впереди на 1–15% (исключая переворот красного в синий/зелёный);
+ * — Профиль RAW на 100% возвращает точный `rgb * balance`, а на <100% опционально использует пороги G/B.
  */
 export function calibrateAtomicStreamBytes(
   rgbFloat: FloatRgb,
@@ -301,46 +281,43 @@ export function calibrateAtomicStreamBytes(
     return { r: 0, g: 0, b: 0 };
   }
 
-  if (config.profile === 'raw') {
-    const rf = base.r * brFactor;
-    const gf = base.g * brFactor;
-    const bf = base.b * brFactor;
-    const outR = clampByte(rf);
-    const outG = clampByte(gf);
-    const outB = clampByte(bf);
-    if (outR === 0 && outG === 0 && outB === 0 && brightnessPct >= 1) {
-      const m = Math.max(rf, gf, bf);
-      return { r: rf === m ? 1 : 0, g: gf === m ? 1 : 0, b: bf === m ? 1 : 0 };
-    }
-    return { r: outR, g: outG, b: outB };
+  if (config.profile === 'raw' && brightnessPct >= 99.9) {
+    return {
+      r: clampByte(base.r),
+      g: clampByte(base.g),
+      b: clampByte(base.b),
+    };
   }
 
-  const { floorG, floorB } = resolveTurnOnFloors(config);
-  const scale = brFactor ** 1.2;
-  const rawR = base.r * scale;
-  const rawG = base.g * scale;
-  const rawB = base.b * scale;
-  const rawMax = Math.max(rawR, rawG, rawB);
+  const { floorR, floorG, floorB } = resolveTurnOnFloors(config);
+  const scale = brFactor ** 1.15;
 
-  // Пропорциональный подъём ВСЕГО вектора целиком только для значимых вторичных каналов (base >= 18 и >= 8%)
-  let neededLift = 1.0;
-  if (floorG > 0 && base.g >= 18 && base.g / baseMax >= 0.08 && rawG > 0 && rawG < floorG) {
-    neededLift = Math.max(neededLift, floorG / rawG);
-  }
-  if (floorB > 0 && base.b >= 18 && base.b / baseMax >= 0.08 && rawB > 0 && rawB < floorB) {
-    neededLift = Math.max(neededLift, floorB / rawB);
+  const dimChannel = (baseVal: number, floor: number): number => {
+    if (baseVal <= 0.05) return 0;
+    if (floor <= 0) return baseVal * scale;
+    const effFloor = Math.min(baseVal, floor);
+    return effFloor + Math.max(0, baseVal - effFloor) * scale;
+  };
+
+  let er = dimChannel(base.r, floorR);
+  let eg = dimChannel(base.g, floorG);
+  let eb = dimChannel(base.b, floorB);
+
+  // Dominance Lock: не даём светящемуся вторичному каналу на пороге перебить ведущий канал
+  if (base.r === baseMax) {
+    er = applyDominanceLock(base.r, base.g, er, eg, 2.35);
+    er = applyDominanceLock(base.r, base.b, er, eb, 2.65);
+  } else if (base.g === baseMax) {
+    eg = applyDominanceLock(base.g, base.r, eg, er, 2.2);
+    eg = applyDominanceLock(base.g, base.b, eg, eb, 2.2);
+  } else if (base.b === baseMax) {
+    eb = applyDominanceLock(base.b, base.r, eb, er, 2.2);
+    eb = applyDominanceLock(base.b, base.g, eb, eg, 2.2);
   }
 
-  let lift = 1.0;
-  if (neededLift > 1.0 && rawMax > 0.001) {
-    const noClipMaxLift = 255.0 / rawMax;
-    const softPeakCap = Math.min(255.0, Math.max(rawMax * 2.5, 18.0 + brightnessPct * 2.4));
-    lift = Math.max(1.0, Math.min(neededLift, noClipMaxLift, softPeakCap / rawMax));
-  }
-
-  let outR = clampByte(rawR * lift);
-  let outG = clampByte(rawG * lift);
-  let outB = clampByte(rawB * lift);
+  const outR = clampByte(er);
+  const outG = clampByte(eg);
+  const outB = clampByte(eb);
 
   if (
     outR === 0 &&
@@ -354,23 +331,6 @@ export function calibrateAtomicStreamBytes(
       g: base.g === baseMax ? 1 : 0,
       b: base.b === baseMax ? 1 : 0,
     };
-  }
-
-  // Жёсткий Post-Round Ratio Guard: ни один недоминирующий канал не может превысить базовую долю > 1.15x
-  const outMax = Math.max(outR, outG, outB);
-  if (outMax > 0) {
-    if (base.r < baseMax && outR > 0) {
-      const capR = Math.floor(outMax * (base.r / baseMax) * 1.15 + 1e-9);
-      if (outR > capR) outR = Math.max(0, capR);
-    }
-    if (base.g < baseMax && outG > 0) {
-      const capG = Math.floor(outMax * (base.g / baseMax) * 1.15 + 1e-9);
-      if (outG > capG) outG = Math.max(0, capG);
-    }
-    if (base.b < baseMax && outB > 0) {
-      const capB = Math.floor(outMax * (base.b / baseMax) * 1.15 + 1e-9);
-      if (outB > capB) outB = Math.max(0, capB);
-    }
   }
 
   return { r: outR, g: outG, b: outB };

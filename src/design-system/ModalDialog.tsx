@@ -6,6 +6,11 @@ interface ModalDialogProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  headerLeft?: ReactNode;
+  instantBody?: boolean;
+  fixedHeight?: boolean;
+  /** Если true, прокрутка управляется слоями внутри children (для GPU Drill-Down стека) */
+  rawBody?: boolean;
   children: ReactNode | (() => ReactNode);
 }
 
@@ -39,7 +44,17 @@ function supportsTopLayerExit(): boolean {
  * — Содержимое остаётся в DOM до конца анимации закрытия (без пустых кадров);
  * — Light-dismiss через closedby="any" + fallback для браузеров без поддержки.
  */
-export function ModalDialog({ open, onClose, title, subtitle, children }: ModalDialogProps) {
+export function ModalDialog({
+  open,
+  onClose,
+  title,
+  subtitle,
+  headerLeft,
+  instantBody = false,
+  fixedHeight = false,
+  rawBody = false,
+  children,
+}: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const unmountTimerRef = useRef<number | null>(null);
@@ -103,13 +118,13 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
         dialog.removeAttribute('data-closing');
         dialog.showModal();
       }
-      // Монтируем содержимое шторки в отдельном macrotask после showModal() — 0 forced reflow и 0 Long Tasks
-      const mountTimer = window.setTimeout(() => {
-        if (bodyRef.current && bodyRef.current.scrollTop !== 0) {
-          bodyRef.current.scrollTop = 0;
-        }
-        setMounted(true);
-      }, 45);
+      // Развязываем монтаж содержимого шторки от нативного top-layer showModal() -> 0 Long Tasks на 4× CPU
+      const mountTimer = window.setTimeout(
+        () => {
+          setMounted(true);
+        },
+        instantBody ? 28 : 45,
+      );
       return () => window.clearTimeout(mountTimer);
     }
     if (dialog.open) {
@@ -117,7 +132,7 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
     } else if (mounted) {
       scheduleUnmount();
     }
-  }, [open, mounted, clearUnmountTimer, requestClose, scheduleUnmount]);
+  }, [open, mounted, instantBody, clearUnmountTimer, requestClose, scheduleUnmount]);
 
   useEffect(() => () => clearUnmountTimer(), [clearUnmountTimer]);
 
@@ -186,7 +201,7 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
   return (
     <dialog
       ref={dialogRef}
-      className="app-sheet"
+      className={fixedHeight ? 'app-sheet app-sheet-fixed' : 'app-sheet'}
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
     >
@@ -194,26 +209,42 @@ export function ModalDialog({ open, onClose, title, subtitle, children }: ModalD
         <span className="h-1 w-9 rounded-full bg-ink-subtle/45" />
       </div>
 
-      <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 pt-2 pb-3.5">
+      <div
+        className={`flex shrink-0 items-center justify-between gap-2.5 border-b border-line px-5 ${
+          fixedHeight ? 'h-[62px]' : 'pt-2 pb-3.5'
+        }`}
+      >
+        {headerLeft ? <div className="shrink-0">{headerLeft}</div> : null}
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="font-display text-[19px] leading-tight font-medium text-ink">
+          <h2
+            id={titleId}
+            className="font-display truncate text-[19px] leading-tight font-medium text-ink"
+          >
             {title}
           </h2>
           {subtitle ? (
-            <p className="mt-0.5 text-[13px] leading-snug text-ink-muted">{subtitle}</p>
+            <p className="mt-0.5 truncate text-[13px] leading-snug text-ink-muted">{subtitle}</p>
           ) : null}
         </div>
         <button
           type="button"
           onClick={requestClose}
           aria-label="Закрыть"
-          className="btn-tonal flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-ink-muted"
+          className="btn-tonal flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink-muted"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div ref={bodyRef} className="safe-bottom-sheet overflow-y-auto px-5 pt-4">
+      <div
+        ref={bodyRef}
+        className={
+          rawBody
+            ? 'relative min-h-0 flex-1 overflow-hidden'
+            : `safe-bottom-sheet overflow-y-auto px-5 pt-4 ${fixedHeight ? 'min-h-0 flex-1' : ''}`
+        }
+        style={{ contain: rawBody || fixedHeight ? 'strict' : 'layout style' }}
+      >
         {mounted ? (typeof children === 'function' ? children() : children) : null}
       </div>
     </dialog>

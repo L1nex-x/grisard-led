@@ -16,8 +16,14 @@ import {
 
 export type WheelSurfaceMode = 'spectrum' | 'white';
 
-const QUICK_BRIGHTNESS_STEPS = [10, 35, 70, 100] as const;
+const BRIGHTNESS_CYCLE_STEPS = [15, 50, 100] as const;
 const WARM_WHITE_2700K = kelvinToRgb(2700, 0.86);
+
+function nextCycleBrightness(current: number): number {
+  if (current < 32) return BRIGHTNESS_CYCLE_STEPS[1]; // -> 50%
+  if (current < 75) return BRIGHTNESS_CYCLE_STEPS[2]; // -> 100%
+  return BRIGHTNESS_CYCLE_STEPS[0]; // -> 15%
+}
 
 /**
  * Геометрия скульптурного узла «Ореол» v1.8.0 (строгое разделение hit-test и 100% симметрия 0°–360°):
@@ -210,7 +216,6 @@ export const LightStage = memo(function LightStage({
   onTogglePower,
 }: LightStageProps) {
   const [surfaceMode, setSurfaceMode] = useState<WheelSurfaceMode>('spectrum');
-  const [quickBrOpen, setQuickBrOpen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const wheelElRef = useRef<HTMLDivElement | null>(null);
@@ -248,7 +253,9 @@ export const LightStage = memo(function LightStage({
   const arcMovedRef = useRef<boolean>(false);
   const arcRafRef = useRef<number>(0);
   const arcDirtyRef = useRef<boolean>(false);
-  const quickBrTimerRef = useRef<number | null>(null);
+  const holdDelayTimerRef = useRef<number | null>(null);
+  const holdRepeatTimerRef = useRef<number | null>(null);
+  const holdActiveRef = useRef<boolean>(false);
 
   const powerRef = useRef(power);
   powerRef.current = power;
@@ -382,11 +389,32 @@ export const LightStage = memo(function LightStage({
     syncArcDom(true);
   }, [brightness, syncArcDom]);
 
+  const stopBrightnessHold = useCallback(
+    (commitIfActive: boolean) => {
+      if (holdDelayTimerRef.current !== null) {
+        window.clearTimeout(holdDelayTimerRef.current);
+        holdDelayTimerRef.current = null;
+      }
+      if (holdRepeatTimerRef.current !== null) {
+        window.clearInterval(holdRepeatTimerRef.current);
+        holdRepeatTimerRef.current = null;
+      }
+      if (holdActiveRef.current) {
+        holdActiveRef.current = false;
+        if (commitIfActive) {
+          onCommitBrightness(brightnessRef.current);
+        }
+      }
+    },
+    [onCommitBrightness],
+  );
+
   useEffect(() => {
     return () => {
       if (wheelRafRef.current) window.cancelAnimationFrame(wheelRafRef.current);
       if (arcRafRef.current) window.cancelAnimationFrame(arcRafRef.current);
-      if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
+      if (holdDelayTimerRef.current) window.clearTimeout(holdDelayTimerRef.current);
+      if (holdRepeatTimerRef.current) window.clearInterval(holdRepeatTimerRef.current);
       if (whiteLongPressTimerRef.current) window.clearTimeout(whiteLongPressTimerRef.current);
     };
   }, []);
@@ -410,7 +438,6 @@ export const LightStage = memo(function LightStage({
     if (wheelPointerIdRef.current !== null || arcPointerIdRef.current !== null) return;
     e.stopPropagation();
     e.preventDefault();
-    setQuickBrOpen(false);
     wheelPointerIdRef.current = e.pointerId;
     wheelPressedRef.current = true;
     wheelStartRef.current = { x: e.clientX, y: e.clientY };
@@ -546,7 +573,6 @@ export const LightStage = memo(function LightStage({
     if (delta > ARC_SWEEP_DEG + 10 && delta < 350) return;
 
     e.preventDefault();
-    setQuickBrOpen(false);
     arcPointerIdRef.current = e.pointerId;
     arcStartRef.current = { x: e.clientX, y: e.clientY };
     arcMovedRef.current = false;
@@ -629,37 +655,39 @@ export const LightStage = memo(function LightStage({
     }
   };
 
-  const resetQuickBrAutoClose = () => {
-    if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
-    quickBrTimerRef.current = window.setTimeout(() => {
-      quickBrTimerRef.current = null;
-      setQuickBrOpen(false);
-    }, 4500);
-  };
-
-  const handleToggleQuickBr = () => {
-    setQuickBrOpen((prev) => {
-      const next = !prev;
-      if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
-      if (next) resetQuickBrAutoClose();
-      return next;
-    });
-  };
-
-  const handleSelectQuickBrightness = (val: number) => {
-    if (quickBrTimerRef.current) window.clearTimeout(quickBrTimerRef.current);
-    setQuickBrOpen(false);
-    brightnessRef.current = val;
-    syncArcDom(true);
-    onCommitBrightness(val);
-  };
-
-  const handleNudgeQuickBrightness = (delta: number) => {
+  const stepBrightnessOnce = (delta: number, isFinal: boolean) => {
     const next = Math.max(1, Math.min(100, brightnessRef.current + delta));
+    if (next === brightnessRef.current && !isFinal) return;
+    brightnessRef.current = next;
+    syncArcDom(isFinal);
+    if (isFinal) {
+      onCommitBrightness(next);
+    } else {
+      onDragBrightness(next);
+    }
+  };
+
+  const handleBrightnessHoldStart = (delta: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    stopBrightnessHold(false);
+    onPoleCross?.();
+    holdActiveRef.current = true;
+    stepBrightnessOnce(delta, false);
+    holdDelayTimerRef.current = window.setTimeout(() => {
+      holdDelayTimerRef.current = null;
+      holdRepeatTimerRef.current = window.setInterval(() => {
+        stepBrightnessOnce(delta, false);
+      }, 115);
+    }, 320);
+  };
+
+  const handleCycleBrightness = () => {
+    stopBrightnessHold(false);
+    const next = nextCycleBrightness(brightnessRef.current);
+    onPoleCross?.();
     brightnessRef.current = next;
     syncArcDom(true);
     onCommitBrightness(next);
-    resetQuickBrAutoClose();
   };
 
   const initialRatio = Math.max(0, Math.min(1, (brightness - 1) / 99));
@@ -821,7 +849,7 @@ export const LightStage = memo(function LightStage({
             width={STAGE_W}
             height={STAGE_H}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0"
+            className="pointer-events-none absolute inset-0 overflow-visible"
           >
             <path
               d={FULL_ARC_PATH}
@@ -921,9 +949,29 @@ export const LightStage = memo(function LightStage({
           />
         </div>
 
-        {/* Слой 3 (z-30): Кнопка питания и процент яркости в нижнем 96° проёме дуги (14px ниже маркера на 180°) */}
-        <div className="absolute left-1/2 z-30 -translate-x-1/2" style={{ top: '280px' }}>
-          <div className="relative flex items-center gap-2.5 rounded-full border border-line-strong bg-surface py-1 pr-4 pl-1.5">
+        {/* Слой 3 (z-30): Прямой тактильный пульт питания и яркости (− · Питание · % цикл · +) */}
+        <div className="absolute left-1/2 z-30 -translate-x-1/2" style={{ top: '278px' }}>
+          <div className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface p-1">
+            <button
+              type="button"
+              data-testid="quick-brightness-minus"
+              aria-label="Уменьшить яркость на 5% (удерживайте для плавного снижения)"
+              onPointerDown={(e) => handleBrightnessHoldStart(-5, e)}
+              onPointerUp={() => stopBrightnessHold(true)}
+              onPointerCancel={() => stopBrightnessHold(true)}
+              onPointerLeave={() => stopBrightnessHold(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onPoleCross?.();
+                  stepBrightnessOnce(-5, true);
+                }
+              }}
+              className="pressable flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-2 text-ink"
+            >
+              <Minus className="h-4 w-4 stroke-[2.4]" aria-hidden="true" />
+            </button>
+
             <button
               type="button"
               data-testid="power-button"
@@ -931,7 +979,7 @@ export const LightStage = memo(function LightStage({
               aria-pressed={power}
               aria-label={power ? 'Выключить ленту' : 'Включить ленту'}
               onClick={onTogglePower}
-              className="power-orb flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full"
+              className="power-orb flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full"
             >
               <Power className="h-[18px] w-[18px] stroke-[2.3]" aria-hidden="true" />
             </button>
@@ -939,10 +987,10 @@ export const LightStage = memo(function LightStage({
             <button
               type="button"
               data-testid="quick-brightness-trigger"
-              aria-label={`Яркость ${brightness}%. Нажмите для точного выбора яркости`}
-              aria-expanded={quickBrOpen}
-              onClick={handleToggleQuickBr}
-              className="pressable flex min-w-[74px] max-w-[118px] cursor-pointer flex-col items-start text-left"
+              aria-label={`Яркость ${brightness}%. Нажмите для переключения 15%, 50%, 100%`}
+              title="Нажмите: 15% → 50% → 100%"
+              onClick={handleCycleBrightness}
+              className="pressable flex h-10 min-w-[82px] max-w-[116px] cursor-pointer flex-col items-start justify-center rounded-full px-2 text-left"
             >
               <span
                 ref={bigNumberRef}
@@ -951,56 +999,30 @@ export const LightStage = memo(function LightStage({
               >
                 {brightness}%
               </span>
-              <span className="max-w-full truncate text-[11.5px] leading-tight text-ink-muted">
+              <span className="max-w-full truncate text-[11px] leading-tight text-ink-muted">
                 {modeSuffix}
               </span>
             </button>
 
-            {quickBrOpen ? (
-              <fieldset
-                data-testid="quick-brightness-popover"
-                aria-label="Точный выбор яркости"
-                className="pop-enter absolute bottom-[calc(100%+10px)] left-1/2 z-40 inline-flex -translate-x-1/2 items-center divide-x divide-line overflow-hidden rounded-full border border-line-strong bg-surface p-0"
-                style={{ contain: 'layout style', transformOrigin: 'bottom center' }}
-              >
-                <button
-                  type="button"
-                  data-testid="quick-brightness-minus"
-                  aria-label="Уменьшить яркость на 5%"
-                  onClick={() => handleNudgeQuickBrightness(-5)}
-                  className="pressable flex h-10 w-10 cursor-pointer items-center justify-center text-ink"
-                >
-                  <Minus className="h-3.5 w-3.5 stroke-[2.4]" aria-hidden="true" />
-                </button>
-                {QUICK_BRIGHTNESS_STEPS.map((step) => {
-                  const isNear = Math.abs(brightness - step) <= 2;
-                  return (
-                    <button
-                      key={step}
-                      type="button"
-                      data-testid={`quick-brightness-${step}`}
-                      onClick={() => handleSelectQuickBrightness(step)}
-                      className={`pressable tabular-nums flex h-10 cursor-pointer items-center justify-center px-2.5 text-[12.5px] ${
-                        isNear
-                          ? 'bg-accent-soft font-semibold text-accent-bright'
-                          : 'font-medium text-ink-muted'
-                      }`}
-                    >
-                      {step}%
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  data-testid="quick-brightness-plus"
-                  aria-label="Увеличить яркость на 5%"
-                  onClick={() => handleNudgeQuickBrightness(5)}
-                  className="pressable flex h-10 w-10 cursor-pointer items-center justify-center text-ink"
-                >
-                  <Plus className="h-3.5 w-3.5 stroke-[2.4]" aria-hidden="true" />
-                </button>
-              </fieldset>
-            ) : null}
+            <button
+              type="button"
+              data-testid="quick-brightness-plus"
+              aria-label="Увеличить яркость на 5% (удерживайте для плавного повышения)"
+              onPointerDown={(e) => handleBrightnessHoldStart(5, e)}
+              onPointerUp={() => stopBrightnessHold(true)}
+              onPointerCancel={() => stopBrightnessHold(true)}
+              onPointerLeave={() => stopBrightnessHold(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onPoleCross?.();
+                  stepBrightnessOnce(5, true);
+                }
+              }}
+              className="pressable flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-2 text-ink"
+            >
+              <Plus className="h-4 w-4 stroke-[2.4]" aria-hidden="true" />
+            </button>
           </div>
         </div>
       </div>

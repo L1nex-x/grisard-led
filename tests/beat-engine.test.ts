@@ -254,57 +254,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.8.3 («Ореол»):
-//    — для установленного APK v1.8.2 (nativeSchema = '1.8.2') релиз v1.8.3 (minNativeVersion = '1.8.3')
+// 8. OTA-логика v1.8.4 («Ореол»):
+//    — для установленного APK v1.8.3 (nativeSchema = '1.8.3') релиз v1.8.4 (minNativeVersion = '1.8.4')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.8.3 (1.8.3 -> 1.8.4) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.8.4 (1.8.4 -> 1.8.5) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.8.3');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.3');
-  assert.equal(cleanVersion('v1.8.3-rc1'), '1.8.3');
-  assert.equal(isNewerVersion('1.8.3', '1.8.2'), true);
-  assert.equal(isNewerVersion('1.8.3', '1.8.3'), false);
+  assert.equal(APP_VERSION, '1.8.4');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.4');
+  assert.equal(cleanVersion('v1.8.4-rc1'), '1.8.4');
+  assert.equal(isNewerVersion('1.8.4', '1.8.3'), true);
+  assert.equal(isNewerVersion('1.8.4', '1.8.4'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade183 = parsePagesManifest(
+  const nativeUpgrade184 = parsePagesManifest(
     {
-      version: '1.8.3',
+      version: '1.8.4',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.3',
+      minNativeVersion: '1.8.4',
     },
-    '1.8.2',
+    '1.8.3',
   );
-  assert.ok(nativeUpgrade183 !== null);
-  assert.equal(nativeUpgrade183.version, '1.8.3');
+  assert.ok(nativeUpgrade184 !== null);
+  assert.equal(nativeUpgrade184.version, '1.8.4');
   assert.equal(
-    nativeUpgrade183.requiresApkUpdate,
+    nativeUpgrade184.requiresApkUpdate,
     true,
-    '1.8.2 -> 1.8.3 MUST require APK install due to Java R:G:B ratio-preserving codec & live pastel fix',
+    '1.8.3 -> 1.8.4 MUST require APK install due to Java Light-above-threshold G=8/B=9 codec & Dominance Lock',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade183, true),
+    canInstallOtaUpdate(nativeUpgrade184, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta184 = parsePagesManifest(
+  const futureOta185 = parsePagesManifest(
     {
-      version: '1.8.4',
+      version: '1.8.5',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.3',
+      minNativeVersion: '1.8.4',
     },
-    '1.8.3',
+    '1.8.4',
   );
-  assert.ok(futureOta184 !== null);
-  assert.equal(futureOta184.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta184, true), true);
+  assert.ok(futureOta185 !== null);
+  assert.equal(futureOta185.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta185, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta184, false),
+    canInstallOtaUpdate(futureOta185, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -1110,5 +1110,5 @@ import {
 }
 
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Live Pastel & OTA v1.8.3 tests passed',
+  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Live Pastel & OTA v1.8.4 tests passed',
 );

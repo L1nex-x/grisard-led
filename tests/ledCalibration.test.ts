@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import {
   calibrateAtomicStreamBytes,
   calibrateRgbForLed,
-  computeCalibratedBaseFloat,
   computeEffectiveBlePreview,
   computeHardwarePrecompensatedCommand,
   DEFAULT_CALIBRATION_CONFIG,
   DEFAULT_TURN_ON_FLOOR_B,
   DEFAULT_TURN_ON_FLOOR_G,
   hueToWarpedAngle,
+  MAX_TURN_ON_FLOOR,
   warpedAngleToHue,
 } from '../src/ble/ledCalibration';
 import { hsvToRgb } from '../src/utils/colorMath';
@@ -40,7 +40,7 @@ function oklabDistance(
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
-// 1. Гладкая C∞-периодическая карта углов круга v1.8.0: строгая монотонность + точный round-trip + 0 шва на 359° -> 0° -> 1°
+// 1. Гладкая C∞-периодическая карта углов круга v1.8.0: строгая монотонность + round-trip + 0 шва на 359° -> 0°
 {
   let prevHue = -1;
   for (let angle = 0; angle < 360; angle += 1) {
@@ -59,14 +59,12 @@ function oklabDistance(
     );
   }
 
-  // Тёплая зона (красный -> золото = 52° HSV) заметно расширена (> 72° на диске)
   const goldAngle = hueToWarpedAngle(52);
   assert.ok(
     goldAngle >= 72 && goldAngle <= 86,
     `Expected expanded warm arc ~76°, got ${goldAngle}°`,
   );
 
-  // Критичный тест непрерывности малина -> красный (330° -> 359° -> 0° -> 15° по 1°)
   let maxLabJump = 0;
   let seamJump = 0;
   for (let deg = 330; deg < 375; deg += 1) {
@@ -78,29 +76,23 @@ function oklabDistance(
     if (d > maxLabJump) maxLabJump = d;
     if (a1 === 359 && a2 === 0) seamJump = d;
   }
-  assert.ok(
-    maxLabJump < 0.015,
-    `Magenta -> Red arc (330°..15°) must have zero sudden jumps (maxLabJump=${maxLabJump.toFixed(4)})`,
-  );
-  assert.ok(
-    seamJump <= maxLabJump && seamJump < 0.008,
-    `359° -> 0° seam must be silky smooth (seamJump=${seamJump.toFixed(4)})`,
-  );
+  assert.ok(maxLabJump < 0.015, `Magenta -> Red arc must have zero jumps (${maxLabJump})`);
+  assert.ok(seamJump <= maxLabJump && seamJump < 0.008, `359° -> 0° seam jump (${seamJump})`);
 }
 
-// 2. Профиль 5050 RGB компенсирует избыточный зелёный и синий (оранжевый и тёплый белый не зеленят)
+// 2. Профиль «Ореол 20м» компенсирует избыточный зелёный в янтаре и держит R > G > B в тёплом белом
 {
   const amber = { r: 255, g: 165, b: 40 };
   const raw = calibrateRgbForLed(amber, { profile: 'raw', balance: { r: 100, g: 100, b: 100 } });
   const cal = calibrateRgbForLed(amber, DEFAULT_CALIBRATION_CONFIG);
 
-  assert.deepEqual(raw, amber, 'RAW profile with 100% balance must be identity');
+  assert.deepEqual(raw, amber, 'RAW profile with 100% balance at 100% brightness must be identity');
   assert.equal(cal.r, 255, 'Dominant red channel stays full brightness');
   assert.ok(
-    cal.g < raw.g * 0.45,
-    `5050 RGB profile must tame green channel in amber (raw.g=${raw.g}, cal.g=${cal.g})`,
+    cal.g < raw.g * 0.65 && cal.g >= 80,
+    `Ореол 20м must softly tame green in amber without crushing it (raw.g=${raw.g}, cal.g=${cal.g})`,
   );
-  assert.ok(cal.b <= 20, `Warm amber must suppress parasitic blue (cal.b=${cal.b})`);
+  assert.ok(cal.b <= 32, `Warm amber must suppress parasitic blue (cal.b=${cal.b})`);
 
   const warmWhite = { r: 255, g: 225, b: 180 };
   const calWhite = calibrateRgbForLed(warmWhite, DEFAULT_CALIBRATION_CONFIG);
@@ -108,11 +100,20 @@ function oklabDistance(
     calWhite.r > calWhite.g && calWhite.g > calWhite.b,
     `Calibrated warm white must keep R > G > B, got ${JSON.stringify(calWhite)}`,
   );
-  assert.ok(calWhite.g < warmWhite.g - 70, 'Green must be reduced in warm white on 5050 RGB');
+  assert.ok(calWhite.g < warmWhite.g - 60, 'Green must be softened in warm white on 5050 RGB');
+  assert.deepEqual(
+    calibrateRgbForLed({ r: 0, g: 0, b: 255 }, DEFAULT_CALIBRATION_CONFIG),
+    { r: 0, g: 0, b: 255 },
+    'Pure Blue must keep full 255 output',
+  );
+  assert.deepEqual(
+    calibrateRgbForLed({ r: 0, g: 255, b: 0 }, DEFAULT_CALIBRATION_CONFIG),
+    { r: 0, g: 255, b: 0 },
+    'Pure Green must keep full 255 output',
+  );
 }
 
-// 3. КРИТИЧНЫЙ ТЕСТ v1.8.1: плавность дуги «розовый / малиновый -> красный» (300°..360° с шагом 3°)
-//    Без преждевременного падения B в 0 на 335°..355° и без обрыва 17 -> 0 на границе 360°/0°!
+// 3. Плавность дуги «розовый / малиновый -> красный» (300°..360° с шагом 3°)
 {
   let prevB = 256;
   let maxSingleStep = 0;
@@ -142,43 +143,144 @@ function oklabDistance(
 
   assert.equal(prevB, 0, 'At exact 360°/0° red, calibrated B must reach 0');
   assert.ok(
-    bAt336 >= 9 && bAt348 >= 3 && bAt354 >= 1,
-    `Blue channel must stay visibly alive through 336°..354° without dead red zone (b336=${bAt336}, b348=${bAt348}, b354=${bAt354})`,
+    bAt336 >= 30 && bAt348 >= 18 && bAt354 >= 10,
+    `Blue channel must stay visibly alive through 336°..354° above threshold (b336=${bAt336}, b348=${bAt348}, b354=${bAt354})`,
   );
   assert.ok(
-    maxSingleStep <= 24,
+    maxSingleStep <= 16,
     `No sudden jump allowed on 3° steps across 300°..360° (maxSingleStep=${maxSingleStep})`,
   );
-
-  // Проверка плавности по HSV напрямую: H = 335°, 345°, 350°, 355° не падают в 0 и не перебивают R!
-  for (const h of [335, 345, 350, 355]) {
-    const cal = calibrateRgbForLed(hsvToRgb({ h, s: 100, v: 100 }), DEFAULT_CALIBRATION_CONFIG);
-    assert.ok(
-      cal.b >= 2 && cal.r === 255 && cal.r > cal.b * 4,
-      `HSV H=${h}° must retain calibrated B >= 2 with strong R dominance (got ${JSON.stringify(cal)})`,
-    );
-  }
 }
 
-// 4. КРИТИЧНЫЙ АНТИ-РЕГРЕССИОННЫЙ ТЕСТ v1.8.3:
-//    Защита от переворота оттенков красного в синий или зелёный!
-//    При G=7, B=8 (условия бага v1.8.2) И при дефолтных G=4, B=5 на ВСЕХ яркостях 100..1%:
-//    — R строго доминирует (out.r > out.g и out.r > out.b);
-//    — Железный инвариант пропорций: out.g/out.r <= base.g/base.r * 1.15 и out.b/out.r <= base.b/base.r * 1.15;
-//    — Значимые цвета (Малиновый, Розовый, Фиолетовый, Бирюзовый, Тёплый белый) пропорционально поднимаются целиком.
+// 4. ЭТАЛОННЫЙ ТЕСТ v1.8.4 ПО 5 РЕАЛЬНЫМ ЗАМЕРАМ ПОЛЬЗОВАТЕЛЯ НА 20-МЕТРОВОЙ ЛЕНТЕ GRISARD ELECTRIC:
+//    1) Вишнёвый (255,0,24) в «Ореол 20м»: на 100% как в RAW (B≈24..34), на 40% НЕ падает в красный (B>=14), на 10% B>=10 и R>=B*2.5;
+//    2) Алый (255,26,0) в «Ореол 20м»: на 100% строго алый (G<24, менее оранжевый чем RAW 26), на 40% G>=10;
+//    3) Морковный (255,88,14) в «Ореол 20м»: на 100% здоровый G>=44 (B=0), на 74% G>=32, на 40% G>=20, на 10% G>=10;
+//    4) Профиль 2835: Вишнёвый и Морковный больше НЕ сваливаются в чистый красный ни на 100%, ни на 40%, ни на 10%;
+//    5) Dominance Lock на всех порогах (8/9, 16/16, 0/0): ни один красный оттенок НИКОГДА не переворачивается в синий/зелёный!
 {
-  assert.equal(DEFAULT_TURN_ON_FLOOR_G, 4);
-  assert.equal(DEFAULT_TURN_ON_FLOOR_B, 5);
+  assert.equal(DEFAULT_TURN_ON_FLOOR_G, 8);
+  assert.equal(DEFAULT_TURN_ON_FLOOR_B, 9);
+  assert.equal(MAX_TURN_ON_FLOOR, 16);
 
+  const scarlet = { r: 255, g: 26, b: 0 };
+  const carrot = { r: 255, g: 88, b: 14 };
+  const cherry = { r: 255, g: 0, b: 24 };
+  const carmine = { r: 255, g: 0, b: 44 };
+  const pureRed = { r: 255, g: 0, b: 0 };
+
+  // Факт 1 и 3: Вишнёвый в «Ореол 20м» (100%..10%)
+  const cherry100 = calibrateAtomicStreamBytes(cherry, DEFAULT_CALIBRATION_CONFIG, 100);
+  const cherry40 = calibrateAtomicStreamBytes(cherry, DEFAULT_CALIBRATION_CONFIG, 40);
+  const cherry20 = calibrateAtomicStreamBytes(cherry, DEFAULT_CALIBRATION_CONFIG, 20);
+  const cherry10 = calibrateAtomicStreamBytes(cherry, DEFAULT_CALIBRATION_CONFIG, 10);
+  assert.ok(
+    cherry100.r === 255 && cherry100.g === 0 && cherry100.b >= 22 && cherry100.b <= 38,
+    `Cherry 100% must match RAW richness (got ${JSON.stringify(cherry100)})`,
+  );
+  assert.ok(
+    cherry40.r >= 85 && cherry40.b >= 14 && cherry40.r >= cherry40.b * 3,
+    `Cherry 40% must stay visibly cherry above B=9 threshold (got ${JSON.stringify(cherry40)})`,
+  );
+  assert.ok(
+    cherry20.b >= 11 && cherry20.r >= cherry20.b * 2.6,
+    `Cherry 20% must stay cherry without blue flip (got ${JSON.stringify(cherry20)})`,
+  );
+  assert.ok(
+    cherry10.b >= 10 && cherry10.r >= cherry10.b * 2.5,
+    `Cherry 10% must stay lit above threshold with R>=2.5*B (got ${JSON.stringify(cherry10)})`,
+  );
+
+  // Факт 4: Алый в «Ореол 20м» строго менее оранжевый чем RAW (G < 26), но живой на 100..10%
+  const scarlet100 = calibrateAtomicStreamBytes(scarlet, DEFAULT_CALIBRATION_CONFIG, 100);
+  const scarlet40 = calibrateAtomicStreamBytes(scarlet, DEFAULT_CALIBRATION_CONFIG, 40);
+  const scarlet10 = calibrateAtomicStreamBytes(scarlet, DEFAULT_CALIBRATION_CONFIG, 10);
+  assert.ok(
+    scarlet100.r === 255 && scarlet100.g >= 14 && scarlet100.g <= 23 && scarlet100.b === 0,
+    `Scarlet 100% must be strictly redder than RAW (G=26) yet alive (got ${JSON.stringify(scarlet100)})`,
+  );
+  assert.ok(
+    scarlet40.g >= 10 && scarlet40.r >= scarlet40.g * 3,
+    `Scarlet 40% must keep G above threshold (got ${JSON.stringify(scarlet40)})`,
+  );
+  assert.ok(
+    scarlet10.g >= 8 && scarlet10.r >= scarlet10.g * 2.1,
+    `Scarlet 10% must never flip green (got ${JSON.stringify(scarlet10)})`,
+  );
+
+  // Факт 5: Морковный в «Ореол 20м» НЕ падает в красный на 74%, 40%, 20%, 10%
+  const carrot100 = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, 100);
+  const carrot74 = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, 74);
+  const carrot40 = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, 40);
+  const carrot10 = calibrateAtomicStreamBytes(carrot, DEFAULT_CALIBRATION_CONFIG, 10);
+  assert.ok(
+    carrot100.r === 255 && carrot100.g >= 44 && carrot100.g <= 65 && carrot100.b === 0,
+    `Carrot 100% must have healthy G margin and clean B=0 (got ${JSON.stringify(carrot100)})`,
+  );
+  assert.ok(
+    carrot74.g >= 32 && carrot74.b === 0,
+    `Carrot 74% must stay strongly orange, never red (got ${JSON.stringify(carrot74)})`,
+  );
+  assert.ok(
+    carrot40.g >= 20 && carrot40.b === 0,
+    `Carrot 40% must stay clearly orange (got ${JSON.stringify(carrot40)})`,
+  );
+  assert.ok(
+    carrot10.g >= 10 && carrot10.r >= carrot10.g * 2.1,
+    `Carrot 10% must keep G>=10 and R>=2.1*G (got ${JSON.stringify(carrot10)})`,
+  );
+
+  // Кармин на 15% и 10%
+  const carmine15 = calibrateAtomicStreamBytes(carmine, DEFAULT_CALIBRATION_CONFIG, 15);
+  const carmine10 = calibrateAtomicStreamBytes(carmine, DEFAULT_CALIBRATION_CONFIG, 10);
+  assert.ok(
+    carmine15.b >= 12 && carmine15.r >= carmine15.b * 2.5,
+    `Carmine 15% must stay carmine without blue flip (got ${JSON.stringify(carmine15)})`,
+  );
+  assert.ok(
+    carmine10.b >= 11 && carmine10.r >= carmine10.b * 2.5,
+    `Carmine 10% must stay carmine without blue flip (got ${JSON.stringify(carmine10)})`,
+  );
+
+  // Факт 2: Профиль 2835 больше НЕ превращает Вишнёвый и Морковный в красный!
+  const cfg2835 = { ...DEFAULT_CALIBRATION_CONFIG, profile: 'discrete-2835' as const };
+  const cherry2835_100 = calibrateAtomicStreamBytes(cherry, cfg2835, 100);
+  const cherry2835_40 = calibrateAtomicStreamBytes(cherry, cfg2835, 40);
+  const carrot2835_100 = calibrateAtomicStreamBytes(carrot, cfg2835, 100);
+  const carrot2835_40 = calibrateAtomicStreamBytes(carrot, cfg2835, 40);
+  assert.ok(
+    cherry2835_100.b >= 20 && cherry2835_40.b >= 13,
+    `2835 must keep Cherry alive at 100% and 40% (got ${JSON.stringify(cherry2835_100)} / ${JSON.stringify(cherry2835_40)})`,
+  );
+  assert.ok(
+    carrot2835_100.g >= 38 && carrot2835_40.g >= 18 && carrot2835_100.b === 0,
+    `2835 must keep Carrot alive at 100% and 40% while clearing parasitic B (got ${JSON.stringify(carrot2835_100)} / ${JSON.stringify(carrot2835_40)})`,
+  );
+
+  // Опциональная защита низкой яркости в RAW при G=8, B=9: Вишнёвый на 40% больше НЕ падает в красный!
+  const rawWithFloor = {
+    profile: 'raw' as const,
+    balance: { r: 100, g: 100, b: 100 },
+    turnOnFloorG: 8,
+    turnOnFloorB: 9,
+  };
+  assert.deepEqual(calibrateAtomicStreamBytes(cherry, rawWithFloor, 100), cherry);
+  const rawCherry40 = calibrateAtomicStreamBytes(cherry, rawWithFloor, 40);
+  assert.ok(
+    rawCherry40.b >= 13 && rawCherry40.r >= 85,
+    `RAW with G=8,B=9 protects Cherry at 40% from dropping to red (got ${JSON.stringify(rawCherry40)})`,
+  );
+
+  // Анти-переворот на ВСЕХ порогах (0/0, 8/9, 16/16) и ВСЕХ яркостях 100..1% для всех красных оттенков
   const configs = [
-    { label: 'default G=4,B=5', cfg: DEFAULT_CALIBRATION_CONFIG },
+    { label: 'default G=8,B=9', cfg: DEFAULT_CALIBRATION_CONFIG },
     {
-      label: 'bug-repro G=7,B=8',
-      cfg: { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 7, turnOnFloorB: 8 },
+      label: 'max G=16,B=16',
+      cfg: { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 16, turnOnFloorB: 16 },
     },
     {
-      label: 'max G=15,B=15',
-      cfg: { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 15, turnOnFloorB: 15 },
+      label: 'zero G=0,B=0',
+      cfg: { ...DEFAULT_CALIBRATION_CONFIG, turnOnFloorG: 0, turnOnFloorB: 0 },
     },
   ] as const;
 
@@ -187,76 +289,41 @@ function oklabDistance(
     rgb: { r: number; g: number; b: number };
     kind: 'warm' | 'berry' | 'coral';
   }> = [
-    { name: 'Вишнёвый', rgb: { r: 255, g: 0, b: 24 }, kind: 'berry' },
-    { name: 'Кармин', rgb: { r: 255, g: 0, b: 44 }, kind: 'berry' },
+    { name: 'Вишнёвый', rgb: cherry, kind: 'berry' },
+    { name: 'Кармин', rgb: carmine, kind: 'berry' },
     { name: 'Малиновый', rgb: { r: 232, g: 32, b: 104 }, kind: 'berry' },
     { name: 'Коралловый', rgb: { r: 255, g: 102, b: 92 }, kind: 'coral' },
-    { name: 'Алый', rgb: { r: 255, g: 26, b: 0 }, kind: 'warm' },
-    { name: 'Морковный', rgb: { r: 255, g: 88, b: 14 }, kind: 'warm' },
+    { name: 'Алый', rgb: scarlet, kind: 'warm' },
+    { name: 'Морковный', rgb: carrot, kind: 'warm' },
     { name: 'Оранжевый', rgb: { r: 255, g: 106, b: 0 }, kind: 'warm' },
   ];
 
-  const allLevels = [100, 50, 33, 25, 20, 10, 5, 2, 1] as const;
-
+  const allLevels = [100, 74, 50, 40, 25, 20, 15, 10, 5, 2, 1] as const;
   for (const { label, cfg } of configs) {
     for (const shade of redShades) {
-      const base = computeCalibratedBaseFloat(shade.rgb, cfg);
-      const baseGRatio = base.g / base.r;
-      const baseBRatio = base.b / base.r;
-
       for (const br of allLevels) {
         const out = calibrateAtomicStreamBytes(shade.rgb, cfg, br);
         assert.ok(
           out.r > out.g && out.r > out.b,
           `[${label}] ${shade.name} at ${br}% flipped dominant channel away from red: ${JSON.stringify(out)}`,
         );
-        assert.ok(
-          out.g / out.r <= baseGRatio * 1.15 + 1e-6,
-          `[${label}] ${shade.name} at ${br}% violated G/R ratio invariant: ${out.g}/${out.r} vs max ${(baseGRatio * 1.15).toFixed(4)}`,
-        );
-        assert.ok(
-          out.b / out.r <= baseBRatio * 1.15 + 1e-6,
-          `[${label}] ${shade.name} at ${br}% violated B/R ratio invariant: ${out.b}/${out.r} vs max ${(baseBRatio * 1.15).toFixed(4)}`,
-        );
-
         if (shade.kind === 'warm') {
           assert.ok(
             out.r >= out.g * 1.8,
             `[${label}] ${shade.name} at ${br}% must keep R >= 1.8*G: ${JSON.stringify(out)}`,
           );
-          assert.equal(
-            out.b,
-            0,
-            `[${label}] ${shade.name} at ${br}% must keep B=0: ${JSON.stringify(out)}`,
-          );
+          assert.equal(out.b, 0, `[${label}] ${shade.name} at ${br}% must keep B=0`);
         } else if (shade.kind === 'berry') {
           assert.ok(
             out.r >= out.b * 1.6,
             `[${label}] ${shade.name} at ${br}% must keep R >= 1.6*B: ${JSON.stringify(out)}`,
-          );
-          assert.ok(
-            out.g <= 2,
-            `[${label}] ${shade.name} at ${br}% must keep G<=2: ${JSON.stringify(out)}`,
           );
         }
       }
     }
   }
 
-  // Пропорциональный подъём ВСЕГО вектора целиком для значимого Малинового (232,32,104) на 10% (G=4, B=5):
-  // сохраняет и живой B >= 5, и точное доминирование R (>= 28)!
-  const crimson10 = calibrateAtomicStreamBytes(
-    { r: 232, g: 32, b: 104 },
-    DEFAULT_CALIBRATION_CONFIG,
-    10,
-  );
-  assert.ok(
-    crimson10.b >= DEFAULT_TURN_ON_FLOOR_B && crimson10.r >= 28,
-    `Crimson at 10% must lift entire vector proportionally keeping B>=5 & R>=28, got ${JSON.stringify(crimson10)}`,
-  );
-
   // Чистый красный (255,0,0) -> строго G=0, B=0 на 100..1%
-  const pureRed = { r: 255, g: 0, b: 0 };
   for (const br of allLevels) {
     const out = calibrateAtomicStreamBytes(pureRed, DEFAULT_CALIBRATION_CONFIG, br);
     assert.equal(out.g, 0, `Чистый красный at ${br}% must keep G=0`);
@@ -264,7 +331,7 @@ function oklabDistance(
     assert.ok(out.r >= 1, `Чистый красный at ${br}% must stay lit`);
   }
 
-  // Бирюзовый (12,208,214) отсекает слабый 3-й примесный R=12 на 100..1%
+  // Бирюзовый (12,208,214) отсекает слабую 3-ю примесь R=12
   for (const br of [100, 25, 10, 5]) {
     const cyan = calibrateAtomicStreamBytes(
       { r: 12, g: 208, b: 214 },
@@ -277,10 +344,10 @@ function oklabDistance(
 
   // Проверка предкомпенсации регистра BR (`floor(sent * BR / 100) >= eff`) и живой телеметрии
   for (const [label, rgb, br] of [
-    ['Малиновый 10%', { r: 232, g: 32, b: 104 }, 10],
-    ['Коралловый 25%', { r: 255, g: 102, b: 92 }, 25],
-    ['Вишнёвый 35%', { r: 255, g: 0, b: 24 }, 35],
-    ['Морковный 25%', { r: 255, g: 88, b: 14 }, 25],
+    ['Алый 100%', scarlet, 100],
+    ['Морковный 40%', carrot, 40],
+    ['Вишнёвый 40%', cherry, 40],
+    ['Кармин 15%', carmine, 15],
     ['Чистый красный 10%', pureRed, 10],
   ] as const) {
     const cmd = computeHardwarePrecompensatedCommand(rgb, DEFAULT_CALIBRATION_CONFIG, br);
@@ -299,14 +366,14 @@ function oklabDistance(
   }
 }
 
-// 5. Профиль 2835 / Раздельные диоды сильнее очищает насыщенные цвета от примеси слабых каналов
+// 5. Профиль 2835 очищает слабую 3-ю примесь (<11%) при наличии двух сильных каналов, не ломая Вишнёвый
 {
-  const saturatedOrange = { r: 255, g: 140, b: 28 };
+  const saturatedOrange = { r: 255, g: 140, b: 25 };
   const discrete = calibrateRgbForLed(saturatedOrange, {
     profile: 'discrete-2835',
     balance: { r: 100, g: 100, b: 100 },
   });
-  assert.equal(discrete.b, 0, '2835 discrete profile clears weak <14% channel on high saturation');
+  assert.equal(discrete.b, 0, '2835 discrete profile clears weak 3rd channel (<11%)');
 }
 
 // 6. Пользовательские ползунки баланса R/G/B (50..100%) корректно масштабируют выход
@@ -329,5 +396,5 @@ function oklabDistance(
 }
 
 console.log(
-  '✓ LED hardware calibration tests passed (v1.8.3: R:G:B ratio invariant for all red shades at G=4/5, G=7/8, G=15/15, proportional lift, hardware BR precomp)',
+  '✓ LED hardware calibration tests passed (v1.8.4: 5 live 20m strip measurements, Light-above-threshold G=8/B=9, Dominance Lock on 0..16, fixed 2835 & RAW protection)',
 );

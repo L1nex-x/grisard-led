@@ -21,6 +21,7 @@ export const PRESET_SWATCHES: readonly PresetSwatch[] = [
 ] as const;
 
 const WARM_2700K_RGB = kelvinToRgb(2700, 0.86);
+const WARM_2700K_HEX = rgbToHex(WARM_2700K_RGB);
 
 interface ColorSwatchesProps {
   currentColor: RgbColor;
@@ -158,8 +159,27 @@ export const ColorSwatches = memo(function ColorSwatches({
         </button>
       </div>
 
-      {/* Пара мягких пилюль «Цвет по фото» и «Тёплый 2700K» */}
+      {/* Пара быстрых 1-тап действий: Тёплый белый и Цвет по фото */}
       <div className="flex items-center justify-center gap-2.5">
+        <button
+          type="button"
+          data-testid="quick-warm-2700k"
+          aria-pressed={currentHex === WARM_2700K_HEX}
+          onClick={() => onQuickWarmWhite(WARM_2700K_RGB)}
+          className={`pressable inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-full border px-4 text-[13.5px] font-medium ${
+            currentHex === WARM_2700K_HEX
+              ? 'border-accent/50 bg-accent-soft text-accent-bright'
+              : 'border-line bg-surface text-ink'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/20"
+            style={{ backgroundColor: WARM_2700K_HEX }}
+          />
+          <span>Тёплый белый</span>
+        </button>
+
         <button
           type="button"
           data-testid="open-photo-palette"
@@ -168,15 +188,6 @@ export const ColorSwatches = memo(function ColorSwatches({
         >
           <ImageIcon className="h-4 w-4 text-accent-bright" aria-hidden="true" />
           <span>Цвет по фото</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="quick-warm-2700k"
-          onClick={() => onQuickWarmWhite(WARM_2700K_RGB)}
-          className="pressable inline-flex h-10 cursor-pointer items-center justify-center rounded-full border border-line bg-surface px-4 text-[13.5px] font-medium text-ink"
-        >
-          Тёплый 2700K
         </button>
       </div>
     </section>

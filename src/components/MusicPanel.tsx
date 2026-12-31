@@ -127,7 +127,7 @@ export const MusicPanel = memo(function MusicPanel({
                 aria-selected={isSelected}
                 data-testid={`music-submode-${item.id}`}
                 onClick={() => onChangeSubMode(item.id)}
-                className={`pressable flex h-7 cursor-pointer items-center justify-center rounded-full px-1 text-[12.5px] ${
+                className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full px-1 text-[13px] ${
                   isSelected
                     ? 'bg-accent-soft font-semibold text-accent-bright'
                     : 'font-normal text-ink-muted'
@@ -153,11 +153,11 @@ export const MusicPanel = memo(function MusicPanel({
             aria-label="Звук устройства"
             title="Звук устройства"
             onClick={() => onChangeSource('device')}
-            className={`pressable flex h-7 w-8 cursor-pointer items-center justify-center rounded-full ${
+            className={`pressable flex h-8 w-9 cursor-pointer items-center justify-center rounded-full ${
               selectedSource === 'device' ? 'bg-accent-soft text-accent-bright' : 'text-ink-muted'
             }`}
           >
-            <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+            <Smartphone className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -167,13 +167,13 @@ export const MusicPanel = memo(function MusicPanel({
             aria-label="Микрофон"
             title="Микрофон"
             onClick={() => onChangeSource('microphone')}
-            className={`pressable flex h-7 w-8 cursor-pointer items-center justify-center rounded-full ${
+            className={`pressable flex h-8 w-9 cursor-pointer items-center justify-center rounded-full ${
               selectedSource === 'microphone'
                 ? 'bg-accent-soft text-accent-bright'
                 : 'text-ink-muted'
             }`}
           >
-            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+            <Mic className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -221,9 +221,9 @@ export const MusicPanel = memo(function MusicPanel({
           type="button"
           data-testid="music-open-studio-button"
           onClick={onOpenMusicStudio}
-          className="pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-accent-soft px-2.5 text-[12px] font-semibold text-accent-bright"
+          className="pressable inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-accent-soft px-3 text-[12.5px] font-semibold text-accent-bright"
         >
-          <Layers className="h-3 w-3" aria-hidden="true" />
+          <Layers className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Эффект</span>
         </button>
       </div>

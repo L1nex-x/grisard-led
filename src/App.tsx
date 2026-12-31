@@ -1914,7 +1914,7 @@ export default function App() {
     bleManager.setConfig({ calibration: resetCal, channelOrder: 'RGB' });
     setState((prev) => ({ ...prev, calibration: resetCal, channelOrder: 'RGB' }));
     bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true, true);
-    showToast('Калибровка сброшена (5050 RGB · G4/B5)');
+    showToast('Калибровка сброшена (Ореол 20м · G8/B9)');
   }, [showToast]);
 
   const handleTestCalibrationPreset = useCallback(
@@ -2067,7 +2067,7 @@ export default function App() {
   const handleOpenDeviceSheet = useCallback(() => {
     cancelSheetUnmount('device');
     setDeviceSheetMounted(true);
-    window.setTimeout(() => setDeviceSheetOpen(true), 24);
+    window.requestAnimationFrame(() => setDeviceSheetOpen(true));
     refreshNativeSystemPermissions();
   }, [cancelSheetUnmount, refreshNativeSystemPermissions]);
   const handleCloseDeviceSheet = useCallback(() => {

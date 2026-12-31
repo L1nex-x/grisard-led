@@ -1,13 +1,14 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.8.3';
+export const APP_VERSION = '1.8.4';
 /**
- * Нативная схема Android v1.8.3 («Ореол» — пропорциональная калибровка с жёстким инвариантом R:G:B
- * без переворота красных оттенков в синий/зелёный, живой «Охват пастели» в «Весь RGB» и обновлённый UX).
- * Для обновления с 1.8.2 -> 1.8.3 требуется установка подписанного APK; веб-релизы 1.8.3+ придут по OTA.
+ * Нативная схема Android v1.8.4 («Ореол» — точная цветовая модель «Свет над порогом» под замеры
+ * 20-метровой ленты Grisard Electric с раздельными кривыми R/G/B, порогами G=8/B=9 и Dominance Lock,
+ * переработанный быстрый Drill-Down в настройках и улучшенная эргономика одной рукой).
+ * Для обновления с 1.8.3 -> 1.8.4 требуется установка подписанного APK; веб-релизы 1.8.4+ придут по OTA.
  */
-export const NATIVE_SCHEMA_VERSION = '1.8.3';
+export const NATIVE_SCHEMA_VERSION = '1.8.4';
 
 /** Прямой канал OTA на GitHub Pages (HTTP 200 без 302-редиректов и без rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';

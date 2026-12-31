@@ -64,7 +64,7 @@ export interface RoomMoment {
 }
 
 export interface PersistedAppState {
-  schemaVersion: 7;
+  schemaVersion: 8;
   theme: AppTheme;
   oledNightMode: boolean;
   power: boolean;
@@ -110,7 +110,7 @@ export interface PersistedAppState {
 export const STORAGE_KEY = 'grisard_led_state_v1';
 
 export const DEFAULT_APP_STATE: PersistedAppState = {
-  schemaVersion: 7,
+  schemaVersion: 8,
   theme: 'dark',
   oledNightMode: false,
   power: true,
@@ -326,22 +326,22 @@ export function loadPersistedState(): PersistedAppState {
       turnOnFloorB: DEFAULT_TURN_ON_FLOOR_B,
     };
     if (isRecord(parsed.calibration)) {
-      const profile: LedCalibrationProfile = VALID_CAL_PROFILES.includes(
+      const savedProfile: LedCalibrationProfile = VALID_CAL_PROFILES.includes(
         parsed.calibration.profile as LedCalibrationProfile,
       )
         ? (parsed.calibration.profile as LedCalibrationProfile)
         : 'grisard-rgb';
+      // При миграции на v1.8.4 (schemaVersion < 8) автоматически включаем откалиброванный профиль «Ореол 20м» (G=8, B=9, software)
+      const profile: LedCalibrationProfile = prevSchema >= 8 ? savedProfile : 'grisard-rgb';
       const bal = isRecord(parsed.calibration.balance) ? parsed.calibration.balance : {};
-      // При миграции с v1.8.1 (schemaVersion < 6) переводим по умолчанию на 'software' (точный ШИМ с Deadzone-Offset)
       const staticDimming =
-        prevSchema >= 6
+        prevSchema >= 8
           ? parsed.calibration.staticDimming === 'hardware'
             ? 'hardware'
             : 'software'
           : 'software';
-      // При миграции с v1.8.2 (schemaVersion < 7) мягко переводим пороги G/B на безопасные 4/5 (0..15)
       const turnOnFloorG =
-        prevSchema >= 7
+        prevSchema >= 8
           ? clampPercent(
               typeof parsed.calibration.turnOnFloorG === 'number'
                 ? parsed.calibration.turnOnFloorG
@@ -351,7 +351,7 @@ export function loadPersistedState(): PersistedAppState {
             )
           : DEFAULT_TURN_ON_FLOOR_G;
       const turnOnFloorB =
-        prevSchema >= 7
+        prevSchema >= 8
           ? clampPercent(
               typeof parsed.calibration.turnOnFloorB === 'number'
                 ? parsed.calibration.turnOnFloorB
@@ -603,7 +603,7 @@ export function loadPersistedState(): PersistedAppState {
       typeof parsed.backgroundModeEnabled === 'boolean' ? parsed.backgroundModeEnabled : true;
 
     return {
-      schemaVersion: 7,
+      schemaVersion: 8,
       theme,
       oledNightMode,
       power,

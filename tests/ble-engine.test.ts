@@ -324,10 +324,10 @@ assert.equal(
   );
 }
 
-// 15. КРИТИЧНЫЙ ТЕСТ v1.8.3: пропорциональная защита оттенков R:G:B без переворота в синий/зелёный (ELK-BLEDOM)
+// 15. КРИТИЧНЫЙ ТЕСТ v1.8.4: физический димминг «Свет над порогом» (G=8, B=9) + Dominance Lock (ELK-BLEDOM)
 //     — В «Точном ШИМ» (software) arm BR=100% + 1 атомарный RGB-пакет;
-//       Малиновый (232,32,104) на 10% держит B>=5 с полным доминированием R>=28;
-//       Морковный / Вишнёвый / Кармин на 25..2% никогда не переворачиваются в G>R или B>R!
+//       Вишнёвый (255,0,24) на 40% держит B>=14; Морковный (255,88,14) на 74% и 40% держит G>=20 и B=0;
+//       Ни один оттенок красного на 40..2% никогда не переворачивается в G>R или B>R!
 //     — В «Регистре BR» (hardware) отправляется предкомпенсированная пара (sentRgb + brUsed).
 {
   bleManager.enableDemoMode();
@@ -337,32 +337,32 @@ assert.equal(
       profile: 'grisard-rgb',
       balance: { r: 100, g: 100, b: 100 },
       staticDimming: 'software',
-      turnOnFloorG: 4,
-      turnOnFloorB: 5,
+      turnOnFloorG: 8,
+      turnOnFloorB: 9,
     },
   });
   await new Promise((r) => setTimeout(r, 30));
 
-  // 15a. Точный ШИМ (software): Малиновый на 10% -> arm BR=100% + пропорциональный подъём (R>=28, B>=5)
-  const crimson = { r: 232, g: 32, b: 104 };
+  // 15a. Точный ШИМ (software): Вишнёвый на 40% -> arm BR=100% + R>=85, B>=14
+  const cherry = { r: 255, g: 0, b: 24 };
   bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor(crimson, 10, true, true);
+  bleManager.sendColor(cherry, 40, true, true);
   await new Promise((r) => setTimeout(r, 45));
-  const crimsonPkts = bleManager.getSnapshot().packetHistory;
-  const armPkt = crimsonPkts.find((p) => p.command === 'brightness');
-  const crimsonColor = crimsonPkts.filter((p) => p.command === 'color').pop();
+  const cherryPkts = bleManager.getSnapshot().packetHistory;
+  const armPkt = cherryPkts.find((p) => p.command === 'brightness');
+  const cherryColor = cherryPkts.filter((p) => p.command === 'color').pop();
   assert.ok(armPkt && armPkt.bytes[3] === 100, 'Exact PWM mode must arm ELK hardware BR to 100%');
-  assert.ok(crimsonColor, 'Exact PWM mode must emit calibrated RGB packet');
+  assert.ok(cherryColor, 'Exact PWM mode must emit calibrated RGB packet');
   assert.ok(
-    crimsonColor.bytes[4] >= 28 &&
-      crimsonColor.bytes[6] >= 5 &&
-      crimsonColor.bytes[4] > crimsonColor.bytes[6] * 3,
-    `Crimson at 10% must keep R>=28 & B>=5 proportionally (got ${crimsonColor.hex})`,
+    cherryColor.bytes[4] >= 85 &&
+      cherryColor.bytes[6] >= 14 &&
+      cherryColor.bytes[4] > cherryColor.bytes[6] * 3,
+    `Cherry at 40% must keep R>=85 & B>=14 (got ${cherryColor.hex})`,
   );
 
-  // Морковный на 33% -> 25% -> 10% -> 2%: 1 атомарный RGB-пакет, R строго доминирует, никогда не зелёный!
+  // Морковный на 74% -> 40% -> 10% -> 2%: 1 атомарный RGB-пакет, R строго доминирует, никогда не зелёный!
   const carrot = { r: 255, g: 88, b: 14 };
-  for (const br of [33, 25, 10, 2]) {
+  for (const br of [74, 40, 10, 2]) {
     bleManager.getSnapshot().packetHistory = [];
     bleManager.sendBrightness(carrot, br, true);
     await new Promise((r) => setTimeout(r, 25));
@@ -370,8 +370,8 @@ assert.equal(
     assert.equal(pkts.length, 1, `Exact PWM sendBrightness(${br}%) must emit 1 atomic RGB packet`);
     assert.equal(pkts[0].command, 'color');
     assert.ok(
-      pkts[0].bytes[4] > pkts[0].bytes[5] && pkts[0].bytes[6] === 0,
-      `Carrot at ${br}% must never flip green or blue (got ${pkts[0].hex})`,
+      pkts[0].bytes[4] > pkts[0].bytes[5] && pkts[0].bytes[5] >= 8 && pkts[0].bytes[6] === 0,
+      `Carrot at ${br}% must keep G>=8 with R dominant and B=0 (got ${pkts[0].hex})`,
     );
   }
 
@@ -391,12 +391,12 @@ assert.equal(
       profile: 'grisard-rgb',
       balance: { r: 100, g: 100, b: 100 },
       staticDimming: 'hardware',
-      turnOnFloorG: 4,
-      turnOnFloorB: 5,
+      turnOnFloorG: 8,
+      turnOnFloorB: 9,
     },
   });
   bleManager.getSnapshot().packetHistory = [];
-  bleManager.sendColor(crimson, 10, true, true);
+  bleManager.sendColor(cherry, 40, true, true);
   await new Promise((r) => setTimeout(r, 45));
   const hwPair = bleManager.getSnapshot().packetHistory;
   assert.equal(
@@ -416,5 +416,5 @@ assert.equal(
 }
 
 console.log(
-  '✓ BLE engine tests passed (v1.8.3: ratio-preserving Exact PWM 1..100%, hardware BR precomp, flushPair, smooth toe & adaptive pacing)',
+  '✓ BLE engine tests passed (v1.8.4: Light-above-threshold Exact PWM G=8/B=9, Dominance Lock, hardware BR precomp, flushPair & adaptive pacing)',
 );

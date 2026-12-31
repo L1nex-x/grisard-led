@@ -359,6 +359,28 @@ html[data-oled="true"] .oled-dim-media {
   }
 }
 
+@keyframes drill-in-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes drill-in-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .status-pulse {
   animation: pulse-dot 1.4s ease-in-out infinite;
 }
@@ -369,6 +391,37 @@ html[data-oled="true"] .oled-dim-media {
 
 .pop-enter {
   animation: pop-reveal 160ms var(--ease-spring) both;
+}
+
+.drill-pane {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  contain: strict;
+  transition-property: transform, opacity, visibility;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-snappy);
+}
+
+.drill-pane[data-state="active"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+}
+
+.drill-pane[data-state="left"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(-22px, 0, 0);
+}
+
+.drill-pane[data-state="right"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(24px, 0, 0);
 }
 
 .toast-spring {
@@ -400,7 +453,8 @@ html[data-oled="true"] .oled-dim-media {
     animation: none;
   }
   .floating-dock-pill,
-  .toast-spring {
+  .toast-spring,
+  .drill-pane {
     transition-duration: 90ms;
   }
 }
@@ -429,6 +483,11 @@ dialog.app-sheet {
   dialog.app-sheet {
     transform: translate3d(0, 100%, 0);
   }
+}
+
+dialog.app-sheet.app-sheet-fixed {
+  height: min(78dvh, 41rem);
+  contain: size layout style;
 }
 
 dialog.app-sheet[open] {
