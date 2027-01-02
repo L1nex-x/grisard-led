@@ -124,7 +124,10 @@ public final class NativeBleController {
     private static final int MAX_WRITE_FAILS = 3;
     private static final long KEEP_ALIVE_INTERVAL_MS = 18000L;
     private static final long KEEP_ALIVE_IDLE_MS = 15000L;
-    private static final long[] RECONNECT_DELAYS_MS = new long[] { 1000L, 2000L, 4000L, 8000L, 8000L, 8000L };
+    private static final long[] RECONNECT_DELAYS_MS = new long[] { 1200L, 2000L, 3500L, 5000L };
+    private static final int MAX_RECONNECT_ATTEMPTS = 24;
+    private static final long MORPH_STEP_MS = 30L;
+    private static final double DRAG_EMA_TAU_MS = 38.0;
 
     private static final Pattern ELK_REGEX = Pattern.compile("(elk[-_ ]?bledom|melk|bledom|lotus|ledlamp|triones[-_ ]?elk)", Pattern.CASE_INSENSITIVE);
     private static final Pattern TRIONES_REGEX = Pattern.compile("(triones|qhm|ledble|happylighting|ledblue)", Pattern.CASE_INSENSITIVE);
@@ -149,6 +152,7 @@ public final class NativeBleController {
     });
 
     private volatile Listener listener;
+    private volatile Runnable serviceReconnectHook;
 
     private final Object gattLock = new Object();
     private BluetoothGatt gatt;
@@ -208,6 +212,19 @@ public final class NativeBleController {
     private ScheduledFuture<?> reconnectFuture;
     private ScheduledFuture<?> scanStopFuture;
 
+    // Continuous State Morpher v1.9.0: вещественный вектор последнего вывода + 33 Гц OKLab smootherstep
+    private final Object morphLock = new Object();
+    private double lastOutR = 245.0;
+    private double lastOutG = 146.0;
+    private double lastOutB = 64.0;
+    private double lastOutBr = 82.0;
+    private ScheduledFuture<?> morphFuture;
+    private double dragEmaR = -1.0;
+    private double dragEmaG = -1.0;
+    private double dragEmaB = -1.0;
+    private double dragEmaBr = -1.0;
+    private long dragLastAtMs = 0L;
+
     private ScanCallback activeScanCallback;
     private final Map<String, ScannedDevice> scannedMap = new LinkedHashMap<>();
 
@@ -219,10 +236,45 @@ public final class NativeBleController {
     public NativeBleController(Context ctx) {
         this.appCtx = ctx.getApplicationContext();
         reloadConfigFromPrefs();
+        int[] savedColor = LedNativePrefs.getLastColor(appCtx);
+        lastOutR = savedColor[0];
+        lastOutG = savedColor[1];
+        lastOutB = savedColor[2];
+        lastOutBr = LedNativePrefs.getLastBrightness(appCtx);
     }
 
     public void setListener(@Nullable Listener listener) {
         this.listener = listener;
+    }
+
+    public void setServiceReconnectHook(@Nullable Runnable hook) {
+        this.serviceReconnectHook = hook;
+    }
+
+    public double[] getLastOutputFloat() {
+        synchronized (morphLock) {
+            return new double[] { lastOutR, lastOutG, lastOutB, lastOutBr };
+        }
+    }
+
+    public void recordOutputFloat(double r, double g, double b, double br) {
+        synchronized (morphLock) {
+            lastOutR = Math.max(0.0, Math.min(255.0, r));
+            lastOutG = Math.max(0.0, Math.min(255.0, g));
+            lastOutB = Math.max(0.0, Math.min(255.0, b));
+            lastOutBr = Math.max(0.0, Math.min(100.0, br));
+        }
+    }
+
+    public void cancelMorph() {
+        synchronized (morphLock) {
+            if (morphFuture != null) {
+                morphFuture.cancel(false);
+                morphFuture = null;
+            }
+            dragEmaR = -1.0;
+            dragLastAtMs = 0L;
+        }
     }
 
     public void reloadConfigFromPrefs() {
@@ -741,6 +793,10 @@ public final class NativeBleController {
                 emitState();
 
                 if (wasReconnecting) {
+                    Runnable hook = serviceReconnectHook;
+                    if (hook != null) {
+                        exec.execute(hook);
+                    }
                     Listener l = listener;
                     if (l != null) l.onReconnected();
                 }
@@ -825,6 +881,7 @@ public final class NativeBleController {
 
     private void handleUnexpectedDrop() {
         stopKeepAlive();
+        cancelMorph();
         clearWriteQueue();
         closeGattInternal();
 
@@ -840,7 +897,8 @@ public final class NativeBleController {
     private void scheduleReconnect(int attemptIdx) {
         cancelReconnect();
         if (manualDisconnect || connectedDeviceId == null) return;
-        if (attemptIdx >= RECONNECT_DELAYS_MS.length) {
+        int maxAttempts = streamActive ? MAX_RECONNECT_ATTEMPTS : 10;
+        if (attemptIdx >= maxAttempts) {
             status = "disconnected";
             reconnectAttempt = 0;
             emitState();
@@ -851,7 +909,7 @@ public final class NativeBleController {
         reconnectAttempt = attemptIdx + 1;
         emitState();
 
-        long delay = RECONNECT_DELAYS_MS[attemptIdx];
+        long delay = RECONNECT_DELAYS_MS[Math.min(attemptIdx, RECONNECT_DELAYS_MS.length - 1)];
         reconnectFuture = exec.schedule(
             () -> {
                 if (manualDisconnect || isConnected() || connectedDeviceId == null) return;
@@ -902,9 +960,183 @@ public final class NativeBleController {
     // ==================== ВЫСОКОУРОВНЕВЫЕ КОМАНДЫ УПРАВЛЕНИЯ ====================
 
     public void sendPower(boolean on) {
+        cancelMorph();
         LedNativePrefs.savePower(appCtx, on);
+        if (!on) {
+            synchronized (morphLock) {
+                lastOutBr = 0.0;
+            }
+        }
         byte[] pkt = LedProtocolCodec.buildPowerPacket(getEffectiveProtocol(), on);
         enqueuePacket(pkt, true);
+    }
+
+    /**
+     * Бархатное включение/выключение питания через 33 Гц OKLab smootherstep (v1.9.0):
+     * — Выключение: плавно гасит ленту от текущего lastOutBr в 0, затем шлёт аппаратный power-off;
+     * — Включение: шлёт аппаратный power-on, стартует с 0 и плавно разгорается до targetBr.
+     */
+    public void morphPower(boolean on, int targetR, int targetG, int targetB, int targetBr, int durationMs) {
+        cancelMorph();
+        int safeR = LedProtocolCodec.clampByte(targetR);
+        int safeG = LedProtocolCodec.clampByte(targetG);
+        int safeB = LedProtocolCodec.clampByte(targetB);
+        int safeBr = Math.max(1, Math.min(100, targetBr));
+
+        if (durationMs <= 0) {
+            sendPower(on);
+            if (on) sendColorPriority(safeR, safeG, safeB, safeBr);
+            return;
+        }
+
+        if (!on) {
+            LedNativePrefs.savePower(appCtx, false);
+            double[] start = getLastOutputFloat();
+            double startBr = start[3];
+            if (startBr <= 0.5) {
+                sendPower(false);
+                return;
+            }
+            armElkFullScaleForAtomicStream();
+            resetStreamDeadband();
+            long startedAt = System.currentTimeMillis();
+            double[] fromRgb = new double[] { start[0], start[1], start[2] };
+            double[] toRgb = new double[] { safeR, safeG, safeB };
+            synchronized (morphLock) {
+                morphFuture = exec.scheduleAtFixedRate(
+                    () -> {
+                        double rawT = Math.min(1.0, Math.max(0.0, (double) (System.currentTimeMillis() - startedAt) / durationMs));
+                        double eased = LedProtocolCodec.smootherstep(rawT);
+                        double[] rgb = LedProtocolCodec.interpolateOklabFloat(fromRgb, toRgb, eased * 0.25);
+                        double br = startBr * (1.0 - eased);
+                        sendAtomicStreamFrame(rgb[0], rgb[1], rgb[2], br, 1, false);
+                        if (rawT >= 1.0) {
+                            cancelMorph();
+                            elkFullScaleArmed = false;
+                            byte[] offPkt = LedProtocolCodec.buildPowerPacket(getEffectiveProtocol(), false);
+                            enqueuePacket(offPkt, true);
+                        }
+                    },
+                    0L,
+                    MORPH_STEP_MS,
+                    TimeUnit.MILLISECONDS
+                );
+            }
+            return;
+        }
+
+        // Включение: power-on -> плавное разгорание от 0 до safeBr
+        LedNativePrefs.savePower(appCtx, true);
+        LedNativePrefs.saveColorAndBrightness(appCtx, safeR, safeG, safeB, safeBr);
+        byte[] onPkt = LedProtocolCodec.buildPowerPacket(getEffectiveProtocol(), true);
+        enqueuePacket(onPkt, true);
+        recordOutputFloat(safeR, safeG, safeB, 0.0);
+        morphColor(safeR, safeG, safeB, safeBr, durationMs, true);
+    }
+
+    /**
+     * Непрерывный 33 Гц OKLab smootherstep морфер цвета и яркости от последнего физического вывода (v1.9.0):
+     * — На каждом кадре прогоняет калибровку v1.8.5 (пороги G/B, Dominance Lock, чистый красный G=0/B=0).
+     */
+    public void morphColor(
+        int targetR,
+        int targetG,
+        int targetB,
+        int targetBr,
+        int durationMs,
+        boolean alsoUpdateBrightness
+    ) {
+        cancelMorph();
+        int safeR = LedProtocolCodec.clampByte(targetR);
+        int safeG = LedProtocolCodec.clampByte(targetG);
+        int safeB = LedProtocolCodec.clampByte(targetB);
+        int safeBr = Math.max(1, Math.min(100, targetBr));
+        LedNativePrefs.saveColorAndBrightness(appCtx, safeR, safeG, safeB, safeBr);
+
+        double[] start = getLastOutputFloat();
+        double colorDelta = Math.max(
+            Math.abs(safeR - start[0]),
+            Math.max(Math.abs(safeG - start[1]), Math.abs(safeB - start[2]))
+        );
+        double brDelta = Math.abs(safeBr - start[3]);
+
+        if (durationMs <= 0 || (colorDelta <= 1.2 && brDelta <= 0.4)) {
+            if (alsoUpdateBrightness) sendBrightnessPriority(safeR, safeG, safeB, safeBr);
+            else sendColorPriority(safeR, safeG, safeB, safeBr);
+            return;
+        }
+
+        armElkFullScaleForAtomicStream();
+        resetStreamDeadband();
+        final double[] fromRgb = new double[] { start[0], start[1], start[2] };
+        final double[] toRgb = new double[] { safeR, safeG, safeB };
+        final double startBr = start[3];
+        final long startedAt = System.currentTimeMillis();
+        final boolean useSmootherstep = durationMs >= 140;
+
+        synchronized (morphLock) {
+            morphFuture = exec.scheduleAtFixedRate(
+                () -> {
+                    double rawT = Math.min(1.0, Math.max(0.0, (double) (System.currentTimeMillis() - startedAt) / durationMs));
+                    double eased = useSmootherstep
+                        ? LedProtocolCodec.smootherstep(rawT)
+                        : (1.0 - Math.pow(1.0 - rawT, 3.0));
+                    double[] curRgb = rawT >= 1.0
+                        ? toRgb
+                        : LedProtocolCodec.interpolateOklabFloat(fromRgb, toRgb, eased);
+                    double curBr = rawT >= 1.0 ? safeBr : (startBr + (safeBr - startBr) * eased);
+
+                    if (rawT >= 1.0) {
+                        cancelMorph();
+                        if (alsoUpdateBrightness) sendBrightnessPriority(safeR, safeG, safeB, safeBr);
+                        else sendColorPriority(safeR, safeG, safeB, safeBr);
+                    } else {
+                        sendAtomicStreamFrame(curRgb[0], curRgb[1], curRgb[2], curBr, 1, false);
+                    }
+                },
+                0L,
+                MORPH_STEP_MS,
+                TimeUnit.MILLISECONDS
+            );
+        }
+    }
+
+    /** Мягко фильтрованный кадр драга пальцем (~38 мс EMA) для 0 рывков на стене */
+    public void sendDragFrame(int r, int g, int b, int brightnessPct) {
+        int safeR = LedProtocolCodec.clampByte(r);
+        int safeG = LedProtocolCodec.clampByte(g);
+        int safeB = LedProtocolCodec.clampByte(b);
+        int safeBr = Math.max(1, Math.min(100, brightnessPct));
+        double outR;
+        double outG;
+        double outB;
+        double outBr;
+        synchronized (morphLock) {
+            if (morphFuture != null) {
+                morphFuture.cancel(false);
+                morphFuture = null;
+            }
+            long now = System.currentTimeMillis();
+            if (dragEmaR < 0.0 || (now - dragLastAtMs) > 180L) {
+                dragEmaR = lastOutR;
+                dragEmaG = lastOutG;
+                dragEmaB = lastOutB;
+                dragEmaBr = lastOutBr;
+                dragLastAtMs = now;
+            }
+            double dt = Math.max(8.0, Math.min(120.0, (double) Math.max(16L, now - dragLastAtMs)));
+            dragLastAtMs = now;
+            double alpha = 1.0 - Math.exp(-dt / DRAG_EMA_TAU_MS);
+            dragEmaR += (safeR - dragEmaR) * alpha;
+            dragEmaG += (safeG - dragEmaG) * alpha;
+            dragEmaB += (safeB - dragEmaB) * alpha;
+            dragEmaBr += (safeBr - dragEmaBr) * alpha;
+            outR = dragEmaR;
+            outG = dragEmaG;
+            outB = dragEmaB;
+            outBr = dragEmaBr;
+        }
+        sendAtomicStreamFrame(outR, outG, outB, outBr, 1, false);
     }
 
     /** Гарантированная тройная отправка выключения (180 мс шаг) для ночного будильника */
@@ -926,7 +1158,9 @@ public final class NativeBleController {
 
     /** Приоритетная отправка цвета (из RGB-круга / свотча) — НИКОГДА не перетирается стримом! */
     public void sendColorPriority(int r, int g, int b, int brightnessPct) {
+        cancelMorph();
         int safeBr = Math.max(1, Math.min(100, brightnessPct));
+        recordOutputFloat(r, g, b, safeBr);
         String proto = getEffectiveProtocol();
         boolean useHardwarePrecomp = "hardware".equals(staticDimming) && "elk-bledom".equals(proto);
         if (!useHardwarePrecomp) {
@@ -946,6 +1180,7 @@ public final class NativeBleController {
 
     /** Приоритетный атомарный RGB-пакет с физической компенсацией порога зажигания G/B (v1.8.2) */
     public void sendAtomicColorPriority(double rFloat, double gFloat, double bFloat, double brightnessPct) {
+        recordOutputFloat(rFloat, gFloat, bFloat, brightnessPct);
         armElkFullScaleForAtomicStream();
         LedNativePrefs.saveColorAndBrightness(
             appCtx,
@@ -980,7 +1215,9 @@ public final class NativeBleController {
     }
 
     public void sendBrightnessPriority(int r, int g, int b, int brightnessPct) {
+        cancelMorph();
         int safeBr = Math.max(0, Math.min(100, brightnessPct));
+        recordOutputFloat(r, g, b, safeBr);
         String proto = getEffectiveProtocol();
         boolean useHardwarePrecomp = "hardware".equals(staticDimming) && "elk-bledom".equals(proto);
         if (!useHardwarePrecomp) {
@@ -1027,6 +1264,7 @@ public final class NativeBleController {
         int deadbandThreshold,
         boolean force
     ) {
+        recordOutputFloat(rFloat, gFloat, bFloat, brightnessPct);
         armElkFullScaleForAtomicStream();
         int[] bytesRgb = LedProtocolCodec.calibrateAtomicStreamBytes(
             rFloat,

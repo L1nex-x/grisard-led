@@ -49,7 +49,7 @@ html[data-theme="dark"] {
   color-scheme: dark;
 }
 
-/* Тема 2 (Светлая): Тёплая матовая керамика и фарфор */
+/* Тема 2 (Керамика — светлая): Тёплая матовая керамика и фарфор */
 html[data-theme="light"] {
   color-scheme: light;
 
@@ -78,6 +78,60 @@ html[data-theme="light"] {
   --terracotta-soft: #f7dfd9;
 
   --backdrop-scrim: rgba(20, 19, 17, 0.42);
+}
+
+/* Тема 4 (Графит): Тёплый матовый анодированный алюминий */
+html[data-theme-id="graphite"] {
+  color-scheme: dark;
+
+  --bg-canvas: #18191d;
+  --bg-surface: #22242a;
+  --bg-surface-2: #2c2f37;
+  --bg-surface-pressed: #363a44;
+  --bg-well: #121317;
+
+  --text-ink: #f4f3ef;
+  --text-muted: #a1a3ad;
+  --text-subtle: #6e717e;
+
+  --border-hairline: rgba(244, 243, 239, 0.1);
+  --border-strong: rgba(244, 243, 239, 0.2);
+}
+
+/* Тема 5 (Полночь): Глубокий ночной индиго-сланец */
+html[data-theme-id="midnight"] {
+  color-scheme: dark;
+
+  --bg-canvas: #0b0f1c;
+  --bg-surface: #131a2e;
+  --bg-surface-2: #1c2642;
+  --bg-surface-pressed: #253254;
+  --bg-well: #080b15;
+
+  --text-ink: #eef2fb;
+  --text-muted: #8f9bb8;
+  --text-subtle: #5d6a87;
+
+  --border-hairline: rgba(238, 242, 251, 0.1);
+  --border-strong: rgba(238, 242, 251, 0.2);
+}
+
+/* Тема 6 (Тёплый шёлк): Мягкая вечерняя кремово-пергаментная светлая тема */
+html[data-theme-id="warm-silk"] {
+  color-scheme: light;
+
+  --bg-canvas: #f3eae0;
+  --bg-surface: #fbf5ee;
+  --bg-surface-2: #e7dacb;
+  --bg-surface-pressed: #dccbba;
+  --bg-well: #e3d6c6;
+
+  --text-ink: #251e18;
+  --text-muted: #6e6256;
+  --text-subtle: #998b7c;
+
+  --border-hairline: rgba(37, 30, 24, 0.1);
+  --border-strong: rgba(37, 30, 24, 0.2);
 }
 
 /* Тема 3 (Ночной OLED): Чистый #000000 без светового купола и засветки */
@@ -397,30 +451,28 @@ html[data-oled="true"] .oled-dim-media {
   position: absolute;
   inset: 0;
   overflow-y: auto;
+  background-color: var(--bg-surface);
   contain: strict;
-  transition-property: transform, opacity, visibility;
+  transition-property: transform, opacity;
   transition-duration: 150ms;
   transition-timing-function: var(--ease-snappy);
 }
 
 .drill-pane[data-state="active"] {
   opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
+  z-index: 2;
   transform: translate3d(0, 0, 0);
 }
 
 .drill-pane[data-state="left"] {
   opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
+  z-index: 1;
   transform: translate3d(-22px, 0, 0);
 }
 
 .drill-pane[data-state="right"] {
   opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
+  z-index: 1;
   transform: translate3d(24px, 0, 0);
 }
 

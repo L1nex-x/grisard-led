@@ -88,7 +88,11 @@ function sanitizeTuning(
     typeof next.cooldownMs === 'number' && Number.isFinite(next.cooldownMs)
       ? Math.max(85, Math.min(260, Math.round(next.cooldownMs)))
       : base.cooldownMs;
-  return { focus, punch, floor, cooldownMs };
+  const vibeDepth =
+    typeof next.vibeDepth === 'number' && Number.isFinite(next.vibeDepth)
+      ? Math.max(0, Math.min(100, Math.round(next.vibeDepth)))
+      : base.vibeDepth;
+  return { focus, punch, floor, cooldownMs, vibeDepth };
 }
 
 /**
@@ -107,6 +111,7 @@ export class AudioEngine {
     fftSize: 512,
     cooldownMs: DEFAULT_MUSIC_TUNING.cooldownMs,
     punch: DEFAULT_MUSIC_TUNING.punch,
+    vibeDepth: DEFAULT_MUSIC_TUNING.vibeDepth,
     focus: DEFAULT_MUSIC_TUNING.focus,
     backgroundWindowMs: 1200,
   });
@@ -434,6 +439,7 @@ export class AudioEngine {
         punch: next.punch,
         floor: next.floor,
         cooldownMs: next.cooldownMs,
+        vibeDepth: next.vibeDepth,
       }).catch(() => {});
     }
   }
@@ -446,7 +452,8 @@ export class AudioEngine {
       cur.focus !== next.focus ||
       cur.punch !== next.punch ||
       cur.floor !== next.floor ||
-      cur.cooldownMs !== next.cooldownMs
+      cur.cooldownMs !== next.cooldownMs ||
+      cur.vibeDepth !== next.vibeDepth
     ) {
       bleManager.resetMusicDeadband();
       this.updateSnapshot({ tuning: next });
@@ -457,6 +464,7 @@ export class AudioEngine {
         punch: next.punch,
         floor: next.floor,
         cooldownMs: next.cooldownMs,
+        vibeDepth: next.vibeDepth,
       }).catch(() => {});
     }
   }
@@ -465,6 +473,7 @@ export class AudioEngine {
     this.detector.setFocus(tuning.focus);
     this.detector.setPunch(tuning.punch);
     this.detector.setCooldownMs(tuning.cooldownMs);
+    this.detector.setVibeDepth(tuning.vibeDepth);
   }
 
   async start(source: AudioSourceKind, preferDemo: boolean): Promise<boolean> {
@@ -616,6 +625,8 @@ export class AudioEngine {
           bassEnergy: ev.bass,
           threshold: ev.threshold,
           envelope: ev.envelope,
+          vibeEnergy: ev.vibeEnergy ?? ev.level,
+          vibeFactor: ev.vibeFactor ?? 1,
           isBeat: ev.isBeat,
           timestamp: this.nowMs(),
           activeColor: { r: ev.r, g: ev.g, b: ev.b },
@@ -660,6 +671,7 @@ export class AudioEngine {
         punch: this.snapshot.tuning.punch,
         floor: this.snapshot.tuning.floor,
         cooldownMs: this.snapshot.tuning.cooldownMs,
+        vibeDepth: this.snapshot.tuning.vibeDepth,
         baseColor: eff.color,
         baseBrightness: this.params.baseBrightness,
         palette: [...this.getActivePalette()],
@@ -796,6 +808,7 @@ export class AudioEngine {
         fftSize: analyser.fftSize,
         cooldownMs: this.snapshot.tuning.cooldownMs,
         punch: this.snapshot.tuning.punch,
+        vibeDepth: this.snapshot.tuning.vibeDepth,
         focus: this.snapshot.tuning.focus,
         backgroundWindowMs: 1200,
       });
@@ -1074,7 +1087,7 @@ export class AudioEngine {
   }
 
   private computeLedTargetInternal(
-    output: { level: number; envelope: number },
+    output: { level: number; envelope: number; vibeFactor?: number },
     nowMs: number,
     dtPhase: number,
     eff: ReturnType<AudioEngine['resolveEffectiveBase']>,
@@ -1086,7 +1099,14 @@ export class AudioEngine {
   } {
     const maxBr = Math.max(12, Math.min(100, this.params.baseBrightness));
     const { floor, punch } = this.snapshot.tuning;
-    const floorBr = Math.max(0, Math.min(maxBr - 4, floor));
+    const vibe =
+      typeof output.vibeFactor === 'number' && Number.isFinite(output.vibeFactor)
+        ? Math.max(0.18, Math.min(1, output.vibeFactor))
+        : 1;
+    // Потолок яркости и живой вайб: в тихих частях трека вспышки мягкие, на дропах раскрываются до 100%!
+    const vibeCeiling = Math.max(8, Math.min(100, maxBr * vibe));
+    const rawFloorBr = Math.max(0, Math.min(maxBr - 4, floor));
+    const floorBr = Math.min(rawFloorBr, vibeCeiling * 0.68);
     const gamma = 0.72 + (punch / 100) * 0.88;
     const shapedEnv = output.envelope > 0 ? output.envelope ** gamma : 0;
     const subMode = this.snapshot.subMode;
@@ -1096,12 +1116,16 @@ export class AudioEngine {
     let brFloat: number;
 
     if (subMode === 'rhythm') {
-      const blendT = Math.min(1, Math.max(0, (nowMs - this.rhythmBlendStartMs) / 170));
-      const smoothT = 1 - (1 - blendT) ** 3;
+      // В тихой части смена оттенка течёт плавнее (~320 мс), на громком дропе — хлёстко (~140 мс)
+      const blendMs = 140 + (1 - vibe) * 200;
+      const blendT = Math.min(1, Math.max(0, (nowMs - this.rhythmBlendStartMs) / blendMs));
+      const smoothT = blendT * blendT * blendT * (blendT * (6 * blendT - 15) + 10);
       colorFloat = interpolateOklabFloat(this.rhythmFrom, this.rhythmTo, smoothT);
-      brFloat = floorBr + (maxBr - floorBr) * shapedEnv;
+      brFloat = floorBr + (vibeCeiling - floorBr) * shapedEnv;
     } else if (subMode === 'boost') {
-      const speedMult = 0.42 + output.level * 1.45 + output.envelope * 2.9;
+      // Разгон: в тихой яме почти замирает, на громком дропе ускоряется в такт битам!
+      const vibeSpeedScale = 0.22 + 0.78 * vibe;
+      const speedMult = vibeSpeedScale * (0.45 + output.level * 1.35 + output.envelope * 2.8);
       this.dynamicPhaseMs += dtPhase * speedMult;
       const seq = isDynamic ? eff.dynColorsRgb : this.getActivePalette();
       const style: DynamicTransitionStyle = isDynamic ? eff.dynStyle : 'crossfade';
@@ -1118,11 +1142,11 @@ export class AudioEngine {
       );
       colorFloat = sample.colorFloat;
       const baseFrac = sample.brightnessFloat / Math.max(1, maxBr);
-      const audioLift = 0.62 + 0.38 * Math.max(output.level * 0.85, shapedEnv);
-      brFloat = Math.max(floorBr, Math.min(100, maxBr * baseFrac * audioLift));
+      const audioLift = 0.56 + 0.44 * Math.max(output.level * 0.85, shapedEnv);
+      brFloat = Math.max(floorBr, Math.min(100, vibeCeiling * baseFrac * audioLift));
     } else if (subMode === 'flow') {
       if (isDynamic) {
-        this.dynamicPhaseMs += dtPhase;
+        this.dynamicPhaseMs += dtPhase * (0.35 + 0.65 * vibe);
         const sample = sampleCustomDynamicFrame(
           eff.dynColorsRgb,
           eff.dynStyle,
@@ -1135,11 +1159,13 @@ export class AudioEngine {
         colorFloat = sample.colorFloat;
       }
       const flowCurve = Math.max(0, Math.min(1, output.level)) ** 0.85;
-      brFloat = floorBr + (maxBr - floorBr) * flowCurve;
+      brFloat = floorBr + (vibeCeiling - floorBr) * flowCurve;
     } else {
-      // 'pulse': базовый цвет или активный эффект Динамики идёт, бит добавляет вспышку яркости
+      // 'pulse': точная вспышка в бит с высотой по vibeCeiling + тонкое фоновое дыхание
+      const breath = Math.max(0, Math.min(1, output.level)) * vibe * 0.14;
+      const drive = Math.min(1, Math.max(shapedEnv, breath));
       if (isDynamic) {
-        this.dynamicPhaseMs += dtPhase;
+        this.dynamicPhaseMs += dtPhase * (0.45 + 0.55 * vibe);
         const sample = sampleCustomDynamicFrame(
           eff.dynColorsRgb,
           eff.dynStyle,
@@ -1151,10 +1177,9 @@ export class AudioEngine {
         );
         colorFloat = sample.colorFloat;
         const baseMod = 0.45 + 0.55 * (sample.brightnessFloat / Math.max(1, maxBr));
-        brFloat = (floorBr + (maxBr - floorBr) * shapedEnv) * baseMod;
+        brFloat = (floorBr + (vibeCeiling - floorBr) * drive) * baseMod;
       } else {
-        const peak = Math.min(100, Math.max(maxBr, floorBr + 40));
-        brFloat = floorBr + (peak - floorBr) * shapedEnv;
+        brFloat = floorBr + (vibeCeiling - floorBr) * drive;
       }
     }
 
@@ -1173,7 +1198,7 @@ export class AudioEngine {
   }
 
   /** Публичный расчёт цели (используется в юнит-тестах) */
-  computeLedTarget(output: { level: number; envelope: number }): {
+  computeLedTarget(output: { level: number; envelope: number; vibeFactor?: number }): {
     activeColor: RgbColor;
     targetBrightness: number;
   } {

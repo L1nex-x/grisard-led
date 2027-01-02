@@ -11,6 +11,10 @@ interface ModalDialogProps {
   fixedHeight?: boolean;
   /** Если true, прокрутка управляется слоями внутри children (для GPU Drill-Down стека) */
   rawBody?: boolean;
+  /** Если true, содержимое остаётся смонтированным в закрытом <dialog> (display:none) для 0 мс повторного открытия и 0 Long Tasks при закрытии */
+  keepMounted?: boolean;
+  /** Вызывается сразу в начале закрытия <dialog>, позволяя мягко разгрузить скрытые подслои до завершения 180 мс анимации */
+  onBeforeClose?: () => void;
   children: ReactNode | (() => ReactNode);
 }
 
@@ -53,6 +57,8 @@ export function ModalDialog({
   instantBody = false,
   fixedHeight = false,
   rawBody = false,
+  keepMounted = false,
+  onBeforeClose,
   children,
 }: ModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -70,16 +76,18 @@ export function ModalDialog({
   }, []);
 
   const scheduleUnmount = useCallback(() => {
+    if (keepMounted) return;
     clearUnmountTimer();
     unmountTimerRef.current = window.setTimeout(() => {
       unmountTimerRef.current = null;
       setMounted(false);
-    }, 390);
-  }, [clearUnmountTimer]);
+    }, 480);
+  }, [clearUnmountTimer, keepMounted]);
 
   const requestClose = useCallback(() => {
     const dialog = dialogRef.current;
     if (!dialog?.open) return;
+    onBeforeClose?.();
 
     if (supportsTopLayerExit()) {
       dialog.close();
@@ -93,7 +101,7 @@ export function ModalDialog({
     if (animations.length === 0) {
       dialog.removeAttribute('data-closing');
       dialog.close();
-      setMounted(false);
+      if (!keepMounted) setMounted(false);
       return;
     }
     void Promise.race([
@@ -103,9 +111,9 @@ export function ModalDialog({
       if (!dialog.hasAttribute('data-closing')) return;
       dialog.removeAttribute('data-closing');
       if (dialog.open) dialog.close();
-      setMounted(false);
+      if (!keepMounted) setMounted(false);
     });
-  }, [scheduleUnmount]);
+  }, [scheduleUnmount, keepMounted, onBeforeClose]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -123,7 +131,7 @@ export function ModalDialog({
         () => {
           setMounted(true);
         },
-        instantBody ? 28 : 45,
+        instantBody ? 48 : 55,
       );
       return () => window.clearTimeout(mountTimer);
     }
@@ -145,8 +153,8 @@ export function ModalDialog({
       dialog.removeAttribute('data-closing');
       dialog.returnValue = '';
       scheduleUnmount();
-      // Развязываем React root re-render от нативного top-layer закрытия <dialog> (0 Long Tasks на Escape/backdrop)
-      window.setTimeout(onClose, 65);
+      // Развязываем React root re-render от поштучной разгрузки скрытых панелей и закрытия <dialog>
+      window.setTimeout(onClose, 165);
     };
 
     const handleCancel = (event: Event) => {
@@ -213,6 +221,7 @@ export function ModalDialog({
         className={`flex shrink-0 items-center justify-between gap-2.5 border-b border-line px-5 ${
           fixedHeight ? 'h-[62px]' : 'pt-2 pb-3.5'
         }`}
+        style={{ contain: 'layout style' }}
       >
         {headerLeft ? <div className="shrink-0">{headerLeft}</div> : null}
         <div className="min-w-0 flex-1">

@@ -42,6 +42,8 @@ export interface MusicTuningConfig {
   floor: number;
   /** Минимальный интервал между ударами (85..260 мс): меньше = частые, больше = только главные доли */
   cooldownMs: number;
+  /** Вайб громкости (0..100%, v1.9.0): 0 = всегда до 100%, 70 = сбалансированный живой вайб, 100 = макс. контраст тихо ↔ дроп */
+  vibeDepth: number;
 }
 
 export const DEFAULT_MUSIC_TUNING: MusicTuningConfig = {
@@ -49,6 +51,7 @@ export const DEFAULT_MUSIC_TUNING: MusicTuningConfig = {
   punch: 60,
   floor: 18,
   cooldownMs: 145,
+  vibeDepth: 70,
 };
 
 export interface MusicTuningPreset {
@@ -61,17 +64,17 @@ export const MUSIC_TUNING_PRESETS: readonly MusicTuningPreset[] = [
   {
     id: 'club-beat',
     label: 'Клуб / Бит',
-    tuning: { focus: 'beat', punch: 85, floor: 5, cooldownMs: 130 },
+    tuning: { focus: 'beat', punch: 85, floor: 5, cooldownMs: 130, vibeDepth: 85 },
   },
   {
     id: 'evening-chill',
     label: 'Вечер / Чилл',
-    tuning: { focus: 'balance', punch: 30, floor: 30, cooldownMs: 185 },
+    tuning: { focus: 'balance', punch: 30, floor: 30, cooldownMs: 185, vibeDepth: 65 },
   },
   {
     id: 'vocal',
     label: 'Голос',
-    tuning: { focus: 'voice', punch: 60, floor: 15, cooldownMs: 135 },
+    tuning: { focus: 'voice', punch: 60, floor: 15, cooldownMs: 135, vibeDepth: 55 },
   },
 ] as const;
 
@@ -164,6 +167,10 @@ export interface BeatDetectorOutput {
   threshold: number;
   /** Плавная огибающая атаки/спада бита, 0..1 */
   envelope: number;
+  /** Макро-громкость трека относительно долгоживущего пика дропа, 0..1 (v1.9.0) */
+  vibeEnergy: number;
+  /** Итоговый коэффициент Вайба [0.18..1.00] с учётом vibeDepth (управляет потолком яркости и скоростью) */
+  vibeFactor: number;
   /** Флаг срабатывания чёткого удара на текущем кадре */
   isBeat: boolean;
 }

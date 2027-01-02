@@ -12,14 +12,22 @@ export interface BeatDetectorConfig {
   backgroundWindowMs?: number;
   /** Резкость удара (0..100): задаёт скорость спада огибающей (400..95 мс) */
   punch?: number;
+  /** Вайб громкости (0..100%, по умолчанию 70): контраст между тихим куплетом и дропом */
+  vibeDepth?: number;
   /** Частотный акцент для processSpectrum */
   focus?: MusicFrequencyFocus;
 }
 
 const PAUSE_SILENCE_EPS = 0.04;
 const PAUSE_RESET_MS = 1500;
+const TRACK_END_RESET_MS = 5000;
 const PEAK_DECAY_MS = 4800;
 const VALLEY_RISE_MS = 3200;
+const TRACK_PEAK_DECAY_MS = 40_000;
+const MIN_LOUD_REFERENCE = 0.62;
+const MACRO_RMS_ATTACK_MS = 420;
+const MACRO_RMS_RELEASE_MS = 880;
+const FLUX_BG_WINDOW_MS = 650;
 
 function clampUnit(v: number): number {
   if (!Number.isFinite(v)) return 0;
@@ -33,14 +41,12 @@ export function punchToDecayMs(punch: number): number {
 }
 
 /**
- * Долгоиграющий самоадаптирующийся DSP-детектор бита Grisard LED v1.5.0:
- * — Авто-нормировка динамического диапазона (Rolling Peak 4.8 с + Rolling Valley 3.2 с) полностью
- *   устраняет «привыкание» на плотном сжатом басе (рэп/EDM): порог не уходит в насыщение даже
- *   спустя часы непрерывного воспроизведения;
- * — Быстрая реадаптация (1–2 с) при переходе от громкого дропа к тихому куплету и мгновенный
- *   подхват первого удара нового трека после паузы (> 1.5 с тишины);
- * — Полная защита от NaN/Infinity и скачков dt (clamp 4..100 мс);
- * — Регулируемые на лету: focus (Бит/Баланс/Голос/Спектр), punch (спад 95–400 мс), cooldownMs (85–260 мс).
+ * Двухконтурный DSP-детектор бита и «Вайба» трека «Ореол» v1.9.0 (1:1 с NativeBeatDetector.java):
+ * — Контур 1 (Макро-громкость / Вайб): сравнивает сглаженный RMS (`macroRms`, 0.4–0.9 с)
+ *   с долгоживущим пиком трека (`trackLoudPeak`, спад 40 с + абсолютный порог 0.62) ->
+ *   тихие куплеты и вступления светят мягко (<55%), а на дропах яркость раскрывается до 100%;
+ * — Контур 2 (Positive Spectral Flux Onset): ловит самый передний фронт удара бочки с минимальной
+ *   задержкой и нулём привыкания даже спустя часы на плотном сжатом басе (рэп/EDM).
  */
 export class BeatDetector {
   private readonly sampleRate: number;
@@ -56,6 +62,7 @@ export class BeatDetector {
 
   private cooldownMs: number;
   private punch: number;
+  private vibeDepth: number;
   private decayMs: number;
   private focus: MusicFrequencyFocus;
   private sensitivity = 62;
@@ -64,9 +71,12 @@ export class BeatDetector {
   private rollingPeak = 0.35;
   private rollingValley = 0.08;
   private backgroundNorm = 0.25;
+  private fluxBg = 0.04;
   private prevNorm = 0;
   private prevRaw = 0;
   private smoothedLevel = 0;
+  private macroRms = 0.2;
+  private trackLoudPeak = MIN_LOUD_REFERENCE;
   private envelope = 0;
   private silenceAccumMs = 0;
   private lastBeatAtMs = -Infinity;
@@ -78,6 +88,7 @@ export class BeatDetector {
     this.cooldownMs = this.clampCooldown(config.cooldownMs ?? 145);
     this.backgroundWindowMs = config.backgroundWindowMs ?? 1200;
     this.punch = Math.max(0, Math.min(100, config.punch ?? 60));
+    this.vibeDepth = Math.max(0, Math.min(100, config.vibeDepth ?? 70));
     this.decayMs = punchToDecayMs(this.punch);
     this.focus = config.focus ?? 'balance';
 
@@ -108,6 +119,11 @@ export class BeatDetector {
     this.decayMs = punchToDecayMs(this.punch);
   }
 
+  setVibeDepth(value: number): void {
+    if (!Number.isFinite(value)) return;
+    this.vibeDepth = Math.max(0, Math.min(100, Math.round(value)));
+  }
+
   setCooldownMs(value: number): void {
     this.cooldownMs = this.clampCooldown(value);
   }
@@ -124,18 +140,34 @@ export class BeatDetector {
     return this.cooldownMs;
   }
 
+  getVibeDepth(): number {
+    return this.vibeDepth;
+  }
+
   reset(): void {
     this.initialized = false;
     this.rollingPeak = 0.35;
     this.rollingValley = 0.08;
     this.backgroundNorm = 0.25;
+    this.fluxBg = 0.04;
     this.prevNorm = 0;
     this.prevRaw = 0;
     this.smoothedLevel = 0;
+    this.macroRms = 0.2;
+    this.trackLoudPeak = MIN_LOUD_REFERENCE;
     this.envelope = 0;
     this.silenceAccumMs = 0;
     this.lastBeatAtMs = -Infinity;
     this.lastFrameAtMs = null;
+  }
+
+  private computeVibeFromState(): { vibeEnergy: number; vibeFactor: number } {
+    const ref = Math.max(MIN_LOUD_REFERENCE, this.trackLoudPeak);
+    const vibeEnergy = clampUnit(this.macroRms / ref);
+    const vibeCurve = 0.18 + 0.82 * vibeEnergy ** 1.35;
+    const vd = this.vibeDepth / 100;
+    const vibeFactor = Math.max(0.18, Math.min(1.0, 1.0 - vd * (1.0 - vibeCurve)));
+    return { vibeEnergy, vibeFactor };
   }
 
   /**
@@ -191,21 +223,28 @@ export class BeatDetector {
     const energy = clampUnit(driveRaw);
     const broadband = clampUnit(broadbandRaw);
     const nowMs = Number.isFinite(nowMsRaw) ? nowMsRaw : (this.lastFrameAtMs ?? 0) + 16.67;
+    const loudSample = Math.max(broadband, energy * 0.88);
 
     if (!this.initialized) {
       this.initialized = true;
       this.rollingPeak = Math.max(0.24, energy);
       this.rollingValley = energy;
       this.backgroundNorm = 0.25;
+      this.fluxBg = 0.04;
       this.prevNorm = 0.25;
       this.prevRaw = energy;
-      this.smoothedLevel = Math.max(broadband, energy * 0.85);
+      this.smoothedLevel = loudSample;
+      this.macroRms = loudSample;
+      this.trackLoudPeak = Math.max(MIN_LOUD_REFERENCE, loudSample);
       this.lastFrameAtMs = nowMs;
+      const { vibeEnergy, vibeFactor } = this.computeVibeFromState();
       return {
         level: this.smoothedLevel,
         bassEnergy: energy,
         threshold: 0.45,
         envelope: 0,
+        vibeEnergy,
+        vibeFactor,
         isBeat: false,
       };
     }
@@ -214,7 +253,7 @@ export class BeatDetector {
     const dt = Number.isFinite(rawDt) ? Math.max(4, Math.min(100, rawDt)) : 16.67;
     this.lastFrameAtMs = nowMs;
 
-    // 1. Обработка тихой паузы между треками (> 1.5 с тишины -> плавный сброс пика для мгновенного старта нового трека)
+    // 1. Обработка тихой паузы между треками
     if (energy < PAUSE_SILENCE_EPS && broadband < PAUSE_SILENCE_EPS * 1.25) {
       this.silenceAccumMs += dt;
       if (this.silenceAccumMs >= PAUSE_RESET_MS) {
@@ -222,12 +261,32 @@ export class BeatDetector {
         this.rollingPeak += (0.24 - this.rollingPeak) * relaxAlpha;
         this.rollingValley += (energy - this.rollingValley) * relaxAlpha;
         this.backgroundNorm += (0.15 - this.backgroundNorm) * relaxAlpha;
+        this.fluxBg += (0.025 - this.fluxBg) * relaxAlpha;
+      }
+      if (this.silenceAccumMs >= TRACK_END_RESET_MS) {
+        const trackRelax = 1 - Math.exp(-dt / 1200);
+        this.trackLoudPeak += (MIN_LOUD_REFERENCE - this.trackLoudPeak) * trackRelax;
       }
     } else {
       this.silenceAccumMs = 0;
     }
 
-    // 2. Авто-нормировка динамического диапазона (Rolling Peak + Rolling Valley)
+    // 2. Контур 1 — Макро-громкость / Вайб трека (медленный спад trackLoudPeak = 40 сек!)
+    const macroTau = loudSample > this.macroRms ? MACRO_RMS_ATTACK_MS : MACRO_RMS_RELEASE_MS;
+    this.macroRms += (loudSample - this.macroRms) * (1 - Math.exp(-dt / macroTau));
+
+    if (loudSample > this.trackLoudPeak) {
+      this.trackLoudPeak += (loudSample - this.trackLoudPeak) * (1 - Math.exp(-dt / 140));
+    } else {
+      this.trackLoudPeak = Math.max(
+        MIN_LOUD_REFERENCE,
+        this.trackLoudPeak * Math.exp(-dt / TRACK_PEAK_DECAY_MS),
+      );
+    }
+
+    const { vibeEnergy, vibeFactor } = this.computeVibeFromState();
+
+    // 3. Авто-нормировка короткого динамического диапазона (Rolling Peak + Valley -> 0 привыкания!)
     if (energy > this.rollingPeak) {
       const attackAlpha = 1 - Math.exp(-dt / 95);
       this.rollingPeak += (energy - this.rollingPeak) * attackAlpha;
@@ -247,56 +306,74 @@ export class BeatDetector {
       this.rollingValley = this.rollingPeak;
     }
 
-    // Гарантируем здоровый динамический коридор даже на сверхсжатом треке (рэп/EDM)
     const span = Math.max(0.16, this.rollingPeak - this.rollingValley * 0.88);
     const normEnergy = clampUnit((energy - this.rollingValley * 0.65) / span);
 
-    // 3. Адаптивный порог в нормализованном пространстве (верхний потолок 0.86 — НИКОГДА не глохнет!)
+    // 4. Контур 2 — Positive Spectral Flux Onset (ловит самый передний фронт удара бочки!)
     const sensNorm = (this.sensitivity - 1) / 99;
-    const multiplier = 1.62 - sensNorm * 0.44; // 1.62 (низк. чувств.) .. 1.18 (выс. чувств.)
-    const minNormFloor = 0.36 - sensNorm * 0.16; // 0.36 .. 0.20
-    const minNormDelta = 0.12 - sensNorm * 0.065; // 0.12 .. 0.055
-    const minRawFlux = 0.022 - sensNorm * 0.013; // защищает от ровного шума любой громкости
-    const minAbsEnergy = 0.1 - sensNorm * 0.055; // защищает от тихого шума комнаты
+    const multiplier = 1.62 - sensNorm * 0.44;
+    const minNormFloor = 0.36 - sensNorm * 0.16;
+    const minNormDelta = 0.12 - sensNorm * 0.065;
+    const minRawFlux = 0.02 - sensNorm * 0.012;
+    const minAbsEnergy = 0.095 - sensNorm * 0.052;
 
     const normThreshold = Math.min(0.86, Math.max(minNormFloor, this.backgroundNorm * multiplier));
-    const normFlux = normEnergy - this.prevNorm;
-    const rawFlux = energy - this.prevRaw;
+    const posNormFlux = Math.max(0, normEnergy - this.prevNorm);
+    const posRawFlux = Math.max(0, energy - this.prevRaw);
     this.prevNorm = normEnergy;
     this.prevRaw = energy;
 
+    const fluxMult = 2.3 - sensNorm * 0.55;
+    const minFluxFloor = 0.068 - sensNorm * 0.036;
+    const fluxThreshold = Math.max(minFluxFloor, this.fluxBg * fluxMult);
+
     const cooldownPassed = nowMs - this.lastBeatAtMs >= this.cooldownMs;
-    const isBeat =
-      cooldownPassed &&
-      energy >= minAbsEnergy &&
-      rawFlux >= minRawFlux &&
-      normFlux >= minRawFlux * 1.1 &&
+    const fluxOnset =
+      posNormFlux >= fluxThreshold && normEnergy > this.backgroundNorm + minNormDelta * 0.62;
+    const energyOnset =
+      posNormFlux >= minRawFlux * 1.05 &&
       normEnergy > normThreshold &&
       normEnergy - this.backgroundNorm >= minNormDelta;
 
+    const isBeat =
+      cooldownPassed &&
+      energy >= minAbsEnergy &&
+      posRawFlux >= minRawFlux &&
+      (fluxOnset || energyOnset);
+
+    // На тихих частях трека спад вспышек автоматически становится мягче и бархатнее под вайб
+    const effectiveDecayMs = this.decayMs * (1 + (1 - vibeFactor) * 0.65);
+
     if (isBeat) {
       this.lastBeatAtMs = nowMs;
-      const punchBoost = Math.min(1, 0.8 + (normEnergy - normThreshold) * 1.1);
+      const fluxStrength = Math.min(0.28, posNormFlux * 0.55);
+      const punchBoost = Math.min(
+        1,
+        0.78 + Math.max(0, normEnergy - normThreshold) * 0.9 + fluxStrength,
+      );
       this.envelope = Math.max(this.envelope, punchBoost);
     } else {
-      this.envelope *= Math.exp(-dt / this.decayMs);
+      this.envelope *= Math.exp(-dt / effectiveDecayMs);
       if (this.envelope < 0.008) this.envelope = 0;
     }
 
-    // Обновление скользящего фона в нормализованном пространстве
+    // Обновление скользящего фона энергии и локального фона положительного потока
     const bgWindow = isBeat ? this.backgroundWindowMs * 1.55 : this.backgroundWindowMs;
-    const bgAlpha = 1 - Math.exp(-dt / bgWindow);
-    this.backgroundNorm += (normEnergy - this.backgroundNorm) * bgAlpha;
+    this.backgroundNorm += (normEnergy - this.backgroundNorm) * (1 - Math.exp(-dt / bgWindow));
 
-    // Общий уровень для режима «Поток» и Canvas-горизонта (тоже устойчив к громкости трека)
+    const fluxWin = isBeat ? FLUX_BG_WINDOW_MS * 1.7 : FLUX_BG_WINDOW_MS;
+    this.fluxBg += (posNormFlux - this.fluxBg) * (1 - Math.exp(-dt / fluxWin));
+
     const lvlAlpha = 1 - Math.exp(-dt / 90);
-    const targetLevel = Math.max(broadband, energy * 0.85);
-    this.smoothedLevel += (targetLevel - this.smoothedLevel) * lvlAlpha;
+    this.smoothedLevel += (loudSample - this.smoothedLevel) * lvlAlpha;
 
     // Защита всех полей состояния от NaN/Infinity
     if (!Number.isFinite(this.rollingPeak)) this.rollingPeak = 0.35;
     if (!Number.isFinite(this.rollingValley)) this.rollingValley = 0.08;
     if (!Number.isFinite(this.backgroundNorm)) this.backgroundNorm = 0.25;
+    if (!Number.isFinite(this.fluxBg)) this.fluxBg = 0.04;
+    if (!Number.isFinite(this.macroRms)) this.macroRms = 0.2;
+    if (!Number.isFinite(this.trackLoudPeak)) this.trackLoudPeak = MIN_LOUD_REFERENCE;
     if (!Number.isFinite(this.smoothedLevel)) this.smoothedLevel = 0;
     if (!Number.isFinite(this.envelope)) this.envelope = 0;
 
@@ -305,6 +382,8 @@ export class BeatDetector {
       bassEnergy: energy,
       threshold: clampUnit(normThreshold),
       envelope: clampUnit(this.envelope),
+      vibeEnergy,
+      vibeFactor,
       isBeat,
     };
   }

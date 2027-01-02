@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from 'react';
 import { customDynamicEngine, sampleCustomDynamicFrame } from '../ble/dynamicEngine';
 import type { DynamicTransitionStyle, SpectrumSubMode } from '../ble/types';
+import { isModalTransitionPaused } from '../design-system/ModalDialog';
 import { hexToRgb } from '../utils/colorMath';
 
 interface DynamicPreviewStripProps {
@@ -99,20 +100,21 @@ export const DynamicPreviewStrip = memo(function DynamicPreviewStrip({
         rafId = 0;
         return;
       }
-      if (lastDrawAt === 0 || now - lastDrawAt >= FRAME_MIN_INTERVAL_MS) {
+      if (
+        !isModalTransitionPaused() &&
+        (lastDrawAt === 0 || now - lastDrawAt >= FRAME_MIN_INTERVAL_MS)
+      ) {
         lastDrawAt = now;
         paint(Math.max(0, now - startedAt));
       }
       rafId = window.requestAnimationFrame(tick);
     };
 
-    let innerRaf = 0;
-    const outerRaf = window.requestAnimationFrame(() => {
-      innerRaf = window.requestAnimationFrame((t) => {
-        innerRaf = 0;
-        if (!document.hidden) tick(t);
-      });
-    });
+    const startTimer = window.setTimeout(() => {
+      if (!document.hidden) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    }, 190);
 
     const onVisibility = () => {
       if (document.hidden && rafId) {
@@ -125,8 +127,7 @@ export const DynamicPreviewStrip = memo(function DynamicPreviewStrip({
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
-      window.cancelAnimationFrame(outerRaf);
-      if (innerRaf) window.cancelAnimationFrame(innerRaf);
+      window.clearTimeout(startTimer);
       if (rafId) window.cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
     };

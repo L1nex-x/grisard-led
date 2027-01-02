@@ -2,6 +2,7 @@ import { Minus, Plus, Power } from 'lucide-react';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { hueToWarpedAngle, SPECTRUM_POLE_ANGLES, warpedAngleToHue } from '../ble/ledCalibration';
 import type { RgbColor, StripMode } from '../ble/types';
+import type { ArcStyle } from '../storage/storage';
 import {
   describeKelvin,
   describeRgbColor,
@@ -115,6 +116,8 @@ interface LightStageProps {
   brightness: number;
   power: boolean;
   mode: StripMode;
+  arcStyle?: ArcStyle;
+  showColorCode?: boolean;
   fullSpectrumActive?: boolean;
   activeModeLabel?: string | null;
   overrideTitle?: string | null;
@@ -128,6 +131,7 @@ interface LightStageProps {
   onPoleCross?: () => void;
   onDragBrightness: (value: number) => void;
   onCommitBrightness: (value: number) => void;
+  onStepBrightness?: (value: number) => void;
   onTogglePower: () => void;
 }
 
@@ -202,6 +206,8 @@ export const LightStage = memo(function LightStage({
   brightness,
   power,
   mode,
+  arcStyle = 'classic',
+  showColorCode = false,
   fullSpectrumActive = false,
   activeModeLabel = null,
   overrideTitle = null,
@@ -215,6 +221,7 @@ export const LightStage = memo(function LightStage({
   onPoleCross,
   onDragBrightness,
   onCommitBrightness,
+  onStepBrightness,
   onTogglePower,
 }: LightStageProps) {
   const [surfaceMode, setSurfaceMode] = useState<WheelSurfaceMode>('spectrum');
@@ -223,6 +230,7 @@ export const LightStage = memo(function LightStage({
   const wheelElRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const colorCodeRef = useRef<HTMLParagraphElement | null>(null);
 
   const arcActiveRef = useRef<SVGPathElement | null>(null);
   const arcKnobRef = useRef<HTMLDivElement | null>(null);
@@ -258,6 +266,7 @@ export const LightStage = memo(function LightStage({
   const holdDelayTimerRef = useRef<number | null>(null);
   const holdRepeatTimerRef = useRef<number | null>(null);
   const holdActiveRef = useRef<boolean>(false);
+  const holdRepeatedRef = useRef<boolean>(false);
 
   const powerRef = useRef(power);
   powerRef.current = power;
@@ -307,6 +316,11 @@ export const LightStage = memo(function LightStage({
           liveKelvinRef.current,
           surfaceModeRef.current,
         );
+      }
+
+      if (colorCodeRef.current) {
+        const c = liveColorRef.current;
+        colorCodeRef.current.textContent = `${hex.toUpperCase()} · ${c.r}, ${c.g}, ${c.b}`;
       }
     },
     [getStatusTitle],
@@ -402,13 +416,19 @@ export const LightStage = memo(function LightStage({
         holdRepeatTimerRef.current = null;
       }
       if (holdActiveRef.current) {
+        const wasRepeated = holdRepeatedRef.current;
         holdActiveRef.current = false;
+        holdRepeatedRef.current = false;
         if (commitIfActive) {
-          onCommitBrightness(brightnessRef.current);
+          if (!wasRepeated && onStepBrightness) {
+            onStepBrightness(brightnessRef.current);
+          } else {
+            onCommitBrightness(brightnessRef.current);
+          }
         }
       }
     },
-    [onCommitBrightness],
+    [onCommitBrightness, onStepBrightness],
   );
 
   useEffect(() => {
@@ -584,7 +604,6 @@ export const LightStage = memo(function LightStage({
     const next = brightnessFromArcPoint(e.clientX, e.clientY);
     brightnessRef.current = next;
     scheduleArcSync();
-    onDragBrightness(next);
   };
 
   const handleArcMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -616,7 +635,11 @@ export const LightStage = memo(function LightStage({
 
     brightnessRef.current = next;
     syncArcDom(wasTap);
-    onCommitBrightness(next);
+    if (wasTap && onStepBrightness) {
+      onStepBrightness(next);
+    } else {
+      onCommitBrightness(next);
+    }
   };
 
   const handleArcKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -630,7 +653,8 @@ export const LightStage = memo(function LightStage({
     const next = Math.max(1, Math.min(100, brightnessRef.current + delta));
     brightnessRef.current = next;
     syncArcDom(true);
-    onCommitBrightness(next);
+    if (onStepBrightness) onStepBrightness(next);
+    else onCommitBrightness(next);
   };
 
   // ==================== ВКЛАДКИ СПЕКТР / БЕЛЫЙ СВЕТ / ВЕСЬ RGB И БЫСТРАЯ ЯРКОСТЬ ====================
@@ -657,14 +681,15 @@ export const LightStage = memo(function LightStage({
     }
   };
 
-  const stepBrightnessOnce = (delta: number, isFinal: boolean) => {
+  const stepBrightnessOnce = (delta: number, isFinal: boolean, sendDrag = true) => {
     const next = Math.max(1, Math.min(100, brightnessRef.current + delta));
     if (next === brightnessRef.current && !isFinal) return;
     brightnessRef.current = next;
     syncArcDom(isFinal);
     if (isFinal) {
-      onCommitBrightness(next);
-    } else {
+      if (onStepBrightness) onStepBrightness(next);
+      else onCommitBrightness(next);
+    } else if (sendDrag) {
       onDragBrightness(next);
     }
   };
@@ -674,11 +699,15 @@ export const LightStage = memo(function LightStage({
     stopBrightnessHold(false);
     onPoleCross?.();
     holdActiveRef.current = true;
-    stepBrightnessOnce(delta, false);
+    holdRepeatedRef.current = false;
+    // Для одиночного тапа откладываем отправку до pointerUp -> сработает плавный 480 мс морфинг
+    stepBrightnessOnce(delta, false, false);
     holdDelayTimerRef.current = window.setTimeout(() => {
       holdDelayTimerRef.current = null;
+      holdRepeatedRef.current = true;
+      onDragBrightness(brightnessRef.current);
       holdRepeatTimerRef.current = window.setInterval(() => {
-        stepBrightnessOnce(delta, false);
+        stepBrightnessOnce(delta, false, true);
       }, 115);
     }, 320);
   };
@@ -689,7 +718,8 @@ export const LightStage = memo(function LightStage({
     onPoleCross?.();
     brightnessRef.current = next;
     syncArcDom(true);
-    onCommitBrightness(next);
+    if (onStepBrightness) onStepBrightness(next);
+    else onCommitBrightness(next);
   };
 
   const initialRatio = Math.max(0, Math.min(1, (brightness - 1) / 99));
@@ -710,6 +740,9 @@ export const LightStage = memo(function LightStage({
 
   const stageScale = compact ? 0.9 : 1;
   const stageSlotHeight = compact ? Math.round(STAGE_H * stageScale) : STAGE_H;
+  const arcStrokeWidth = arcStyle === 'slim' ? 6 : arcStyle === 'bold' ? 12 : 9;
+  const arcKnobPx = arcStyle === 'slim' ? 18 : arcStyle === 'bold' ? 25 : 22;
+  const arcKnobBorderPx = arcStyle === 'slim' ? 2.5 : arcStyle === 'bold' ? 4 : 3.5;
 
   return (
     <section
@@ -717,7 +750,7 @@ export const LightStage = memo(function LightStage({
       className={`flex w-full shrink-0 flex-col items-center px-4 ${compact ? 'pt-0.5 pb-0.5' : 'pt-1 pb-1'}`}
       style={{ contain: 'layout style' }}
     >
-      {/* 1. Центрированный живой заголовок оттенка (160 оттенков OKLab) + 3 вкладки с акцентной точкой */}
+      {/* 1. Центрированный живой заголовок оттенка (160 оттенков OKLab) + опциональный HEX/RGB + 3 вкладки */}
       <div
         className={`flex w-full flex-col items-center text-center ${compact ? 'gap-0.5' : 'gap-1.5'}`}
       >
@@ -735,6 +768,15 @@ export const LightStage = memo(function LightStage({
             {getStatusTitle(color, rgbToKelvinApprox(color), surfaceMode)}
           </h1>
         </div>
+        {showColorCode ? (
+          <p
+            ref={colorCodeRef}
+            data-testid="active-color-code"
+            className="tabular-nums -mt-1 text-[11.5px] leading-tight font-medium tracking-[0.02em] text-ink-muted"
+          >
+            {`${rgbToHex(color).toUpperCase()} · ${color.r}, ${color.g}, ${color.b}`}
+          </p>
+        ) : null}
 
         <div
           role="tablist"
@@ -847,6 +889,7 @@ export const LightStage = memo(function LightStage({
           <div
             ref={arcHitRef}
             data-testid="brightness-slider"
+            data-arc-style={arcStyle}
             role="slider"
             tabIndex={0}
             aria-label="Яркость ленты"
@@ -872,7 +915,7 @@ export const LightStage = memo(function LightStage({
                 d={FULL_ARC_PATH}
                 fill="none"
                 stroke="var(--border-strong)"
-                strokeWidth="9"
+                strokeWidth={arcStrokeWidth}
                 strokeLinecap="round"
               />
               <path
@@ -880,7 +923,7 @@ export const LightStage = memo(function LightStage({
                 d={FULL_ARC_PATH}
                 fill="none"
                 stroke="var(--accent)"
-                strokeWidth="9"
+                strokeWidth={arcStrokeWidth}
                 strokeLinecap="round"
                 strokeDasharray={ARC_CIRCUMFERENCE.toFixed(2)}
                 strokeDashoffset={initialDashOffset.toFixed(2)}
@@ -891,8 +934,12 @@ export const LightStage = memo(function LightStage({
             <div
               ref={arcKnobRef}
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-0 h-[22px] w-[22px] rounded-full border-[3.5px] border-accent bg-surface will-change-transform"
+              className="pointer-events-none absolute top-0 left-0 rounded-full border-accent bg-surface will-change-transform"
               style={{
+                width: `${arcKnobPx}px`,
+                height: `${arcKnobPx}px`,
+                borderWidth: `${arcKnobBorderPx}px`,
+                borderStyle: 'solid',
                 transform: `translate3d(${initKx.toFixed(1)}px, ${initKy.toFixed(1)}px, 0) translate(-50%, -50%)`,
                 transitionProperty: 'transform',
                 transitionDuration: '0ms',

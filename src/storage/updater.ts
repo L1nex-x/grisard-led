@@ -1,14 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorUpdater } from '@capgo/capacitor-updater';
 
-export const APP_VERSION = '1.8.5';
+export const APP_VERSION = '1.9.0';
 /**
- * Нативная схема Android v1.8.5 («Ореол» — чистый красный без малиновой засветки (G=0, B=0),
- * точный красно-алый без оранжевого оттенка при сочном Морковном/Вишнёвом/Кармине,
- * намертво закреплённый нижний док на любых Android-экранах и защита ползунков от случайного сбивания).
- * Для обновления с 1.8.4 -> 1.8.5 требуется установка подписанного APK; веб-релизы 1.8.5+ придут по OTA.
+ * Нативная схема Android v1.9.0 («Ореол» — непрерывный Continuous State Morpher в JS и Java
+ * с S-кривой smootherstep и режимом «Шёлк», двухконтурный Вайб громкости + быстрый Onset-детектор
+ * в Музыке на 50 Гц, неубиваемое сохранение темпа и режима Динамики при обрывах BLE,
+ * а также 6 тем оформления и расширенная персонализация приложения).
+ * Для обновления с 1.8.5 -> 1.9.0 требуется установка подписанного APK; веб-релизы 1.9.0+ придут по OTA.
  */
-export const NATIVE_SCHEMA_VERSION = '1.8.5';
+export const NATIVE_SCHEMA_VERSION = '1.9.0';
 
 /** Прямой канал OTA на GitHub Pages (HTTP 200 без 302-редиректов и без rate-limit GitHub API) */
 export const OTA_MANIFEST_URL = 'https://l1nex-x.github.io/grisard-led/ota/manifest.json';

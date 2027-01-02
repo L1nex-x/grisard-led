@@ -52,7 +52,8 @@ function tuningEquals(a: MusicTuningConfig, b: MusicTuningConfig): boolean {
     a.focus === b.focus &&
     a.punch === b.punch &&
     a.floor === b.floor &&
-    a.cooldownMs === b.cooldownMs
+    a.cooldownMs === b.cooldownMs &&
+    a.vibeDepth === b.vibeDepth
   );
 }
 
@@ -311,12 +312,33 @@ export const MusicTuningSheet = memo(function MusicTuningSheet({
             </>
           ) : null}
 
-          {/* 3. Прецизионные параметры: Резкость, Пауза, Плотность бита (волна 2) */}
+          {/* 3. Прецизионные параметры: Вайб громкости, Резкость, Пауза, Плотность бита (волна 2) */}
           {mountStage >= 2 ? (
             <section
               className="space-y-4 border-t border-line pt-4"
               style={{ contain: 'layout style' }}
             >
+              <div className="space-y-1">
+                <PrecisionSlider
+                  label="Вайб громкости"
+                  value={tuning.vibeDepth}
+                  min={0}
+                  max={100}
+                  step={5}
+                  unit="%"
+                  formatValue={(v) =>
+                    v === 0 ? '0% · всегда 100%' : v >= 95 ? `${v}% · макс.` : `${v}%`
+                  }
+                  testId="tuning-vibe-slider"
+                  onDrag={(val) => onLiveChange({ vibeDepth: val })}
+                  onCommit={(val) => onCommitChange({ vibeDepth: val })}
+                />
+                <div className="flex justify-between text-[12px] text-ink-subtle">
+                  <span>Одинаково ярко</span>
+                  <span>Тихий куплет ↔ Дроп</span>
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <PrecisionSlider
                   label="Резкость удара"

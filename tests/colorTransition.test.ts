@@ -6,14 +6,25 @@ import {
   getTransitionDurationMs,
   interpolateOklabRgb,
   sampleOklabCatmullRomFloat,
+  smootherstep,
 } from '../src/ble/colorTransition';
 import type { RgbColor } from '../src/ble/types';
 
-// 1. Базовая математика OKLab-интерполяции, кривых и замкнутого Catmull-Rom сплайна
+// 1. Базовая математика OKLab-интерполяции, кривых smootherstep и замкнутого Catmull-Rom сплайна
 {
+  assert.equal(getTransitionDurationMs('silk', 'color'), 950);
+  assert.equal(getTransitionDurationMs('silk', 'brightness'), 480);
+  assert.equal(getTransitionDurationMs('silk', 'power-on'), 800);
+  assert.equal(getTransitionDurationMs('silk', 'power-off'), 1000);
   assert.equal(getTransitionDurationMs('smooth'), 600);
-  assert.equal(getTransitionDurationMs('fast'), 240);
+  assert.equal(getTransitionDurationMs('fast'), 220);
   assert.equal(getTransitionDurationMs('instant'), 0);
+
+  assert.equal(smootherstep(0), 0);
+  assert.equal(smootherstep(0.5), 0.5);
+  assert.equal(smootherstep(1), 1);
+  assert.ok(smootherstep(0.02) < 0.0001, 'smootherstep must have zero derivative at start');
+  assert.ok(1 - smootherstep(0.98) < 0.0001, 'smootherstep must have zero derivative at end');
 
   assert.equal(easeOutCubic(0), 0);
   assert.equal(easeOutCubic(1), 1);
@@ -122,4 +133,39 @@ import type { RgbColor } from '../src/ble/types';
   assert.equal(completed, true);
 }
 
-console.log('✓ Color transition engine tests passed (OKLab crossfade, interrupt/snap, instant)');
+// 5. Continuous State Morpher v1.9.0: старт строго от trackLiveOutput (float) + нулевой рывок на первом кадре
+{
+  const engine = new ColorTransitionEngine();
+  engine.trackLiveOutput({ r: 40.4, g: 210.6, b: 155.2 }, 66.5);
+  const st = engine.getCurrentFloatState();
+  assert.ok(Math.abs(st.colorFloat.g - 210.6) < 0.01);
+  assert.ok(Math.abs(st.brightnessFloat - 66.5) < 0.01);
+
+  const frames: Array<{ color: RgbColor; brightness: number; isFinal: boolean }> = [];
+  engine.transitionTo({ r: 255, g: 40, b: 10 }, 95, 240, {
+    onFrame: (f) => frames.push(f),
+  });
+  await new Promise((r) => setTimeout(r, 320));
+  assert.ok(frames.length >= 6, `Expected >= 6 silk 33Hz frames, got ${frames.length}`);
+
+  // Первый кадр не должен резко прыгать от исходного trackLiveOutput
+  const firstJump = Math.max(
+    Math.abs(frames[0].color.r - 40),
+    Math.abs(frames[0].color.g - 211),
+    Math.abs(frames[0].color.b - 155),
+  );
+  assert.ok(
+    firstJump <= 35,
+    `First frame of smootherstep transition must start smoothly from live output (jump=${firstJump})`,
+  );
+
+  // Финальный кадр точный
+  const last = frames[frames.length - 1];
+  assert.equal(last.isFinal, true);
+  assert.deepEqual(last.color, { r: 255, g: 40, b: 10 });
+  assert.equal(last.brightness, 95);
+}
+
+console.log(
+  '✓ Color transition engine tests passed (OKLab smootherstep silk, live tracking, interrupt/snap, instant)',
+);

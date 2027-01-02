@@ -19,6 +19,12 @@ public final class LedProtocolCodec {
         return Math.max(min, Math.min(max, (int) Math.round(v)));
     }
 
+    /** Ультра-гладкая C²-кривая smootherstep (1-к-1 с colorTransition.ts): нулевая скорость и ускорение на краях */
+    public static double smootherstep(double t) {
+        double u = Math.max(0.0, Math.min(1.0, t));
+        return u * u * u * (u * (6.0 * u - 15.0) + 10.0);
+    }
+
     public static int[] parseHexRgb(String hex) {
         if (hex == null) return new int[] { 245, 146, 64 };
         String clean = hex.trim().replace("#", "");

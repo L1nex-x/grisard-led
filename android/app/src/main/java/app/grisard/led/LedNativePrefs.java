@@ -30,6 +30,9 @@ public final class LedNativePrefs {
     private static final String KEY_TURN_ON_FLOOR_G = "turn_on_floor_g";
     private static final String KEY_TURN_ON_FLOOR_B = "turn_on_floor_b";
     private static final String KEY_MUSIC_BACKDROP_JSON = "music_backdrop_json";
+    private static final String KEY_DYNAMIC_STATE_JSON = "dynamic_state_json";
+    private static final String KEY_ACTIVE_ENGINE_MODE = "active_engine_mode";
+    private static final String KEY_CUSTOM_STRIP_NAME = "custom_strip_name";
     private static final String KEY_POWER = "power";
     private static final String KEY_COLOR_R = "color_r";
     private static final String KEY_COLOR_G = "color_g";
@@ -140,6 +143,32 @@ public final class LedNativePrefs {
 
     public static String getMusicBackdropJson(Context ctx) {
         return prefs(ctx).getString(KEY_MUSIC_BACKDROP_JSON, "");
+    }
+
+    public static void saveDynamicStateJson(Context ctx, String json) {
+        prefs(ctx).edit().putString(KEY_DYNAMIC_STATE_JSON, json != null ? json : "").apply();
+    }
+
+    public static String getDynamicStateJson(Context ctx) {
+        return prefs(ctx).getString(KEY_DYNAMIC_STATE_JSON, "");
+    }
+
+    public static void saveActiveEngineMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString(KEY_ACTIVE_ENGINE_MODE, mode != null ? mode : "none").apply();
+    }
+
+    public static String getActiveEngineMode(Context ctx) {
+        return prefs(ctx).getString(KEY_ACTIVE_ENGINE_MODE, "none");
+    }
+
+    public static void saveCustomStripName(Context ctx, @Nullable String name) {
+        String clean = name != null ? name.trim() : "";
+        if (clean.length() > 28) clean = clean.substring(0, 28);
+        prefs(ctx).edit().putString(KEY_CUSTOM_STRIP_NAME, clean).apply();
+    }
+
+    public static String getCustomStripName(Context ctx) {
+        return prefs(ctx).getString(KEY_CUSTOM_STRIP_NAME, "");
     }
 
     public static void saveConfig(

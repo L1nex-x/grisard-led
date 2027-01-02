@@ -16,18 +16,44 @@ export interface TransitionCallbacks {
   onComplete?: () => void;
 }
 
-/** Высокочастотный шаг переходов (~31 Гц) для «жидкой» плавности без видимых рывков */
-const STEP_MS = 32;
+export type TransitionKind = 'color' | 'brightness' | 'power-on' | 'power-off';
 
-export function getTransitionDurationMs(speed: TransitionSpeedMode): number {
-  switch (speed) {
-    case 'instant':
-      return 0;
-    case 'fast':
-      return 240;
-    case 'smooth':
-      return 600;
+/** Высокочастотный шаг переходов (~33 Гц) для «жидкой» плавности без видимых рывков */
+const STEP_MS = 30;
+
+export function getTransitionDurationMs(
+  speed: TransitionSpeedMode,
+  kind: TransitionKind = 'color',
+): number {
+  if (speed === 'instant') return 0;
+  if (speed === 'fast') {
+    if (kind === 'brightness') return 150;
+    if (kind === 'power-on') return 240;
+    if (kind === 'power-off') return 260;
+    return 220;
   }
+  if (speed === 'smooth') {
+    if (kind === 'brightness') return 320;
+    if (kind === 'power-on') return 520;
+    if (kind === 'power-off') return 620;
+    return 600;
+  }
+  // 'silk' (по умолчанию в v1.9.0): бархатные переливы с нулевой производной на краях
+  if (kind === 'brightness') return 480;
+  if (kind === 'power-on') return 800;
+  if (kind === 'power-off') return 1000;
+  return 950;
+}
+
+/**
+ * Ультра-гладкая C²-кривая Кена Перлина (smootherstep):
+ *   f(t) = t³ · (t · (6t − 15) + 10)
+ * — Нулевая скорость и нулевое ускорение на старте (t=0) и финише (t=1):
+ *   полностью убирает микрорывок при начале и завершении смены оттенка или яркости!
+ */
+export function smootherstep(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return u * u * u * (u * (6 * u - 15) + 10);
 }
 
 function srgbToLin(v255: number): number {
@@ -149,9 +175,10 @@ export function easeInOutCubic(t: number): number {
 }
 
 /**
- * Движок «жидких» программных переходов цвета и яркости по BLE v1.7.0:
- * — 31 Гц OKLab-интерполяция с дробной точностью до финального байта;
- * — Быстрый перехват с текущей промежуточной точки при новом тапе или драге пальца.
+ * Движок «жидких» программных переходов цвета и яркости по BLE v1.9.0 (Continuous State Morpher):
+ * — Всегда хранит точный вещественный вектор последнего вывода `currentColor` + `currentBrightness`;
+ * — ~33 Гц OKLab-интерполяция по C²-кривой `smootherstep(t)` без рывков на старте и финише;
+ * — Быстрый бесшовный перехват с текущей промежуточной точки при новом тапе, драге или смене режима.
  */
 export class ColorTransitionEngine {
   private currentColor: FloatRgb = { r: 235, g: 132, b: 52 };
@@ -175,7 +202,20 @@ export class ColorTransitionEngine {
     };
   }
 
-  snap(color: RgbColor, brightness: number): void {
+  getCurrentFloatState(): { colorFloat: FloatRgb; brightnessFloat: number } {
+    return {
+      colorFloat: { ...this.currentColor },
+      brightnessFloat: this.currentBrightness,
+    };
+  }
+
+  /** Фиксирует последний фактически отправленный поток (Динамика, Музыка, драг) без отмены логики снаружи */
+  trackLiveOutput(colorFloat: FloatRgb, brightnessFloat: number): void {
+    this.currentColor = { r: colorFloat.r, g: colorFloat.g, b: colorFloat.b };
+    this.currentBrightness = Math.max(0, Math.min(100, brightnessFloat));
+  }
+
+  snap(color: FloatRgb, brightness: number): void {
     this.cancel();
     this.currentColor = { r: color.r, g: color.g, b: color.b };
     this.currentBrightness = Math.max(0, Math.min(100, brightness));
@@ -194,7 +234,7 @@ export class ColorTransitionEngine {
   }
 
   transitionTo(
-    targetColor: RgbColor,
+    targetColor: FloatRgb,
     targetBrightness: number,
     durationMs: number,
     callbacks: TransitionCallbacks,
@@ -218,7 +258,7 @@ export class ColorTransitionEngine {
     );
     const brDelta = Math.abs(endBr - startBr);
 
-    if (durationMs <= 0 || (colorDelta <= 1.5 && brDelta <= 0.5)) {
+    if (durationMs <= 0 || (colorDelta <= 1.2 && brDelta <= 0.4)) {
       this.currentColor = { ...endColor };
       this.currentBrightness = endBr;
       callbacks.onFrame({
@@ -234,12 +274,12 @@ export class ColorTransitionEngine {
 
     const startedAt = this.nowFn();
     this.onCompleteCb = callbacks.onComplete ?? null;
-    const useSmoothS = durationMs >= 450;
+    const useSmootherstep = durationMs >= 140;
 
     const tick = () => {
       const elapsed = this.nowFn() - startedAt;
       const rawT = Math.min(1, Math.max(0, elapsed / durationMs));
-      const eased = useSmoothS ? easeInOutCubic(rawT) : easeOutCubic(rawT);
+      const eased = useSmootherstep ? smootherstep(rawT) : easeOutCubic(rawT);
 
       const frameFloat =
         rawT >= 1 ? { ...endColor } : interpolateOklabFloat(startColor, endColor, eased);

@@ -1,5 +1,13 @@
 import { App as CapApp } from '@capacitor/app';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { audioEngine } from './audio/AudioEngine';
 import type {
   AudioSourceKind,
@@ -54,13 +62,27 @@ import { TopBar } from './components/TopBar';
 import { UpdateSheet } from './components/UpdateSheet';
 import { findMatchingScene, type ScenePreset } from './data/scenes';
 import {
+  type AppAccentMode,
+  type AppThemeId,
+  type ArcStyle,
+  type DomeIntensity,
+  type HapticLevel,
+  isLightThemeId,
   loadPersistedState,
   type PersistedAppState,
   type RoomMoment,
+  type StartTabPref,
   savePersistedState,
+  themeIdToBaseTheme,
 } from './storage/storage';
 import { APP_VERSION, type AppUpdateInfo, checkForAppUpdate } from './storage/updater';
-import { applyRootThemeAndAccent, describeRgbColor, hexToRgb, rgbToHex } from './utils/colorMath';
+import {
+  applyRootThemeAndAccent,
+  describeRgbColor,
+  hexToRgb,
+  rgbToHex,
+  THEME_PALETTES,
+} from './utils/colorMath';
 import {
   isNativeAndroid,
   registerAndroidBackHandler,
@@ -105,6 +127,9 @@ export default function App() {
   );
 
   const [dockTab, setDockTab] = useState<DockTab>(() => {
+    if (state.startTab !== 'last') {
+      return state.startTab;
+    }
     if (state.mode === 'music') return 'music';
     if (
       state.mode === 'custom-dynamic' ||
@@ -115,8 +140,38 @@ export default function App() {
     ) {
       return 'dynamic';
     }
-    return 'light';
+    return state.lastDockTab ?? 'light';
   });
+  // Разводим смену шапки/масштаба LightStage и раскрытие контента новой вкладки на 2 кадра (0 Long Tasks на 4× CPU)
+  const [panelTab, setPanelTab] = useState<DockTab>(dockTab);
+  const panelTabTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (panelTab === dockTab) return;
+    if (panelTabTimerRef.current !== null) {
+      window.clearTimeout(panelTabTimerRef.current);
+    }
+    panelTabTimerRef.current = window.setTimeout(() => {
+      panelTabTimerRef.current = null;
+      startTransition(() => setPanelTab(dockTab));
+    }, 36);
+    return () => {
+      if (panelTabTimerRef.current !== null) {
+        window.clearTimeout(panelTabTimerRef.current);
+        panelTabTimerRef.current = null;
+      }
+    };
+  }, [dockTab, panelTab]);
+
+  const lastNonOledThemeRef = useRef<AppThemeId>(
+    state.themeId === 'oled' ? 'obsidian' : state.themeId,
+  );
+  const lastDarkThemeRef = useRef<AppThemeId>(
+    !isLightThemeId(state.themeId) && state.themeId !== 'oled' ? state.themeId : 'obsidian',
+  );
+  const lastLightThemeRef = useRef<AppThemeId>(
+    isLightThemeId(state.themeId) ? state.themeId : 'ceramic',
+  );
 
   const lastHardwareModeRef = useRef<StripMode>(
     state.mode === 'smooth' ||
@@ -200,7 +255,7 @@ export default function App() {
     };
   }, []);
 
-  // Синхронизация конфигурации BLE-движка (включая профиль плавности потока v1.7.0)
+  // Синхронизация конфигурации BLE-движка (включая профиль плавности потока и имя ленты v1.9.0)
   useEffect(() => {
     bleManager.setConfig({
       channelOrder: state.channelOrder,
@@ -208,6 +263,7 @@ export default function App() {
       calibration: state.calibration,
       transitionSpeed: state.transitionSpeed,
       streamSmoothness: state.streamSmoothness,
+      customStripName: state.customStripName,
     });
   }, [
     state.channelOrder,
@@ -215,6 +271,7 @@ export default function App() {
     state.calibration,
     state.transitionSpeed,
     state.streamSmoothness,
+    state.customStripName,
   ]);
 
   useEffect(() => {
@@ -359,12 +416,12 @@ export default function App() {
     }
   }, [state.mode, state.power, state.musicSource, ble.isDemo]);
 
-  // Жизненный цикл кастомной Динамики (запуск через 75 мс после отрисовки вкладки -> 0 Long Tasks на 4× CPU)
+  // Жизненный цикл кастомной Динамики (запуск через 125 мс после отрисовки вкладки -> 0 Long Tasks на 4× CPU)
   useEffect(() => {
     if (state.mode === 'custom-dynamic' && state.power) {
       const startTimer = window.setTimeout(() => {
         customDynamicEngine.start();
-      }, 75);
+      }, 125);
       return () => {
         window.clearTimeout(startTimer);
         customDynamicEngine.stop();
@@ -491,26 +548,58 @@ export default function App() {
     };
   }, [circadianSession, state.mode, state.power, ble.isDemo, showToast]);
 
-  // Синхронизация тем, OKLab-акцента и статус-бара (отложена при открытой шторке настроек -> 0 Style Recalc Long Tasks)
+  // Синхронизация тем, акцента и купола: при смене персонализации обновляем сразу (даже при открытой шторке)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      applyRootThemeAndAccent(
+        stateRef.current.theme,
+        stateRef.current.color,
+        stateRef.current.power,
+        stateRef.current.oledNightMode,
+        {
+          themeId: state.themeId,
+          accentMode: state.accentMode,
+          domeIntensity: state.domeIntensity,
+        },
+      );
+      void syncNativeStatusBar(state.theme, state.oledNightMode, state.themeId);
+    }, 36);
+    return () => window.clearTimeout(timer);
+  }, [state.theme, state.oledNightMode, state.themeId, state.accentMode, state.domeIntensity]);
+
+  // Синхронизация живого OKLab-акцента при изменении цвета/питания (пауза пока открыта шторка настроек -> 0 Long Tasks)
   useEffect(() => {
     if (deviceSheetOpen) return;
     const timer = window.setTimeout(() => {
-      applyRootThemeAndAccent(state.theme, state.color, state.power, state.oledNightMode);
-      void syncNativeStatusBar(state.theme, state.oledNightMode);
+      applyRootThemeAndAccent(state.theme, state.color, state.power, state.oledNightMode, {
+        themeId: state.themeId,
+        accentMode: state.accentMode,
+        domeIntensity: state.domeIntensity,
+      });
     }, 48);
     return () => window.clearTimeout(timer);
-  }, [state.theme, state.oledNightMode, state.color, state.power, deviceSheetOpen]);
+  }, [
+    state.color,
+    state.power,
+    state.theme,
+    state.oledNightMode,
+    state.themeId,
+    state.accentMode,
+    state.domeIntensity,
+    deviceSheetOpen,
+  ]);
 
-  // Сохранение в localStorage
+  // Сохранение в localStorage (учитывает актуальную последнюю вкладку дока без лишнего setState)
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      savePersistedState(state);
+      savePersistedState({ ...state, lastDockTab: dockTabRef.current });
     }, 180);
     return () => window.clearTimeout(timer);
   }, [state]);
 
   useEffect(() => {
-    const flushState = () => savePersistedState(stateRef.current);
+    const flushState = () =>
+      savePersistedState({ ...stateRef.current, lastDockTab: dockTabRef.current });
     window.addEventListener('pagehide', flushState);
     return () => window.removeEventListener('pagehide', flushState);
   }, []);
@@ -641,7 +730,7 @@ export default function App() {
           setCircadianSession(null);
           setState((prev) => ({ ...prev, power: false, activeTimer: null }));
           bleManager.sendPower(false);
-          triggerHaptic('medium', stateRef.current.hapticsEnabled);
+          triggerHaptic('medium', stateRef.current.hapticLevel);
           showToast('Таймер завершён, лента выключена');
         }
       } else if (remainingMs <= 0) {
@@ -711,13 +800,37 @@ export default function App() {
     };
   }, [showToast]);
 
-  // Статус разрешений Android (батарея + точные ночные будильники)
+  // Статус разрешений Android + синхронизация живого состояния нативной Динамики (сохранённый темп после фона/реконнекта)
   const refreshNativeSystemPermissions = useCallback(() => {
     if (!isNativeLedAvailable()) return;
     void NativeLed.getDiagnostics()
       .then((diag) => {
         setIgnoringBatteryOpt(Boolean(diag.ignoringBatteryOptimizations));
         setCanScheduleExactAlarms(Boolean(diag.canScheduleExactAlarms));
+        const liveDyn = diag.liveDynamic;
+        if (liveDyn?.running && typeof liveDyn.stepSeconds === 'number') {
+          setState((prev) => {
+            const unchanged =
+              prev.mode === 'custom-dynamic' &&
+              Math.abs(prev.dynamicStepSeconds - liveDyn.stepSeconds) < 0.05 &&
+              prev.dynamicStyle === liveDyn.style &&
+              prev.dynamicDepth === liveDyn.depth;
+            if (unchanged) return prev;
+            return {
+              ...prev,
+              power: true,
+              mode: 'custom-dynamic',
+              dynamicSource: 'custom',
+              dynamicStepSeconds: liveDyn.stepSeconds,
+              dynamicStyle: (liveDyn.style as DynamicTransitionStyle) ?? prev.dynamicStyle,
+              dynamicDepth: typeof liveDyn.depth === 'number' ? liveDyn.depth : prev.dynamicDepth,
+              dynamicSpectrumMode:
+                liveDyn.spectrumMode === 'ring' || liveDyn.spectrumMode === 'gamut'
+                  ? liveDyn.spectrumMode
+                  : prev.dynamicSpectrumMode,
+            };
+          });
+        }
       })
       .catch(() => {});
   }, []);
@@ -775,7 +888,7 @@ export default function App() {
 
   const handleTogglePower = useCallback(() => {
     const nextPower = !stateRef.current.power;
-    triggerHaptic('medium', stateRef.current.hapticsEnabled);
+    triggerHaptic('medium', stateRef.current.hapticLevel);
     if (!nextPower) {
       setCircadianSession(null);
     }
@@ -789,36 +902,150 @@ export default function App() {
   }, []);
 
   const handleToggleTheme = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => {
-      if (prev.oledNightMode) {
-        return { ...prev, oledNightMode: false, theme: 'light' };
-      }
-      return { ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' };
+      const currentlyLight = isLightThemeId(prev.themeId);
+      const nextThemeId: AppThemeId = currentlyLight
+        ? lastDarkThemeRef.current
+        : lastLightThemeRef.current;
+      lastNonOledThemeRef.current = nextThemeId;
+      return {
+        ...prev,
+        themeId: nextThemeId,
+        theme: themeIdToBaseTheme(nextThemeId),
+        oledNightMode: false,
+      };
     });
   }, []);
 
   const handleToggleOledNight = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => {
-      const next = !prev.oledNightMode;
-      showToast(next ? 'Ночной OLED-пульт' : 'Обычный режим экрана');
-      return { ...prev, oledNightMode: next };
+      const nextOled = !prev.oledNightMode;
+      if (nextOled) {
+        if (prev.themeId !== 'oled') {
+          lastNonOledThemeRef.current = prev.themeId;
+        }
+        showToast('Ночной OLED-пульт');
+        return { ...prev, themeId: 'oled', theme: 'dark', oledNightMode: true };
+      }
+      const restoreId =
+        lastNonOledThemeRef.current === 'oled' ? 'obsidian' : lastNonOledThemeRef.current;
+      showToast(`Тема: ${THEME_PALETTES[restoreId].label}`);
+      return {
+        ...prev,
+        themeId: restoreId,
+        theme: themeIdToBaseTheme(restoreId),
+        oledNightMode: false,
+      };
     });
   }, [showToast]);
 
-  const handleSelectAppearance = useCallback(
-    (mode: 'dark' | 'light' | 'oled') => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
-      setState((prev) => {
-        if (mode === 'oled') {
-          return { ...prev, theme: 'dark', oledNightMode: true };
-        }
-        return { ...prev, theme: mode, oledNightMode: false };
-      });
-      showToast(
-        mode === 'oled' ? 'Ночной OLED-пульт' : mode === 'light' ? 'Светлая тема' : 'Тёмная тема',
-      );
+  const handleSelectThemeId = useCallback(
+    (nextId: AppThemeId) => {
+      triggerHaptic('light', stateRef.current.hapticLevel);
+      if (nextId !== 'oled') {
+        lastNonOledThemeRef.current = nextId;
+        if (isLightThemeId(nextId)) lastLightThemeRef.current = nextId;
+        else lastDarkThemeRef.current = nextId;
+      }
+      setState((prev) => ({
+        ...prev,
+        themeId: nextId,
+        theme: themeIdToBaseTheme(nextId),
+        oledNightMode: nextId === 'oled',
+      }));
+      showToast(`Тема: ${THEME_PALETTES[nextId].label}`);
+    },
+    [showToast],
+  );
+
+  const handleSelectAccentMode = useCallback(
+    (accentMode: AppAccentMode) => {
+      triggerHaptic('light', stateRef.current.hapticLevel);
+      setState((prev) => ({ ...prev, accentMode }));
+      const labels: Record<AppAccentMode, string> = {
+        live: 'Живой (цвет ленты)',
+        amber: 'Янтарь',
+        ice: 'Лёд',
+        jade: 'Нефрит',
+        rose: 'Роза',
+        mono: 'Монохром',
+      };
+      showToast(`Акцент: ${labels[accentMode]}`);
+    },
+    [showToast],
+  );
+
+  const handleSelectDomeIntensity = useCallback(
+    (domeIntensity: DomeIntensity) => {
+      triggerHaptic('light', stateRef.current.hapticLevel);
+      setState((prev) => ({ ...prev, domeIntensity }));
+      const labels: Record<DomeIntensity, string> = {
+        rich: 'Насыщенный',
+        subtle: 'Мягкий',
+        off: 'Выключен',
+      };
+      showToast(`Световой купол: ${labels[domeIntensity]}`);
+    },
+    [showToast],
+  );
+
+  const handleSelectArcStyle = useCallback(
+    (arcStyle: ArcStyle) => {
+      triggerHaptic('light', stateRef.current.hapticLevel);
+      setState((prev) => ({ ...prev, arcStyle }));
+      const labels: Record<ArcStyle, string> = {
+        classic: 'Классика',
+        slim: 'Тонкая',
+        bold: 'Выразительная',
+      };
+      showToast(`Дуга яркости: ${labels[arcStyle]}`);
+    },
+    [showToast],
+  );
+
+  const handleChangeCustomStripName = useCallback((customStripName: string) => {
+    setState((prev) => ({ ...prev, customStripName: customStripName.slice(0, 28) }));
+  }, []);
+
+  const handleToggleShowColorCode = useCallback(() => {
+    triggerHaptic('light', stateRef.current.hapticLevel);
+    setState((prev) => ({ ...prev, showColorCode: !prev.showColorCode }));
+  }, []);
+
+  const handleSelectStartTab = useCallback(
+    (startTab: StartTabPref) => {
+      triggerHaptic('light', stateRef.current.hapticLevel);
+      setState((prev) => ({ ...prev, startTab }));
+      const labels: Record<StartTabPref, string> = {
+        last: 'Последняя вкладка',
+        light: 'Цвет',
+        dynamic: 'Динамика',
+        music: 'Музыка',
+        scenes: 'Сцены',
+      };
+      showToast(`Старт: ${labels[startTab]}`);
+    },
+    [showToast],
+  );
+
+  const handleSelectHapticLevel = useCallback(
+    (hapticLevel: HapticLevel) => {
+      if (hapticLevel !== 'off') {
+        triggerHaptic(hapticLevel === 'crisp' ? 'medium' : 'light', hapticLevel);
+      }
+      setState((prev) => ({
+        ...prev,
+        hapticLevel,
+        hapticsEnabled: hapticLevel !== 'off',
+      }));
+      const labels: Record<HapticLevel, string> = {
+        off: 'Выключен',
+        soft: 'Мягкий',
+        crisp: 'Чёткий',
+      };
+      showToast(`Отклик: ${labels[hapticLevel]}`);
     },
     [showToast],
   );
@@ -897,18 +1124,20 @@ export default function App() {
   const handleDockChange = useCallback(
     (nextTab: DockTab) => {
       const prevTab = dockTabRef.current;
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       setToastText(null);
       setDockTab(nextTab);
 
-      // Запускаем переключение движка в следующем macrotask после отрисовки вкладки (0 Long Tasks)
+      // Запускаем переключение движка в следующем macrotask внутри startTransition (0 Long Tasks на 4× CPU)
       window.setTimeout(() => {
         if (dockTabRef.current !== nextTab) return;
 
         if (nextTab === 'light') {
           setCircadianSession(null);
           if (stateRef.current.mode !== 'static') {
-            setState((prev) => ({ ...prev, mode: 'static' }));
+            startTransition(() => {
+              setState((prev) => ({ ...prev, mode: 'static' }));
+            });
             bleManager.sendColorSmooth(stateRef.current.color, stateRef.current.brightness, true);
           }
           return;
@@ -916,7 +1145,9 @@ export default function App() {
 
         if (nextTab === 'scenes') {
           if (stateRef.current.mode !== 'static' && stateRef.current.mode !== 'circadian') {
-            setState((prev) => ({ ...prev, mode: 'static' }));
+            startTransition(() => {
+              setState((prev) => ({ ...prev, mode: 'static' }));
+            });
             bleManager.sendColorSmooth(stateRef.current.color, stateRef.current.brightness, true);
           }
           return;
@@ -925,10 +1156,14 @@ export default function App() {
         if (nextTab === 'dynamic') {
           setCircadianSession(null);
           if (stateRef.current.dynamicSource === 'custom') {
-            setState((prev) => ({ ...prev, mode: 'custom-dynamic' }));
+            startTransition(() => {
+              setState((prev) => ({ ...prev, mode: 'custom-dynamic' }));
+            });
           } else {
             const targetMode = lastHardwareModeRef.current;
-            setState((prev) => ({ ...prev, mode: targetMode }));
+            startTransition(() => {
+              setState((prev) => ({ ...prev, mode: targetMode }));
+            });
             bleManager.sendMode(
               targetMode,
               stateRef.current.speed,
@@ -948,18 +1183,22 @@ export default function App() {
             if (dockTabRef.current !== 'music') return;
             if (prevTab !== 'music') {
               const backdrop = buildCurrentBackdrop(prevTab);
-              setState((prev) => ({
-                ...prev,
-                mode: 'music',
-                musicBackdrop: backdrop,
-                musicBaseMode: 'inherit',
-              }));
+              startTransition(() => {
+                setState((prev) => ({
+                  ...prev,
+                  mode: 'music',
+                  musicBackdrop: backdrop,
+                  musicBaseMode: 'inherit',
+                }));
+              });
             } else {
-              setState((prev) => ({ ...prev, mode: 'music' }));
+              startTransition(() => {
+                setState((prev) => ({ ...prev, mode: 'music' }));
+              });
             }
-          }, 42);
+          }, 56);
         }
-      }, 32);
+      }, 64);
     },
     [buildCurrentBackdrop],
   );
@@ -970,16 +1209,7 @@ export default function App() {
         applyMusicColorDirect(rgb, false);
         return;
       }
-      // 1-тап выход из «Весь RGB» или аппаратных эффектов при перетаскивании круга
-      if (
-        dockTabRef.current === 'dynamic' &&
-        (stateRef.current.dynamicStyle === 'spectrum' ||
-          stateRef.current.dynamicSource === 'hardware')
-      ) {
-        bleManager.sendColor(rgb, stateRef.current.brightness, false);
-        return;
-      }
-      bleManager.sendColor(rgb, stateRef.current.brightness, false);
+      bleManager.sendDragSmooth(rgb, stateRef.current.brightness);
     },
     [applyMusicColorDirect],
   );
@@ -1037,7 +1267,7 @@ export default function App() {
 
   const handleWheelTap = useCallback(
     (rgb: RgbColor) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       applyWheelCommit(rgb, true);
     },
     [applyWheelCommit],
@@ -1052,7 +1282,7 @@ export default function App() {
 
   const handleQuickWarmWhite = useCallback(
     (rgb: RgbColor) => {
-      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      triggerHaptic('medium', stateRef.current.hapticLevel);
       if (stateRef.current.mode === 'music') {
         applyMusicColorDirect(rgb, true);
       } else {
@@ -1066,12 +1296,12 @@ export default function App() {
   );
 
   const handleWheelPoleCross = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
   }, []);
 
   const handleSelectSwatch = useCallback(
     (rgb: RgbColor) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       if (stateRef.current.mode === 'music') {
         applyMusicColorDirect(rgb, true);
         return;
@@ -1085,7 +1315,7 @@ export default function App() {
 
   const handleSelectScene = useCallback(
     (scene: ScenePreset) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       setCircadianSession(null);
       const wasOff = !stateRef.current.power;
       setState((prev) => ({
@@ -1108,7 +1338,7 @@ export default function App() {
 
   const handleSaveCurrentMoment = useCallback(
     (name: string) => {
-      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      triggerHaptic('success', stateRef.current.hapticLevel);
       const s = stateRef.current;
       const modeKind: RoomMoment['mode'] =
         s.mode === 'music' ? 'music' : s.mode === 'custom-dynamic' ? 'custom-dynamic' : 'static';
@@ -1144,7 +1374,7 @@ export default function App() {
 
   const handleApplyMoment = useCallback(
     (moment: RoomMoment) => {
-      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      triggerHaptic('medium', stateRef.current.hapticLevel);
       setCircadianSession(null);
       const wasOff = !stateRef.current.power;
 
@@ -1197,7 +1427,7 @@ export default function App() {
 
   const handleDeleteMoment = useCallback(
     (id: string) => {
-      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      triggerHaptic('medium', stateRef.current.hapticLevel);
       setState((prev) => ({
         ...prev,
         moments: prev.moments.filter((m) => m.id !== id),
@@ -1211,7 +1441,7 @@ export default function App() {
 
   const handleStartCircadian = useCallback(
     (kind: CircadianKind, durationMin: number) => {
-      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      triggerHaptic('medium', stateRef.current.hapticLevel);
       const now = Date.now();
       const startBr = kind === 'sleep' ? Math.max(25, stateRef.current.brightness) : 85;
       if (!stateRef.current.power) {
@@ -1233,7 +1463,7 @@ export default function App() {
   );
 
   const handleStopCircadian = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setCircadianSession(null);
     setCircadianView(null);
     setState((prev) => ({ ...prev, mode: 'static' }));
@@ -1241,7 +1471,7 @@ export default function App() {
   }, [showToast]);
 
   const handleToggleNightlightFade = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     if (stateRef.current.activeTimer !== null) {
       fadeStartBrightnessRef.current = null;
       setState((prev) => ({ ...prev, activeTimer: null }));
@@ -1268,11 +1498,11 @@ export default function App() {
     const currentHex = rgbToHex(stateRef.current.color);
     const exists = stateRef.current.customSwatches.some((s) => s.hex === currentHex);
     if (exists) {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       showToast('Этот цвет уже сохранён');
       return;
     }
-    triggerHaptic('success', stateRef.current.hapticsEnabled);
+    triggerHaptic('success', stateRef.current.hapticLevel);
     const entry = {
       id: `${Date.now().toString(36)}-${currentHex.slice(1)}`,
       hex: currentHex,
@@ -1287,7 +1517,7 @@ export default function App() {
 
   const handleRemoveCustomSwatch = useCallback(
     (id: string) => {
-      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      triggerHaptic('medium', stateRef.current.hapticLevel);
       setState((prev) => ({
         ...prev,
         customSwatches: prev.customSwatches.filter((item) => item.id !== id),
@@ -1299,7 +1529,7 @@ export default function App() {
 
   const handleApplyPhotoColor = useCallback(
     (rgb: RgbColor) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       setCircadianSession(null);
       setDockTab('light');
       setState((prev) => ({ ...prev, power: true, color: rgb, mode: 'static' }));
@@ -1312,7 +1542,7 @@ export default function App() {
   const handlePhotoToDynamic = useCallback(
     (hexColors: string[], presetLabel: string) => {
       if (hexColors.length < 2) return;
-      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      triggerHaptic('success', stateRef.current.hapticLevel);
       setCircadianSession(null);
       setSelectedDynamicIndex(0);
       setDockTab('dynamic');
@@ -1338,7 +1568,22 @@ export default function App() {
       customDynamicEngine.updateParams({ baseBrightness: val });
       return;
     }
-    bleManager.sendBrightness(stateRef.current.color, val, false);
+    bleManager.sendDragSmooth(stateRef.current.color, val);
+  }, []);
+
+  const handleBrightnessStep = useCallback((val: number) => {
+    if (stateRef.current.mode === 'music') {
+      audioEngine.updateRuntimeParams({ baseBrightness: val });
+      setState((prev) => ({ ...prev, brightness: val }));
+      return;
+    }
+    if (stateRef.current.mode === 'custom-dynamic') {
+      customDynamicEngine.updateParams({ baseBrightness: val });
+      setState((prev) => ({ ...prev, brightness: val, dynamicBrightness: val }));
+      return;
+    }
+    bleManager.sendBrightnessSmooth(stateRef.current.color, val);
+    setState((prev) => ({ ...prev, brightness: val }));
   }, []);
 
   const handleBrightnessCommit = useCallback((val: number) => {
@@ -1356,7 +1601,7 @@ export default function App() {
   // ==================== ОБРАБОТЧИКИ СТУДИИ ДИНАМИКИ ====================
 
   const handleDynamicSourceChange = useCallback((src: 'custom' | 'hardware') => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     if (src === 'custom') {
       setState((prev) => ({ ...prev, dynamicSource: 'custom', mode: 'custom-dynamic' }));
       return;
@@ -1372,12 +1617,12 @@ export default function App() {
   }, []);
 
   const handleSelectColorStep = useCallback((index: number) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setSelectedDynamicIndex(index);
   }, []);
 
   const handleUpdateDynamicStepColor = useCallback((index: number, hex: string) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     const next = [...stateRef.current.dynamicColors];
     if (index >= 0 && index < next.length) next[index] = hex;
     customDynamicEngine.updateParams({ colors: next, immediate: true });
@@ -1388,7 +1633,7 @@ export default function App() {
   }, []);
 
   const handleAddColorStep = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     const currentHex = rgbToHex(stateRef.current.color);
     const fallbackPalette = [
       '#2CE0B8',
@@ -1415,7 +1660,7 @@ export default function App() {
   }, []);
 
   const handleDuplicateColorStep = useCallback((index: number) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => {
       const next = [...prev.dynamicColors];
       const target = next[index] ?? '#FF8429';
@@ -1427,7 +1672,7 @@ export default function App() {
 
   const handleRemoveColorStep = useCallback((index: number) => {
     if (stateRef.current.dynamicColors.length <= 2) return;
-    triggerHaptic('medium', stateRef.current.hapticsEnabled);
+    triggerHaptic('medium', stateRef.current.hapticLevel);
     setState((prev) => ({
       ...prev,
       dynamicColors: prev.dynamicColors.filter((_, i) => i !== index),
@@ -1438,7 +1683,7 @@ export default function App() {
   const handleMoveColorStep = useCallback((index: number, delta: -1 | 1) => {
     const target = index + delta;
     if (target < 0 || target >= stateRef.current.dynamicColors.length) return;
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => {
       const next = [...prev.dynamicColors];
       const tmp = next[index];
@@ -1452,7 +1697,7 @@ export default function App() {
   const handleReplaceDynamicColors = useCallback(
     (colors: string[]) => {
       if (colors.length < 2) return;
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       setSelectedDynamicIndex((prev) => Math.min(prev, colors.length - 1));
       setState((prev) => ({ ...prev, dynamicColors: [...colors] }));
       showToast(`Палитра: ${colors.length} цв.`);
@@ -1461,7 +1706,7 @@ export default function App() {
   );
 
   const handleDynamicStyleChange = useCallback((nextStyle: DynamicTransitionStyle) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => {
       let nextStep = prev.dynamicStepSeconds;
       if (nextStyle === 'spectrum' && nextStep < 5) {
@@ -1474,7 +1719,7 @@ export default function App() {
   }, []);
 
   const handleStartFullSpectrum = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setCircadianSession(null);
     const isInMusic = dockTabRef.current === 'music';
     setState((prev) => {
@@ -1503,7 +1748,7 @@ export default function App() {
 
   const handleChangeSpectrumMode = useCallback(
     (spectrumMode: SpectrumSubMode) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       const nextDepth =
         spectrumMode === 'ring' && stateRef.current.dynamicDepth === 85
           ? 100
@@ -1597,7 +1842,7 @@ export default function App() {
 
   const handleApplyDynamicPreset = useCallback(
     (preset: CustomDynamicPreset) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       setSelectedDynamicIndex(0);
       const nextDepth = preset.depth ?? 72;
       const nextBr = preset.brightness ?? stateRef.current.brightness;
@@ -1624,7 +1869,7 @@ export default function App() {
 
   const handleSaveNamedDynamicPreset = useCallback(
     (name: string) => {
-      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      triggerHaptic('success', stateRef.current.hapticLevel);
       const s = stateRef.current;
       const entry: CustomDynamicPreset = {
         id: `user-${Date.now().toString(36)}`,
@@ -1647,7 +1892,7 @@ export default function App() {
 
   const handleDeleteSavedDynamicPreset = useCallback(
     (id: string) => {
-      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      triggerHaptic('medium', stateRef.current.hapticLevel);
       setState((prev) => ({
         ...prev,
         savedDynamicPresets: prev.savedDynamicPresets.filter((p) => p.id !== id),
@@ -1658,7 +1903,7 @@ export default function App() {
   );
 
   const handleHardwareDynamicModeChange = useCallback((nextMode: StripMode) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     lastHardwareModeRef.current = nextMode;
     setState((prev) => ({ ...prev, mode: nextMode }));
     bleManager.sendMode(
@@ -1681,23 +1926,23 @@ export default function App() {
   // ==================== ОБРАБОТЧИКИ МУЗЫКИ ====================
 
   const handleMusicSourceChange = useCallback((source: AudioSourceKind) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => ({ ...prev, musicSource: source }));
   }, []);
 
   const handleMusicSubMode = useCallback((subMode: MusicSubMode) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => ({ ...prev, musicSubMode: subMode }));
   }, []);
 
   const handleMusicPalette = useCallback((palette: MusicPaletteId) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => ({ ...prev, musicPalette: palette }));
   }, []);
 
   const handleMusicBaseModeChange = useCallback(
     (baseMode: MusicBaseMode) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       audioEngine.setBaseMode(baseMode);
       setState((prev) => ({ ...prev, musicBaseMode: baseMode }));
       if (baseMode === 'inherit' && stateRef.current.musicBackdrop) {
@@ -1716,7 +1961,7 @@ export default function App() {
   }, [handleMusicBaseModeChange]);
 
   const handleOpenStudioFromMusic = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setTuningSheetOpen(false);
     audioEngine.setBaseMode('dynamic');
     setState((prev) => ({ ...prev, musicBaseMode: 'dynamic' }));
@@ -1738,7 +1983,7 @@ export default function App() {
   }, []);
 
   const handleTuningCommitChange = useCallback((patch: Partial<MusicTuningConfig>) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     audioEngine.setTuning(patch);
     setState((prev) => ({
       ...prev,
@@ -1748,7 +1993,7 @@ export default function App() {
 
   const handleApplyTuningPreset = useCallback(
     (tuning: MusicTuningConfig, label: string) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       audioEngine.setTuning(tuning);
       setState((prev) => ({ ...prev, musicTuning: { ...tuning } }));
       showToast(`Профиль: ${label}`);
@@ -1757,19 +2002,19 @@ export default function App() {
   );
 
   const handleRetryAudioSource = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     const preferDemo =
       !isNativeAndroid() && stateRef.current.musicSource === 'device' && ble.isDemo;
     void audioEngine.start(stateRef.current.musicSource, preferDemo);
   }, [ble.isDemo]);
 
   const handleStartPlaybackCapture = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     void audioEngine.startAndroidPlaybackCapture();
   }, []);
 
   const handleStartDemoBeat = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     void audioEngine.start(stateRef.current.musicSource, true);
   }, []);
 
@@ -1777,7 +2022,7 @@ export default function App() {
 
   const handleApplyTimer = useCallback(
     (next: PersistedTimerState) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       fadeStartBrightnessRef.current = null;
       setState((prev) => ({
         ...prev,
@@ -1798,7 +2043,7 @@ export default function App() {
 
   const handleExtendTimer = useCallback(
     (extraMinutes: number) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       fadeStartBrightnessRef.current = null;
       setState((prev) => {
         if (!prev.activeTimer) return prev;
@@ -1825,7 +2070,7 @@ export default function App() {
   );
 
   const handleCancelTimer = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     fadeStartBrightnessRef.current = null;
     setState((prev) => ({ ...prev, activeTimer: null }));
     showToast('Таймер отключён');
@@ -1837,7 +2082,7 @@ export default function App() {
 
   const handleAddSchedule = useCallback(
     (schedule: LedSchedule) => {
-      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      triggerHaptic('success', stateRef.current.hapticLevel);
       setState((prev) => ({
         ...prev,
         schedules: [...prev.schedules, schedule].slice(0, MAX_SCHEDULES),
@@ -1848,7 +2093,7 @@ export default function App() {
   );
 
   const handleToggleSchedule = useCallback((id: string) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => ({
       ...prev,
       schedules: prev.schedules.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)),
@@ -1857,7 +2102,7 @@ export default function App() {
 
   const handleDeleteSchedule = useCallback(
     (id: string) => {
-      triggerHaptic('medium', stateRef.current.hapticsEnabled);
+      triggerHaptic('medium', stateRef.current.hapticLevel);
       setState((prev) => ({
         ...prev,
         schedules: prev.schedules.filter((s) => s.id !== id),
@@ -1870,20 +2115,20 @@ export default function App() {
   // ==================== ОБРАБОТЧИКИ ШТОРКИ УСТРОЙСТВА ====================
 
   const handleChangeChannelOrder = useCallback((order: ChannelOrder) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     bleManager.setConfig({ channelOrder: order });
     setState((prev) => ({ ...prev, channelOrder: order }));
     bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
   }, []);
 
   const handleChangeProtocol = useCallback((protocolOverride: ProtocolSelection) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     bleManager.setConfig({ protocolOverride });
     setState((prev) => ({ ...prev, protocolOverride }));
   }, []);
 
   const handleChangeCalibrationProfile = useCallback((profile: LedCalibrationProfile) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     const nextCal = { ...stateRef.current.calibration, profile };
     bleManager.setConfig({ calibration: nextCal });
     setState((prev) => ({ ...prev, calibration: nextCal }));
@@ -1899,7 +2144,7 @@ export default function App() {
 
   const handleChangeStaticDimming = useCallback(
     (staticDimming: StaticDimmingMode) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       const nextCal = { ...stateRef.current.calibration, staticDimming };
       bleManager.setConfig({ calibration: nextCal });
       setState((prev) => ({ ...prev, calibration: nextCal }));
@@ -1927,7 +2172,7 @@ export default function App() {
   }, []);
 
   const handleResetCalibration = useCallback(() => {
-    triggerHaptic('medium', stateRef.current.hapticsEnabled);
+    triggerHaptic('medium', stateRef.current.hapticLevel);
     const resetCal = {
       profile: DEFAULT_CALIBRATION_CONFIG.profile,
       balance: { ...DEFAULT_CALIBRATION_CONFIG.balance },
@@ -1943,7 +2188,7 @@ export default function App() {
 
   const handleTestCalibrationPreset = useCallback(
     (color: RgbColor, brightness: number, label: string) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       const wasOff = !stateRef.current.power;
       if (wasOff) {
         bleManager.sendPower(true);
@@ -1968,14 +2213,14 @@ export default function App() {
   );
 
   const handleChangeTransitionSpeed = useCallback((transitionSpeed: TransitionSpeedMode) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     bleManager.setConfig({ transitionSpeed });
     setState((prev) => ({ ...prev, transitionSpeed }));
   }, []);
 
   const handleChangeStreamSmoothness = useCallback(
     (streamSmoothness: StreamSmoothnessMode) => {
-      triggerHaptic('light', stateRef.current.hapticsEnabled);
+      triggerHaptic('light', stateRef.current.hapticLevel);
       bleManager.setConfig({ streamSmoothness });
       setState((prev) => ({ ...prev, streamSmoothness }));
       const label =
@@ -1990,10 +2235,10 @@ export default function App() {
   );
 
   const handleConnectDevice = useCallback(async (device: BleDeviceInfo) => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     const ok = await bleManager.connect(device);
     if (ok) {
-      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      triggerHaptic('success', stateRef.current.hapticLevel);
       bleManager.sendColor(stateRef.current.color, stateRef.current.brightness, true);
     }
   }, []);
@@ -2001,26 +2246,22 @@ export default function App() {
   const handleConnectWebBluetooth = useCallback(async () => {
     const ok = await bleManager.connectWebBluetooth();
     if (ok) {
-      triggerHaptic('success', stateRef.current.hapticsEnabled);
+      triggerHaptic('success', stateRef.current.hapticLevel);
     }
   }, []);
 
   const handleEnableDemo = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     bleManager.enableDemoMode();
   }, []);
 
   const handleDisconnect = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     void bleManager.disconnect();
   }, []);
 
-  const handleToggleHaptics = useCallback(() => {
-    setState((prev) => ({ ...prev, hapticsEnabled: !prev.hapticsEnabled }));
-  }, []);
-
   const handleToggleBackgroundMode = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     setState((prev) => {
       const next = !prev.backgroundModeEnabled;
       showToast(next ? 'Работа в фоне включена' : 'Работа в фоне отключена');
@@ -2029,7 +2270,7 @@ export default function App() {
   }, [showToast]);
 
   const handleRequestIgnoreBatteryOpt = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     if (!isNativeLedAvailable()) {
       showToast('Доступно в Android-приложении');
       return;
@@ -2045,7 +2286,7 @@ export default function App() {
   }, [showToast]);
 
   const handleRequestExactAlarms = useCallback(() => {
-    triggerHaptic('light', stateRef.current.hapticsEnabled);
+    triggerHaptic('light', stateRef.current.hapticLevel);
     if (!isNativeLedAvailable()) {
       showToast('Доступно в Android-приложении');
       return;
@@ -2083,7 +2324,7 @@ export default function App() {
       sheetUnmountTimersRef.current[key] = window.setTimeout(() => {
         delete sheetUnmountTimersRef.current[key];
         unmount();
-      }, 490);
+      }, 560);
     },
     [cancelSheetUnmount],
   );
@@ -2091,12 +2332,12 @@ export default function App() {
   const handleOpenDeviceSheet = useCallback(() => {
     cancelSheetUnmount('device');
     setDeviceSheetMounted(true);
-    window.requestAnimationFrame(() => setDeviceSheetOpen(true));
+    window.setTimeout(() => setDeviceSheetOpen(true), 32);
     refreshNativeSystemPermissions();
   }, [cancelSheetUnmount, refreshNativeSystemPermissions]);
   const handleCloseDeviceSheet = useCallback(() => {
-    setDeviceSheetOpen(false);
-    scheduleSheetUnmount('device', () => setDeviceSheetMounted(false));
+    startTransition(() => setDeviceSheetOpen(false));
+    scheduleSheetUnmount('device', () => startTransition(() => setDeviceSheetMounted(false)));
   }, [scheduleSheetUnmount]);
 
   const handleOpenTimerSheet = useCallback(() => {
@@ -2248,6 +2489,7 @@ export default function App() {
             ble={ble}
             theme={state.theme}
             oledNightMode={state.oledNightMode}
+            customStripName={state.customStripName}
             timerRemainingSec={timerRemainingSec}
             timerMode={state.activeTimer?.mode ?? null}
             timerClockLabel={state.activeTimer?.targetClockLabel ?? null}
@@ -2273,6 +2515,8 @@ export default function App() {
               brightness={state.brightness}
               power={state.power}
               mode={state.mode}
+              arcStyle={state.arcStyle}
+              showColorCode={state.showColorCode}
               fullSpectrumActive={isFullSpectrumRunning}
               activeModeLabel={activeStageModeLabel}
               overrideTitle={wheelOverrideTitle}
@@ -2286,6 +2530,7 @@ export default function App() {
               onPoleCross={handleWheelPoleCross}
               onDragBrightness={handleBrightnessDrag}
               onCommitBrightness={handleBrightnessCommit}
+              onStepBrightness={handleBrightnessStep}
               onTogglePower={handleTogglePower}
             />
 
@@ -2294,7 +2539,7 @@ export default function App() {
               className="flex flex-1 flex-col justify-center px-5 py-1"
               style={{ contain: 'layout style' }}
             >
-              <div className={dockTab === 'light' ? 'panel-enter' : 'hidden'}>
+              <div className={panelTab === 'light' ? 'panel-enter' : 'hidden'}>
                 <ColorSwatches
                   currentColor={state.color}
                   customSwatches={state.customSwatches}
@@ -2308,7 +2553,7 @@ export default function App() {
               </div>
 
               <div
-                className={dockTab === 'dynamic' ? 'panel-enter' : 'hidden'}
+                className={panelTab === 'dynamic' ? 'panel-enter' : 'hidden'}
                 style={{ contain: 'layout style' }}
               >
                 <DynamicPanel
@@ -2316,7 +2561,7 @@ export default function App() {
                   mode={state.mode}
                   speed={state.speed}
                   dimmed={!state.power}
-                  active={dockTab === 'dynamic' && !studioSheetOpen}
+                  active={panelTab === 'dynamic' && !studioSheetOpen}
                   colors={state.dynamicColors}
                   selectedIndex={selectedDynamicIndex}
                   runningIndex={dynamicSnap.activeIndex}
@@ -2344,7 +2589,7 @@ export default function App() {
                 />
               </div>
 
-              <div className={dockTab === 'music' ? 'panel-enter' : 'hidden'}>
+              <div className={panelTab === 'music' ? 'panel-enter' : 'hidden'}>
                 <MusicPanel
                   audio={audio}
                   selectedSource={state.musicSource}
@@ -2355,7 +2600,7 @@ export default function App() {
                   color={state.color}
                   power={state.power}
                   dimmed={!state.power}
-                  active={dockTab === 'music'}
+                  active={panelTab === 'music'}
                   onChangeSource={handleMusicSourceChange}
                   onChangeSubMode={handleMusicSubMode}
                   onRestoreBackdrop={handleRestoreMusicBackdrop}
@@ -2369,7 +2614,7 @@ export default function App() {
                 />
               </div>
 
-              <div className={dockTab === 'scenes' ? 'panel-enter' : 'hidden'}>
+              <div className={panelTab === 'scenes' ? 'panel-enter' : 'hidden'}>
                 <ScenesPanel
                   activeSceneId={activeSceneId}
                   nightlightFadeActive={Boolean(state.activeTimer?.softFade)}
@@ -2409,8 +2654,14 @@ export default function App() {
             onClose={handleCloseDeviceSheet}
             ble={ble}
             audio={audio}
-            theme={state.theme}
-            oledNightMode={state.oledNightMode}
+            themeId={state.themeId}
+            accentMode={state.accentMode}
+            domeIntensity={state.domeIntensity}
+            arcStyle={state.arcStyle}
+            customStripName={state.customStripName}
+            showColorCode={state.showColorCode}
+            startTab={state.startTab}
+            hapticLevel={state.hapticLevel}
             currentColor={state.color}
             brightness={state.brightness}
             channelOrder={state.channelOrder}
@@ -2418,7 +2669,6 @@ export default function App() {
             calibration={state.calibration}
             transitionSpeed={state.transitionSpeed}
             streamSmoothness={state.streamSmoothness}
-            hapticsEnabled={state.hapticsEnabled}
             backgroundModeEnabled={state.backgroundModeEnabled}
             ignoringBatteryOpt={ignoringBatteryOpt}
             canScheduleExactAlarms={canScheduleExactAlarms}
@@ -2441,8 +2691,14 @@ export default function App() {
             onChangeStaticDimming={handleChangeStaticDimming}
             onChangeTransitionSpeed={handleChangeTransitionSpeed}
             onChangeStreamSmoothness={handleChangeStreamSmoothness}
-            onSelectAppearance={handleSelectAppearance}
-            onToggleHaptics={handleToggleHaptics}
+            onSelectThemeId={handleSelectThemeId}
+            onSelectAccentMode={handleSelectAccentMode}
+            onSelectDomeIntensity={handleSelectDomeIntensity}
+            onSelectArcStyle={handleSelectArcStyle}
+            onChangeCustomStripName={handleChangeCustomStripName}
+            onToggleShowColorCode={handleToggleShowColorCode}
+            onSelectStartTab={handleSelectStartTab}
+            onSelectHapticLevel={handleSelectHapticLevel}
             onToggleBackgroundMode={handleToggleBackgroundMode}
             onRequestIgnoreBatteryOpt={handleRequestIgnoreBatteryOpt}
             onRequestExactAlarms={handleRequestExactAlarms}

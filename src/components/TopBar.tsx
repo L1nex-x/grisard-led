@@ -8,6 +8,7 @@ interface TopBarProps {
   ble: BleStateSnapshot;
   theme: AppTheme;
   oledNightMode: boolean;
+  customStripName?: string;
   timerRemainingSec: number | null;
   timerMode: TimerMode | null;
   timerClockLabel: string | null;
@@ -30,6 +31,7 @@ export const TopBar = memo(function TopBar({
   ble,
   theme,
   oledNightMode,
+  customStripName = '',
   timerRemainingSec,
   timerMode,
   timerClockLabel,
@@ -51,16 +53,19 @@ export const TopBar = memo(function TopBar({
           ? 'bg-accent status-pulse'
           : 'bg-ink-subtle';
 
+  const trimmedName = customStripName.trim();
   const titleText =
-    ble.status === 'connected'
-      ? (ble.device?.name ?? 'Ореол')
-      : ble.status === 'reconnecting'
-        ? 'Возврат…'
-        : ble.status === 'scanning'
-          ? 'Поиск…'
-          : ble.status === 'connecting'
-            ? 'Связь…'
-            : 'Ореол';
+    ble.status === 'reconnecting'
+      ? 'Возврат…'
+      : ble.status === 'scanning'
+        ? 'Поиск…'
+        : ble.status === 'connecting'
+          ? 'Связь…'
+          : trimmedName
+            ? trimmedName
+            : ble.status === 'connected'
+              ? (ble.device?.name ?? 'Ореол')
+              : 'Ореол';
 
   const hasTimer = timerRemainingSec !== null && timerRemainingSec > 0;
   const timerLabel = hasTimer

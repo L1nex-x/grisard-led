@@ -38,6 +38,8 @@ export interface NativeAudioTelemetryEvent {
   bass: number;
   threshold: number;
   envelope: number;
+  vibeEnergy?: number;
+  vibeFactor?: number;
   isBeat: boolean;
   r: number;
   g: number;
@@ -67,6 +69,17 @@ export interface NativeCircadianFrameEvent {
   completed: boolean;
 }
 
+export interface NativeLiveDynamicSnapshot {
+  running: boolean;
+  style: DynamicTransitionStyle;
+  spectrumMode: SpectrumSubMode;
+  stepSeconds: number;
+  depth: number;
+  brightness: number;
+  label: string;
+  colors?: string[];
+}
+
 export interface NativeDiagnosticsResult extends NativeBleStateEvent {
   activeEngine: 'none' | 'music' | 'dynamic' | 'circadian' | 'alarm';
   backgroundRunning: boolean;
@@ -79,6 +92,7 @@ export interface NativeDiagnosticsResult extends NativeBleStateEvent {
   playbackCaptureSupported: boolean;
   apiLevel: number;
   power: boolean;
+  liveDynamic?: NativeLiveDynamicSnapshot;
 }
 
 export interface NativeLedPluginInterface {
@@ -102,6 +116,7 @@ export interface NativeLedPluginInterface {
     staticDimming?: 'hardware' | 'software';
     turnOnFloorG?: number;
     turnOnFloorB?: number;
+    customStripName?: string;
   }): Promise<void>;
   startScan(opts?: { durationMs?: number }): Promise<void>;
   stopScan(): Promise<void>;
@@ -114,7 +129,24 @@ export interface NativeLedPluginInterface {
   disconnect(): Promise<void>;
 
   sendPower(opts: { on: boolean }): Promise<void>;
+  morphPower(opts: {
+    on: boolean;
+    r: number;
+    g: number;
+    b: number;
+    brightness: number;
+    durationMs: number;
+  }): Promise<void>;
   sendColor(opts: { r: number; g: number; b: number; brightness: number }): Promise<void>;
+  morphColor(opts: {
+    r: number;
+    g: number;
+    b: number;
+    brightness: number;
+    durationMs: number;
+    alsoUpdateBrightness?: boolean;
+  }): Promise<void>;
+  sendDragFrame(opts: { r: number; g: number; b: number; brightness: number }): Promise<void>;
   sendAtomicRgb(opts: {
     r: number;
     g: number;
@@ -141,6 +173,7 @@ export interface NativeLedPluginInterface {
     punch: number;
     floor: number;
     cooldownMs: number;
+    vibeDepth?: number;
     baseColor: RgbColor;
     baseBrightness: number;
     palette: RgbColor[];
@@ -159,6 +192,7 @@ export interface NativeLedPluginInterface {
     punch?: number;
     floor?: number;
     cooldownMs?: number;
+    vibeDepth?: number;
     baseBrightness?: number;
     palette?: RgbColor[];
     baseKind?: 'color' | 'dynamic';

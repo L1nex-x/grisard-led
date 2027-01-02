@@ -88,8 +88,8 @@ public class LedBackgroundService extends Service {
     private static final String CHANNEL_ID = "grisard_led_background";
     private static final int NOTIFICATION_ID = 4120;
     private static final int SAMPLE_RATE = 44100;
-    private static final int CHUNK_SAMPLES = 1024;
-    private static final long MIN_AUDIO_EMIT_MS = 28L; // ~35 Гц для жидкого отклика
+    private static final int CHUNK_SAMPLES = 768; // ~17.4 мс окно PCM для минимальной задержки бита
+    private static final long MIN_AUDIO_EMIT_MS = 20L; // ~50 Гц опрос аудиопотока
     private static final long UI_TELEMETRY_INTERVAL_MS = 48L; // ~20 Гц только при открытом UI
     private static final long WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L;
     private static final long WAKE_LOCK_RENEW_MS = 30L * 60L * 1000L;
@@ -112,13 +112,15 @@ public class LedBackgroundService extends Service {
         void onStoppedByUser();
     }
 
-    // Новые колбэки для NativeLedPlugin v1.6.0
+    // Новые колбэки для NativeLedPlugin v1.9.0
     public interface NativeCallbacks {
         void onAudioTelemetry(
             double level,
             double bass,
             double threshold,
             double envelope,
+            double vibeEnergy,
+            double vibeFactor,
             boolean isBeat,
             int r,
             int g,
@@ -197,6 +199,10 @@ public class LedBackgroundService extends Service {
     private static volatile int dynBrightness = 82;
     private static volatile String dynLabel = "Динамика";
     private static volatile boolean dynForceImmediate = false;
+    private static volatile double[] dynBlendFromRgb = null;
+    private static volatile double dynBlendFromBr = 0.0;
+    private static volatile long dynBlendStartMs = 0L;
+    private static volatile long dynBlendDurationMs = 0L;
 
     // Параметры автономного Циркадного режима
     private static volatile String circadianKind = "sleep";
@@ -249,6 +255,7 @@ public class LedBackgroundService extends Service {
         int punch,
         int floorPct,
         int cooldownMs,
+        int vibeDepth,
         int r,
         int g,
         int b,
@@ -301,7 +308,7 @@ public class LedBackgroundService extends Service {
             rhythmBlendStartMs = System.currentTimeMillis();
             musicDynamicPhaseMs = 0.0;
             musicLastPhaseAtMs = System.currentTimeMillis();
-            sharedBeatDetector.setParams(sensitivity, focus, punch, cooldownMs);
+            sharedBeatDetector.setParams(sensitivity, focus, punch, cooldownMs, vibeDepth);
         }
     }
 
@@ -312,6 +319,7 @@ public class LedBackgroundService extends Service {
         @Nullable Integer punch,
         @Nullable Integer floorPct,
         @Nullable Integer cooldownMs,
+        @Nullable Integer vibeDepth,
         @Nullable Integer baseBrightness,
         @Nullable int[][] palette,
         @Nullable String baseKind,
@@ -359,7 +367,8 @@ public class LedBackgroundService extends Service {
                 sensitivity != null ? sensitivity : sharedBeatDetector.getSensitivity(),
                 focus != null ? focus : sharedBeatDetector.getFocus(),
                 punch != null ? punch : sharedBeatDetector.getPunch(),
-                cooldownMs != null ? cooldownMs : sharedBeatDetector.getCooldownMs()
+                cooldownMs != null ? cooldownMs : sharedBeatDetector.getCooldownMs(),
+                vibeDepth != null ? vibeDepth : sharedBeatDetector.getVibeDepth()
             );
         }
     }
@@ -394,28 +403,112 @@ public class LedBackgroundService extends Service {
     }
 
     public static void configureNativeDynamic(
+        @Nullable Context ctx,
         int[][] colors,
         String style,
         double stepSeconds,
         int depthPct,
         int brightness,
         @Nullable String spectrumMode,
-        @Nullable String label
+        @Nullable String label,
+        boolean crossfadeIfChanged
     ) {
         synchronized (ENGINE_LOCK) {
+            boolean effectSwitched = false;
             if (colors != null && colors.length > 0) {
+                if (dynColors == null || dynColors.length != colors.length) {
+                    effectSwitched = true;
+                } else {
+                    for (int i = 0; i < colors.length; i++) {
+                        if (
+                            dynColors[i][0] != colors[i][0] ||
+                            dynColors[i][1] != colors[i][1] ||
+                            dynColors[i][2] != colors[i][2]
+                        ) {
+                            effectSwitched = true;
+                            break;
+                        }
+                    }
+                }
                 dynColors = colors;
             }
-            if (style != null && !style.isEmpty()) dynStyle = style;
+            if (style != null && !style.isEmpty() && !style.equals(dynStyle)) {
+                dynStyle = style;
+                effectSwitched = true;
+            }
             if (spectrumMode != null && !spectrumMode.isEmpty()) {
-                dynSpectrumMode = "ring".equals(spectrumMode) ? "ring" : "gamut";
+                String sm = "ring".equals(spectrumMode) ? "ring" : "gamut";
+                if (!sm.equals(dynSpectrumMode)) {
+                    dynSpectrumMode = sm;
+                    effectSwitched = true;
+                }
             }
             dynStepSeconds = Math.max(0.3, Math.min(180.0, stepSeconds));
             dynDepthPct = Math.max(0, Math.min(100, depthPct));
             dynBrightness = Math.max(1, Math.min(100, brightness));
             if (label != null && !label.isEmpty()) dynLabel = label;
-            dynForceImmediate = true;
+
+            if (crossfadeIfChanged && effectSwitched && ctx != null && "dynamic".equals(activeEngineName)) {
+                double[] cur = getBleController(ctx).getLastOutputFloat();
+                dynBlendFromRgb = new double[] { cur[0], cur[1], cur[2] };
+                dynBlendFromBr = cur[3];
+                dynBlendStartMs = System.currentTimeMillis();
+                dynBlendDurationMs = 650L;
+            } else {
+                dynForceImmediate = true;
+            }
         }
+
+        if (ctx != null) {
+            persistDynamicSnapshot(ctx);
+        }
+    }
+
+    private static void persistDynamicSnapshot(Context ctx) {
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject();
+            synchronized (ENGINE_LOCK) {
+                org.json.JSONArray arr = new org.json.JSONArray();
+                if (dynColors != null) {
+                    for (int[] c : dynColors) {
+                        arr.put(String.format(java.util.Locale.US, "#%02X%02X%02X", c[0] & 0xff, c[1] & 0xff, c[2] & 0xff));
+                    }
+                }
+                obj.put("colors", arr);
+                obj.put("style", dynStyle);
+                obj.put("spectrumMode", dynSpectrumMode);
+                obj.put("stepSeconds", dynStepSeconds);
+                obj.put("depth", dynDepthPct);
+                obj.put("brightness", dynBrightness);
+                obj.put("label", dynLabel);
+            }
+            LedNativePrefs.saveDynamicStateJson(ctx, obj.toString());
+        } catch (Exception ignored) {
+            // ignore
+        }
+    }
+
+    public static org.json.JSONObject getLiveDynamicSnapshotJson() {
+        org.json.JSONObject obj = new org.json.JSONObject();
+        try {
+            synchronized (ENGINE_LOCK) {
+                obj.put("running", "dynamic".equals(activeEngineName));
+                obj.put("style", dynStyle);
+                obj.put("spectrumMode", dynSpectrumMode);
+                obj.put("stepSeconds", dynStepSeconds);
+                obj.put("depth", dynDepthPct);
+                obj.put("brightness", dynBrightness);
+                obj.put("label", dynLabel);
+                org.json.JSONArray arr = new org.json.JSONArray();
+                if (dynColors != null) {
+                    for (int[] c : dynColors) {
+                        arr.put(String.format(java.util.Locale.US, "#%02X%02X%02X", c[0] & 0xff, c[1] & 0xff, c[2] & 0xff));
+                    }
+                }
+                obj.put("colors", arr);
+            }
+        } catch (Exception ignored) {}
+        return obj;
     }
 
     public static void configureNativeCircadian(String kind, int durationMin, int startBrightness) {
@@ -551,6 +644,7 @@ public class LedBackgroundService extends Service {
         if (ACTION_STOP_NATIVE_MUSIC.equals(action) || ACTION_STOP_AUDIO.equals(action)) {
             nativeMusicAutonomous = false;
             stopAudioInternal(null);
+            LedNativePrefs.saveActiveEngineMode(this, "none");
             getBleController(this).setStreamActive(isAnyStreamActive());
             refreshActiveEngineName();
             finishIfIdle();
@@ -559,6 +653,7 @@ public class LedBackgroundService extends Service {
 
         if (ACTION_STOP_NATIVE_DYNAMIC.equals(action)) {
             stopNativeDynamicInternal();
+            LedNativePrefs.saveActiveEngineMode(this, "none");
             getBleController(this).setStreamActive(isAnyStreamActive());
             refreshActiveEngineName();
             finishIfIdle();
@@ -699,8 +794,11 @@ public class LedBackgroundService extends Service {
 
         NativeBleController ble = getBleController(this);
         if (nativeMusicAutonomous) {
+            bindServiceBleReconnectHook();
+            ble.cancelMorph();
             ble.setStreamActive(true);
             ble.resetStreamDeadband();
+            LedNativePrefs.saveActiveEngineMode(this, "music");
             if ("dynamic".equals(musicBaseKind) && musicDynColors != null && musicDynColors.length >= 2) {
                 int[] firstC = musicDynColors[0];
                 ble.sendAtomicColorPriority(firstC[0], firstC[1], firstC[2], musicBaseBrightness);
@@ -773,14 +871,18 @@ public class LedBackgroundService extends Service {
             activeMode = musicMode;
             dynamicBase = "dynamic".equals(musicBaseKind)
                 && ("spectrum".equals(musicDynStyle) || (musicDynColors != null && musicDynColors.length >= 2));
-            double maxBr = Math.max(8.0, (double) musicBaseBrightness);
-            double minBr = Math.min(maxBr - 4.0, Math.max(0.0, (maxBr * musicFloorPct) / 100.0));
+            double maxBr = Math.max(12.0, (double) musicBaseBrightness);
+            double vibe = Math.max(0.18, Math.min(1.0, out.vibeFactor));
+            // Двухконтурный Вайб v1.9.0: в тихих куплетах огни мягкие (<55%), на дропах раскрываются до 100%!
+            double vibeCeiling = Math.max(8.0, Math.min(100.0, maxBr * vibe));
+            double rawFloor = Math.min(maxBr - 4.0, Math.max(0.0, (double) musicFloorPct));
+            double minBr = Math.min(rawFloor, vibeCeiling * 0.68);
             double punchCurve = 0.72 + (sharedBeatDetector.getPunch() / 100.0) * 0.88;
             double shapedEnv = Math.pow(Math.max(0.0, Math.min(1.0, out.envelope)), punchCurve);
 
             long dtPhase = musicLastPhaseAtMs > 0L
                 ? Math.max(4L, Math.min(120L, now - musicLastPhaseAtMs))
-                : 32L;
+                : 22L;
             musicLastPhaseAtMs = now;
 
             if ("rhythm".equals(activeMode)) {
@@ -819,16 +921,18 @@ public class LedBackgroundService extends Service {
                         }
                     }
                 }
-                double blendT = Math.min(1.0, Math.max(0.0, (now - rhythmBlendStartMs) / 170.0));
-                double smoothBlend = 1.0 - Math.pow(1.0 - blendT, 3.0);
+                double blendMs = 140.0 + (1.0 - vibe) * 200.0;
+                double blendT = Math.min(1.0, Math.max(0.0, (now - rhythmBlendStartMs) / blendMs));
+                double smoothBlend = LedProtocolCodec.smootherstep(blendT);
                 double[] blended = LedProtocolCodec.interpolateOklabFloat(rhythmFromRgb, rhythmToRgb, smoothBlend);
                 sendRf = blended[0];
                 sendGf = blended[1];
                 sendBf = blended[2];
-                sendBrFloat = minBr + (maxBr - minBr) * shapedEnv;
+                sendBrFloat = minBr + (vibeCeiling - minBr) * shapedEnv;
             } else if ("boost".equals(activeMode)) {
-                // Разгон: эффект Динамики (или палитра) ускоряется на громких долях и битах
-                double speedMult = 0.42 + out.level * 1.45 + out.envelope * 2.9;
+                // Разгон: в тихой яме почти замирает, на громких дропах летит в такт битам!
+                double vibeSpeedScale = 0.22 + 0.78 * vibe;
+                double speedMult = vibeSpeedScale * (0.45 + out.level * 1.35 + out.envelope * 2.8);
                 musicDynamicPhaseMs += dtPhase * speedMult;
                 int[][] seq = dynamicBase ? musicDynColors : musicPalette;
                 String st = dynamicBase ? musicDynStyle : "crossfade";
@@ -848,11 +952,11 @@ public class LedBackgroundService extends Service {
                 sendGf = baseSample.gFloat;
                 sendBf = baseSample.bFloat;
                 double baseFrac = baseSample.brightnessFloat / Math.max(1.0, maxBr);
-                double audioLift = 0.62 + 0.38 * Math.max(out.level * 0.85, shapedEnv);
-                sendBrFloat = Math.max(minBr, Math.min(100.0, maxBr * baseFrac * audioLift));
+                double audioLift = 0.56 + 0.44 * Math.max(out.level * 0.85, shapedEnv);
+                sendBrFloat = Math.max(minBr, Math.min(100.0, vibeCeiling * baseFrac * audioLift));
             } else if ("flow".equals(activeMode)) {
                 if (dynamicBase) {
-                    musicDynamicPhaseMs += dtPhase;
+                    musicDynamicPhaseMs += dtPhase * (0.35 + 0.65 * vibe);
                     LedProtocolCodec.DynamicSample baseSample = LedProtocolCodec.sampleDynamicFrame(
                         musicDynColors,
                         musicDynStyle,
@@ -871,11 +975,13 @@ public class LedBackgroundService extends Service {
                     sendBf = musicBaseB;
                 }
                 double flowCurve = Math.pow(Math.max(0.0, Math.min(1.0, out.level)), 0.85);
-                sendBrFloat = minBr + (maxBr - minBr) * flowCurve;
+                sendBrFloat = minBr + (vibeCeiling - minBr) * flowCurve;
             } else {
-                // 'pulse': базовый цвет или активный эффект Динамики идёт, бит добавляет вспышку яркости
+                // 'pulse': точная вспышка в бит с высотой по vibeCeiling + мягкое фоновое дыхание
+                double breath = Math.max(0.0, Math.min(1.0, out.level)) * vibe * 0.14;
+                double drive = Math.min(1.0, Math.max(shapedEnv, breath));
                 if (dynamicBase) {
-                    musicDynamicPhaseMs += dtPhase;
+                    musicDynamicPhaseMs += dtPhase * (0.45 + 0.55 * vibe);
                     LedProtocolCodec.DynamicSample baseSample = LedProtocolCodec.sampleDynamicFrame(
                         musicDynColors,
                         musicDynStyle,
@@ -889,12 +995,12 @@ public class LedBackgroundService extends Service {
                     sendGf = baseSample.gFloat;
                     sendBf = baseSample.bFloat;
                     double baseMod = 0.45 + 0.55 * (baseSample.brightnessFloat / Math.max(1.0, maxBr));
-                    sendBrFloat = (minBr + (maxBr - minBr) * shapedEnv) * baseMod;
+                    sendBrFloat = (minBr + (vibeCeiling - minBr) * drive) * baseMod;
                 } else {
                     sendRf = musicBaseR;
                     sendGf = musicBaseG;
                     sendBf = musicBaseB;
-                    sendBrFloat = minBr + (maxBr - minBr) * shapedEnv;
+                    sendBrFloat = minBr + (vibeCeiling - minBr) * drive;
                 }
             }
 
@@ -909,7 +1015,7 @@ public class LedBackgroundService extends Service {
         }
 
         // Атомарная 1-пакетная отправка напрямую в BluetoothGatt без WebView!
-        // На спаде бита или на динамической базе — deadband 1 (бархатный спад без ступенек), в шуме — 2.
+        // Фронт бита (isBeat=true) уходит в приоритетный слот мгновенно (<25 мс), спад идёт гладко на 30–35 Гц!
         int dbThreshold = (dynamicBase || out.envelope > 0.015 || out.isBeat) ? 1 : 2;
         NativeBleController ble = getBleController(this);
         ble.sendAtomicStreamFrame(sendRf, sendGf, sendBf, sendBrFloat, dbThreshold, out.isBeat);
@@ -924,6 +1030,8 @@ public class LedBackgroundService extends Service {
                 out.bassEnergy,
                 out.threshold,
                 out.envelope,
+                out.vibeEnergy,
+                out.vibeFactor,
                 out.isBeat,
                 sendR,
                 sendG,
@@ -936,10 +1044,36 @@ public class LedBackgroundService extends Service {
         }
     }
 
-    // ==================== АВТОНОМНАЯ ДИНАМИКА В JAVA (20 ГЦ, 7 АЛГОРИТМОВ) ====================
+    // ==================== АВТОНОМНАЯ ДИНАМИКА В JAVA (33 ГЦ, 8 АЛГОРИТМОВ, ЖИВОЙ БЛЕНД + РЕКОННЕКТ) ====================
+
+    private void bindServiceBleReconnectHook() {
+        NativeBleController ble = getBleController(this);
+        ble.setServiceReconnectHook(() -> {
+            // v1.9.0: при восстановлении BLE-связи (даже при выгруженном WebView!)
+            // НИКОГДА не сбрасываем темп и эффект — восстанавливаем питание и мягко разгораемся за 500 мс!
+            ble.reloadConfigFromPrefs();
+            if (dynamicFuture != null) {
+                ble.sendPower(true);
+                ble.setStreamActive(true);
+                ble.resetStreamDeadband();
+                synchronized (ENGINE_LOCK) {
+                    dynBlendFromRgb = new double[] { 0.0, 0.0, 0.0 };
+                    dynBlendFromBr = 0.0;
+                    dynBlendStartMs = System.currentTimeMillis();
+                    dynBlendDurationMs = 500L;
+                    dynForceImmediate = true;
+                }
+            } else if (nativeMusicAutonomous && !AUDIO_NONE.equals(currentAudioMode)) {
+                ble.sendPower(true);
+                ble.setStreamActive(true);
+                ble.resetStreamDeadband();
+            }
+        });
+    }
 
     private void startNativeDynamicLoop() {
         stopNativeDynamicInternal();
+        bindServiceBleReconnectHook();
         if (dynamicExecutor == null || dynamicExecutor.isShutdown()) {
             dynamicExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "GrisardNativeDynamic");
@@ -949,6 +1083,15 @@ public class LedBackgroundService extends Service {
         }
         dynamicStartedAtMs = System.currentTimeMillis();
         NativeBleController ble = getBleController(this);
+        ble.cancelMorph();
+        double[] entry = ble.getLastOutputFloat();
+        synchronized (ENGINE_LOCK) {
+            dynBlendFromRgb = new double[] { entry[0], entry[1], entry[2] };
+            dynBlendFromBr = entry[3];
+            dynBlendStartMs = dynamicStartedAtMs;
+            dynBlendDurationMs = 750L;
+        }
+        LedNativePrefs.saveActiveEngineMode(this, "dynamic");
         ble.setStreamActive(true);
         ble.resetStreamDeadband();
 
@@ -964,6 +1107,10 @@ public class LedBackgroundService extends Service {
                     int depth;
                     int br;
                     boolean forceNow;
+                    double[] blendFrom;
+                    double blendFromBr;
+                    long blendStart;
+                    long blendDur;
                     synchronized (ENGINE_LOCK) {
                         colors = dynColors;
                         style = dynStyle;
@@ -973,6 +1120,10 @@ public class LedBackgroundService extends Service {
                         br = dynBrightness;
                         forceNow = dynForceImmediate;
                         dynForceImmediate = false;
+                        blendFrom = dynBlendFromRgb;
+                        blendFromBr = dynBlendFromBr;
+                        blendStart = dynBlendStartMs;
+                        blendDur = dynBlendDurationMs;
                     }
                     LedProtocolCodec.DynamicSample sample = LedProtocolCodec.sampleDynamicFrame(
                         colors,
@@ -983,11 +1134,35 @@ public class LedBackgroundService extends Service {
                         br,
                         specMode
                     );
+
+                    double outRf = sample.rFloat;
+                    double outGf = sample.gFloat;
+                    double outBf = sample.bFloat;
+                    double outBrf = sample.brightnessFloat;
+
+                    if (blendFrom != null && blendDur > 0L) {
+                        double rawT = (double) (now - blendStart) / (double) blendDur;
+                        if (rawT >= 1.0) {
+                            synchronized (ENGINE_LOCK) {
+                                dynBlendFromRgb = null;
+                                dynBlendDurationMs = 0L;
+                            }
+                        } else if (rawT > 0.0) {
+                            double eased = LedProtocolCodec.smootherstep(rawT);
+                            double[] targetRgb = new double[] { outRf, outGf, outBf };
+                            double[] mixed = LedProtocolCodec.interpolateOklabFloat(blendFrom, targetRgb, eased);
+                            outRf = mixed[0];
+                            outGf = mixed[1];
+                            outBf = mixed[2];
+                            outBrf = blendFromBr + (outBrf - blendFromBr) * eased;
+                        }
+                    }
+
                     getBleController(this).sendAtomicStreamFrame(
-                        sample.rFloat,
-                        sample.gFloat,
-                        sample.bFloat,
-                        sample.brightnessFloat,
+                        outRf,
+                        outGf,
+                        outBf,
+                        outBrf,
                         1,
                         forceNow
                     );
@@ -995,7 +1170,13 @@ public class LedBackgroundService extends Service {
                     NativeCallbacks ncb = nativeCallbacks;
                     if (ncb != null && uiVisible && (forceNow || now - lastDynamicUiEmitMs >= 80L)) {
                         lastDynamicUiEmitMs = now;
-                        ncb.onDynamicFrame(sample.r, sample.g, sample.b, sample.brightness, sample.activeIndex);
+                        ncb.onDynamicFrame(
+                            LedProtocolCodec.clampByte(outRf),
+                            LedProtocolCodec.clampByte(outGf),
+                            LedProtocolCodec.clampByte(outBf),
+                            LedProtocolCodec.clampPercent(outBrf, 0, 100),
+                            sample.activeIndex
+                        );
                     }
                 } catch (Exception ignored) {
                     // ignore
@@ -1436,7 +1617,7 @@ public class LedBackgroundService extends Service {
                 vis.setScalingMode(Visualizer.SCALING_MODE_NORMALIZED);
 
                 int maxRate = Visualizer.getMaxCaptureRate();
-                int rateMilliHz = Math.min(maxRate, 32000);
+                int rateMilliHz = Math.min(maxRate, 48000); // ~48 Гц для точного onset-попадания в бит
 
                 vis.setDataCaptureListener(
                     new Visualizer.OnDataCaptureListener() {
@@ -2002,6 +2183,9 @@ public class LedBackgroundService extends Service {
         serviceActive = false;
         foregroundPromoted = false;
         activeEngineName = "none";
+        if (stoppedByUser) {
+            LedNativePrefs.saveActiveEngineMode(this, "none");
+        }
 
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
@@ -2072,6 +2256,9 @@ public class LedBackgroundService extends Service {
         stopIntent.setAction(ACTION_STOP_FROM_NOTIFICATION);
         PendingIntent stopPending = PendingIntent.getService(this, 101, stopIntent, piFlags);
 
+        String customName = LedNativePrefs.getCustomStripName(this);
+        String brand = (customName != null && !customName.isEmpty()) ? customName : "Ореол";
+
         String title;
         String text;
 
@@ -2080,28 +2267,28 @@ public class LedBackgroundService extends Service {
             : "";
 
         if (AUDIO_MICROPHONE.equals(currentAudioMode)) {
-            title = "Ореол · Музыка (Микрофон)";
+            title = brand + " · Музыка (Микрофон)";
             text = "Автономная реакция в фоне" + baseInfo;
         } else if (AUDIO_PLAYBACK_CAPTURE.equals(currentAudioMode)) {
-            title = "Ореол · Музыка (Захват)";
+            title = brand + " · Музыка (Захват)";
             text = "Синхронизация со звуком телефона" + baseInfo;
         } else if (AUDIO_VISUALIZER.equals(currentAudioMode)) {
-            title = "Ореол · Музыка (Устройство)";
+            title = brand + " · Музыка (Устройство)";
             text = "Синхронизация со звуком в фоне" + baseInfo;
         } else if (dynamicFuture != null || KEEP_DYNAMIC.equals(currentKeepAliveMode)) {
-            title = "Ореол · Динамика";
+            title = brand + " · Динамика";
             text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Автономный световой эффект в фоне";
         } else if (KEEP_SLEEP.equals(currentKeepAliveMode)) {
-            title = "Ореол · Засыпание";
+            title = brand + " · Засыпание";
             text = "Мягкий закат и выключение ленты в фоне";
         } else if (KEEP_SUNRISE.equals(currentKeepAliveMode)) {
-            title = "Ореол · Рассвет";
+            title = brand + " · Рассвет";
             text = "Плавное разгорание ленты в фоне";
         } else if (KEEP_TIMER.equals(currentKeepAliveMode)) {
-            title = "Ореол · Ночной таймер";
+            title = brand + " · Ночной таймер";
             text = currentKeepAliveLabel != null ? currentKeepAliveLabel : "Выполнение команды выключения";
         } else {
-            title = "Ореол";
+            title = brand;
             text = "Фоновое управление лентой активно";
         }
 

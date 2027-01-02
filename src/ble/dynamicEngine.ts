@@ -3,7 +3,7 @@ import { KeepAwake } from '@capacitor-community/keep-awake';
 import { describeRgbColor, hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
 import { bleManager } from './BleManager';
 import { clampByte, clampPercent } from './channelOrder';
-import { interpolateOklabFloat, sampleOklabCatmullRomFloat } from './colorTransition';
+import { interpolateOklabFloat, sampleOklabCatmullRomFloat, smootherstep } from './colorTransition';
 import { hsvToFloatRgb, warpedAngleToHue } from './ledCalibration';
 import { isNativeLedAvailable, NativeLed } from './nativeLed';
 import type {
@@ -448,6 +448,12 @@ export class CustomDynamicEngine {
   private nativeSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private lastNativeSyncAtMs = 0;
 
+  // Плавный живой кроссфейд (blend) при входе в Динамику, смене эффекта или реконнекте (v1.9.0)
+  private blendFromColor: FloatRgb | null = null;
+  private blendFromBrightness = 0;
+  private blendStartMs = 0;
+  private blendDurationMs = 0;
+
   private snapshot: DynamicEngineSnapshot = {
     running: false,
     activeIndex: 0,
@@ -458,10 +464,48 @@ export class CustomDynamicEngine {
   constructor() {
     this.bleReconnectUnsub = bleManager.onReconnected(() => {
       if (!this.snapshot.running || isNativeLedAvailable()) return;
+      // v1.9.0: НИКОГДА не сбрасываем темп и фазу — делаем мягкое 500 мс разгорание ровно того же эффекта!
       bleManager.resetStreamDeadband();
       bleManager.setStreamActive(true);
+      this.startEntryBlend({ r: 0, g: 0, b: 0 }, 0, 500);
+      this.lastTickAtMs = 0;
       this.tickNow(Date.now());
     });
+  }
+
+  private startEntryBlend(fromColor: FloatRgb, fromBrightness: number, durationMs: number): void {
+    const speed = bleManager.getTransitionSpeed();
+    if (speed === 'instant' || durationMs <= 0) {
+      this.blendFromColor = null;
+      this.blendDurationMs = 0;
+      return;
+    }
+    const mult = speed === 'fast' ? 0.38 : speed === 'smooth' ? 0.75 : 1.0;
+    this.blendFromColor = { ...fromColor };
+    this.blendFromBrightness = Math.max(0, Math.min(100, fromBrightness));
+    this.blendStartMs = Date.now();
+    this.blendDurationMs = Math.round(durationMs * mult);
+  }
+
+  private applyEntryBlend(
+    targetColor: FloatRgb,
+    targetBr: number,
+    nowMs: number,
+  ): { colorFloat: FloatRgb; brightnessFloat: number } {
+    if (!this.blendFromColor || this.blendDurationMs <= 0) {
+      return { colorFloat: targetColor, brightnessFloat: targetBr };
+    }
+    const rawT = (nowMs - this.blendStartMs) / this.blendDurationMs;
+    if (rawT >= 1) {
+      this.blendFromColor = null;
+      this.blendDurationMs = 0;
+      return { colorFloat: targetColor, brightnessFloat: targetBr };
+    }
+    const eased = smootherstep(Math.max(0, rawT));
+    return {
+      colorFloat: interpolateOklabFloat(this.blendFromColor, targetColor, eased),
+      brightnessFloat: this.blendFromBrightness + (targetBr - this.blendFromBrightness) * eased,
+    };
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -538,19 +582,28 @@ export class CustomDynamicEngine {
     immediate?: boolean;
   }): void {
     let visualChanged = false;
+    let shouldCrossfadeEffect = false;
     if (params.colors && params.colors.length >= 2) {
+      const colorsChanged =
+        params.colors.length !== this.colorHexes.length ||
+        params.colors.some((c, i) => c !== this.colorHexes[i]);
       // Без верхнего ограничения длины цепочки!
       this.colorHexes = [...params.colors];
       this.colors = this.colorHexes.map(hexToRgb);
-      visualChanged = true;
+      if (colorsChanged) {
+        visualChanged = true;
+        shouldCrossfadeEffect = true;
+      }
     }
     if (params.style !== undefined && params.style !== this.style) {
       this.style = params.style;
       visualChanged = true;
+      shouldCrossfadeEffect = true;
     }
     if (params.spectrumMode !== undefined && params.spectrumMode !== this.spectrumMode) {
       this.spectrumMode = params.spectrumMode;
       visualChanged = true;
+      shouldCrossfadeEffect = true;
     }
     if (params.stepSeconds !== undefined) {
       const nextStep = Math.max(
@@ -587,6 +640,15 @@ export class CustomDynamicEngine {
       return;
     }
 
+    // При смене стиля или палитры запускаем плавный 650 мс кроссфейд от последнего вывода (без вспышки!)
+    if (shouldCrossfadeEffect && !params.immediate) {
+      const curOut = bleManager.getLastOutputFloat();
+      this.startEntryBlend(curOut.colorFloat, curOut.brightnessFloat, 650);
+    } else if (params.immediate) {
+      this.blendFromColor = null;
+      this.blendDurationMs = 0;
+    }
+
     // В JS-движке немедленно пересчитываем текущий кадр без сброса фазы и без задержки!
     const nowMs = Date.now();
     const sample = sampleCustomDynamicFrame(
@@ -598,7 +660,12 @@ export class CustomDynamicEngine {
       this.depth,
       this.spectrumMode,
     );
-    bleManager.sendStreamFrame(sample.colorFloat, sample.brightnessFloat, true);
+    const blended = this.applyEntryBlend(sample.colorFloat, sample.brightnessFloat, nowMs);
+    bleManager.sendStreamFrame(
+      blended.colorFloat,
+      blended.brightnessFloat,
+      Boolean(params.immediate),
+    );
     this.lastTickAtMs = nowMs;
     this.lastNotifiedColor = sample.color;
     if (this.style === 'spectrum') {
@@ -645,9 +712,17 @@ export class CustomDynamicEngine {
       return;
     }
 
+    const entryState = bleManager.getLastOutputFloat();
+    this.startEntryBlend(entryState.colorFloat, entryState.brightnessFloat, 750);
+
     bleManager.resetStreamDeadband();
     bleManager.setStreamActive(true);
-    bleManager.sendStreamFrame(first.colorFloat, first.brightnessFloat, true);
+    const firstBlended = this.applyEntryBlend(
+      first.colorFloat,
+      first.brightnessFloat,
+      this.startedAtMs,
+    );
+    bleManager.sendStreamFrame(firstBlended.colorFloat, firstBlended.brightnessFloat, true);
 
     if (!Capacitor.isNativePlatform() || !this.useNativeBackground) {
       void this.acquireWakeLock();
@@ -655,7 +730,7 @@ export class CustomDynamicEngine {
 
     this.timer = setInterval(() => {
       this.tickNow(Date.now());
-    }, 32);
+    }, 30);
   }
 
   private async startNativeAndroidDynamic(): Promise<void> {
@@ -723,7 +798,8 @@ export class CustomDynamicEngine {
       this.depth,
       this.spectrumMode,
     );
-    bleManager.sendStreamFrame(sample.colorFloat, sample.brightnessFloat, false);
+    const blended = this.applyEntryBlend(sample.colorFloat, sample.brightnessFloat, nowMs);
+    bleManager.sendStreamFrame(blended.colorFloat, blended.brightnessFloat, false);
 
     this.snapshot.currentColor = sample.color;
     this.snapshot.currentBrightness = sample.brightness;

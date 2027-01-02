@@ -50,7 +50,7 @@ export interface LedCalibrationConfig {
   turnOnFloorB?: number;
 }
 
-export type TransitionSpeedMode = 'smooth' | 'fast' | 'instant';
+export type TransitionSpeedMode = 'silk' | 'smooth' | 'fast' | 'instant';
 
 /** 8 алгоритмов конструктора Динамики (1-к-1 с LedProtocolCodec.java), вкл. «Весь RGB» */
 export type DynamicTransitionStyle =

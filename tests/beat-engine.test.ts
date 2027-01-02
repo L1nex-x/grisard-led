@@ -19,7 +19,12 @@ import {
   sampleCustomDynamicFrame,
 } from '../src/ble/dynamicEngine';
 import { calibrateAtomicStreamBytes, DEFAULT_CALIBRATION_CONFIG } from '../src/ble/ledCalibration';
-import { DEFAULT_APP_STATE, loadPersistedState, savePersistedState } from '../src/storage/storage';
+import {
+  DEFAULT_APP_STATE,
+  loadPersistedState,
+  STORAGE_KEY,
+  savePersistedState,
+} from '../src/storage/storage';
 import {
   APP_VERSION,
   canInstallOtaUpdate,
@@ -254,57 +259,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.8.5 («Ореол»):
-//    — для установленного APK v1.8.4 (nativeSchema = '1.8.4') релиз v1.8.5 (minNativeVersion = '1.8.5')
+// 8. OTA-логика v1.9.0 («Ореол»):
+//    — для установленного APK v1.8.5 (nativeSchema = '1.8.5') релиз v1.9.0 (minNativeVersion = '1.9.0')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.8.5 (1.8.5 -> 1.8.6) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.9.0 (1.9.0 -> 1.9.1) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.8.5');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.8.5');
-  assert.equal(cleanVersion('v1.8.5-rc1'), '1.8.5');
-  assert.equal(isNewerVersion('1.8.5', '1.8.4'), true);
-  assert.equal(isNewerVersion('1.8.5', '1.8.5'), false);
+  assert.equal(APP_VERSION, '1.9.0');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.9.0');
+  assert.equal(cleanVersion('v1.9.0-rc1'), '1.9.0');
+  assert.equal(isNewerVersion('1.9.0', '1.8.5'), true);
+  assert.equal(isNewerVersion('1.9.0', '1.9.0'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade185 = parsePagesManifest(
+  const nativeUpgrade190 = parsePagesManifest(
     {
-      version: '1.8.5',
+      version: '1.9.0',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.5',
+      minNativeVersion: '1.9.0',
     },
-    '1.8.4',
+    '1.8.5',
   );
-  assert.ok(nativeUpgrade185 !== null);
-  assert.equal(nativeUpgrade185.version, '1.8.5');
+  assert.ok(nativeUpgrade190 !== null);
+  assert.equal(nativeUpgrade190.version, '1.9.0');
   assert.equal(
-    nativeUpgrade185.requiresApkUpdate,
+    nativeUpgrade190.requiresApkUpdate,
     true,
-    '1.8.4 -> 1.8.5 MUST require APK install due to Java Pure Red / Scarlet codec sync',
+    '1.8.5 -> 1.9.0 MUST require APK install due to Java Morpher / Vibe / Persistent Dynamic core',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade185, true),
+    canInstallOtaUpdate(nativeUpgrade190, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta186 = parsePagesManifest(
+  const futureOta191 = parsePagesManifest(
     {
-      version: '1.8.6',
+      version: '1.9.1',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.8.5',
+      minNativeVersion: '1.9.0',
     },
-    '1.8.5',
+    '1.9.0',
   );
-  assert.ok(futureOta186 !== null);
-  assert.equal(futureOta186.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta186, true), true);
+  assert.ok(futureOta191 !== null);
+  assert.equal(futureOta191.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta191, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta186, false),
+    canInstallOtaUpdate(futureOta191, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -339,11 +344,11 @@ import {
   assert.equal(sunriseStart.brightness, 1);
   assert.ok(sunriseEnd.brightness >= 80 && sunriseEnd.done);
 
-  assert.equal(getReconnectDelayMs(0), 1000);
+  assert.equal(getReconnectDelayMs(0), 1200);
   assert.equal(getReconnectDelayMs(1), 2000);
-  assert.equal(getReconnectDelayMs(2), 4000);
-  assert.equal(getReconnectDelayMs(3), 8000);
-  assert.equal(getReconnectDelayMs(5), 8000);
+  assert.equal(getReconnectDelayMs(2), 3500);
+  assert.equal(getReconnectDelayMs(3), 5000);
+  assert.equal(getReconnectDelayMs(5), 5000);
 
   const rgba = new Uint8ClampedArray(4 * 120);
   for (let i = 0; i < 40; i += 1) {
@@ -1112,6 +1117,223 @@ import {
   liveDyn.dispose();
 }
 
+// 20. Музыка «под бит и вайб трека» v1.9.0: двухконтурный Macro-Loudness Vibe + Onset
+{
+  const det = new BeatDetector({
+    sampleRate: 48000,
+    fftSize: 512,
+    cooldownMs: 145,
+    punch: 70,
+    vibeDepth: 70,
+  });
+  det.setSensitivity(65);
+
+  const eng = new AudioEngine();
+  eng.updateRuntimeParams({ baseBrightness: 100 });
+  eng.setSubMode('pulse');
+  eng.setTuning({ floor: 8, punch: 70, vibeDepth: 70 });
+
+  let quietMaxBr = 0;
+  let dropMaxBr = 0;
+  let breakdownMaxBr = 0;
+  let dropBeats = 0;
+  let silenceBeats = 0;
+
+  // Фаза A (0..4 сек): тихое вступление (RMS ~ 0.14, мягкие удары)
+  for (let t = 0; t < 4000; t += 20) {
+    const phase = t % 500;
+    const kick = phase < 35 ? 0.12 : 0;
+    const out = det.processEnergies(0.08 + kick, 0.13 + kick * 0.4, t);
+    if (t >= 1200) {
+      const target = eng.computeLedTarget(out);
+      if (target.targetBrightness > quietMaxBr) quietMaxBr = target.targetBrightness;
+    }
+  }
+
+  // Фаза B (4..8 сек): громкий дроп (RMS ~ 0.85, мощные удары)
+  for (let t = 4000; t < 8000; t += 20) {
+    const phase = (t - 4000) % 480;
+    const kick = phase < 35 ? 0.36 : 0;
+    const out = det.processEnergies(0.55 + kick, 0.82 + kick * 0.35, t);
+    if (out.isBeat) dropBeats += 1;
+    if (t >= 5200) {
+      const target = eng.computeLedTarget(out);
+      if (target.targetBrightness > dropMaxBr) dropMaxBr = target.targetBrightness;
+    }
+  }
+
+  // Фаза C (8..13 сек): тихая яма после дропа (RMS ~ 0.15) — trackLoudPeak помнит дроп 40 сек!
+  for (let t = 8000; t < 13000; t += 20) {
+    const phase = (t - 8000) % 520;
+    const kick = phase < 35 ? 0.14 : 0;
+    const out = det.processEnergies(0.08 + kick, 0.14 + kick * 0.35, t);
+    if (t >= 10200) {
+      const target = eng.computeLedTarget(out);
+      if (target.targetBrightness > breakdownMaxBr) breakdownMaxBr = target.targetBrightness;
+    }
+  }
+
+  // Фаза D (13..15 сек): полная тишина -> 0 ложных ударов
+  for (let t = 13000; t < 15000; t += 20) {
+    const out = det.processEnergies(0.005, 0.005, t);
+    if (out.isBeat) silenceBeats += 1;
+  }
+
+  assert.ok(
+    quietMaxBr < 58,
+    `Quiet verse must stay calm (<58% brightness at vibeDepth=70), got ${quietMaxBr}%`,
+  );
+  assert.ok(dropMaxBr >= 92, `Loud drop must expand to >= 92% brightness, got ${dropMaxBr}%`);
+  assert.ok(
+    breakdownMaxBr < 58,
+    `Quiet breakdown after loud drop must fall back (<58%), got ${breakdownMaxBr}%`,
+  );
+  assert.ok(dropBeats >= 5, `Drop must trigger crisp onset beats (>=5), got ${dropBeats}`);
+  assert.equal(silenceBeats, 0, 'Silence must trigger 0 false beats');
+
+  // При vibeDepth = 0 вайб отключён -> даже тихий удар способен раскрываться до ~100%
+  det.setVibeDepth(0);
+  const flatVibe = det.processEnergies(0.28, 0.16, 15040);
+  assert.equal(flatVibe.vibeFactor, 1, 'vibeDepth=0 must keep vibeFactor === 1');
+  eng.dispose();
+}
+
+// 21. Неубиваемое сохранение темпа и режима Динамики при обрыве и переподключении BLE (v1.9.0)
+{
+  bleManager.enableDemoMode();
+  const dyn = new CustomDynamicEngine();
+  dyn.updateParams({
+    colors: ['#FF4411', '#22AAFF', '#AA44FF'],
+    style: 'crossfade',
+    stepSeconds: 17.5,
+    depth: 84,
+    baseBrightness: 88,
+  });
+  dyn.start();
+
+  assert.equal(dyn.getLiveParams().stepSeconds, 17.5);
+  assert.equal(dyn.getSnapshot().running, true);
+  assert.equal(bleManager.isStreamActive(), true);
+
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.simulateDisconnectAndReconnect();
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(
+    dyn.getLiveParams().stepSeconds,
+    17.5,
+    'Dynamic stepSeconds MUST survive BLE disconnect & reconnect unchanged',
+  );
+  assert.equal(dyn.getLiveParams().style, 'crossfade');
+  assert.equal(dyn.getLiveParams().depth, 84);
+  assert.equal(
+    dyn.getSnapshot().running,
+    true,
+    'Dynamic engine MUST stay running across BLE disconnect & reconnect',
+  );
+  assert.equal(bleManager.isStreamActive(), true);
+
+  const hist = bleManager.getSnapshot().packetHistory;
+  assert.ok(
+    hist.some((p) => p.command === 'power'),
+    'Reconnect during active Dynamic must restore strip power',
+  );
+  assert.ok(
+    hist.some((p) => p.command === 'color'),
+    'Reconnect during active Dynamic must resume dynamic frames cleanly',
+  );
+  dyn.dispose();
+}
+
+// 22. Миграция localStorage v8 -> v9 и сохранение всех 6 тем персонализации (калибровка v1.8.5 не тронута!)
+{
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, val: string) => store.set(k, val),
+    },
+  };
+  try {
+    // 22a. Миграция из v1.8.5 (schemaVersion: 8)
+    store.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 8,
+        theme: 'dark',
+        oledNightMode: false,
+        transitionSpeed: 'smooth',
+        calibration: {
+          profile: 'grisard-rgb',
+          balance: { r: 100, g: 100, b: 100 },
+          staticDimming: 'software',
+          turnOnFloorG: 8,
+          turnOnFloorB: 9,
+        },
+        musicTuning: {
+          focus: 'beat',
+          punch: 70,
+          floor: 12,
+          cooldownMs: 145,
+        },
+        mode: 'custom-dynamic',
+        dynamicStepSeconds: 14.5,
+      }),
+    );
+
+    const migrated = loadPersistedState();
+    assert.equal(migrated.schemaVersion, 9);
+    assert.equal(migrated.themeId, 'obsidian');
+    assert.equal(migrated.transitionSpeed, 'silk', 'v8 smooth migrates to v9 silk');
+    assert.equal(migrated.accentMode, 'live');
+    assert.equal(migrated.domeIntensity, 'subtle');
+    assert.equal(migrated.arcStyle, 'classic');
+    assert.equal(migrated.musicTuning.vibeDepth, 70);
+    assert.equal(
+      migrated.mode,
+      'custom-dynamic',
+      'custom-dynamic mode must persist across reloads',
+    );
+    assert.equal(migrated.dynamicStepSeconds, 14.5);
+    assert.equal(migrated.calibration.turnOnFloorG, 8, 'v1.8.5 floorG=8 must stay intact');
+    assert.equal(migrated.calibration.turnOnFloorB, 9, 'v1.8.5 floorB=9 must stay intact');
+
+    // 22b. Сохранение и чтение полной персонализации (тема Графит / Полночь / Тёплый шёлк, имя комнаты, HEX/RGB)
+    for (const tid of [
+      'obsidian',
+      'ceramic',
+      'oled',
+      'graphite',
+      'midnight',
+      'warm-silk',
+    ] as const) {
+      savePersistedState({
+        ...DEFAULT_APP_STATE,
+        themeId: tid,
+        accentMode: 'ice',
+        domeIntensity: 'rich',
+        arcStyle: 'bold',
+        customStripName: 'Спальня',
+        showColorCode: true,
+        startTab: 'dynamic',
+        hapticLevel: 'crisp',
+      });
+      const loaded = loadPersistedState();
+      assert.equal(loaded.themeId, tid);
+      assert.equal(loaded.accentMode, 'ice');
+      assert.equal(loaded.domeIntensity, 'rich');
+      assert.equal(loaded.arcStyle, 'bold');
+      assert.equal(loaded.customStripName, 'Спальня');
+      assert.equal(loaded.showColorCode, true);
+      assert.equal(loaded.startTab, 'dynamic');
+      assert.equal(loaded.hapticLevel, 'crisp');
+    }
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+}
+
 console.log(
-  '✓ Beat DSP (10-min 18k-frame stress test), Unlimited Colors, 165-Color OKLab Dictionary, Full RGB Live Pastel & OTA v1.8.5 tests passed',
+  '✓ Beat DSP (10-min 18k-frame + Vibe/Onset), Unbreakable Dynamic Reconnect, Personalization v9 & OTA v1.9.0 tests passed',
 );

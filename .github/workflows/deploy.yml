@@ -66,11 +66,11 @@ jobs:
             }
             const manifest = {
               version: v,
-              minNativeVersion: "1.8.5",
+              minNativeVersion: "1.9.0",
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               bundleUrl: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Ореол v" + v + ": идеальный Чистый красный строго (R, 0, 0) без малинового оттенка, точный красно-алый без ухода в оранжевый (при сохранении Вишнёвого, Кармина и Морковного), намертво закреплённый нижний док на любых экранах Android и защита ползунков от случайного сбивания при скролле.",
+              notes: "Ореол v" + v + ": супер-плавный режим «Шёлк» (OKLab smootherstep-морфинг при всех сменах цвета, яркости, режимов и питания), Музыка под бит и вайб трека (двухконтурная динамика громкости + мгновенный onset на 50 Гц), неубиваемое сохранение темпа Динамики при обрывах BLE и 6 авторских тем с полной персонализацией приложения.",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Oreol-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),

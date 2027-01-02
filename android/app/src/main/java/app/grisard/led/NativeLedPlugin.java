@@ -68,13 +68,18 @@ public class NativeLedPlugin extends Plugin {
 
         @Override
         public void onReconnected() {
-            // При реконнекте во время автономной Музыки или Динамики восстанавливаем питание автоматически
+            // Основное восстановление питания, Динамики (500 мс fade-in) и Музыки теперь работает
+            // напрямую внутри LedBackgroundService.bindServiceBleReconnectHook() даже без WebView!
             String engine = LedBackgroundService.getActiveEngineName();
             Context ctx = getContext();
-            if (ctx != null && !"none".equals(engine)) {
+            if (ctx != null && "none".equals(engine)) {
                 NativeBleController ble = LedBackgroundService.getBleController(ctx);
-                ble.sendPower(true);
-                ble.resetStreamDeadband();
+                if (LedNativePrefs.getPower(ctx)) {
+                    ble.sendPower(true);
+                    int[] rgb = LedNativePrefs.getLastColor(ctx);
+                    int br = LedNativePrefs.getLastBrightness(ctx);
+                    ble.morphColor(rgb[0], rgb[1], rgb[2], br, 450, true);
+                }
             }
         }
     };
@@ -87,6 +92,8 @@ public class NativeLedPlugin extends Plugin {
                 double bass,
                 double threshold,
                 double envelope,
+                double vibeEnergy,
+                double vibeFactor,
                 boolean isBeat,
                 int r,
                 int g,
@@ -101,6 +108,8 @@ public class NativeLedPlugin extends Plugin {
                 ev.put("bass", bass);
                 ev.put("threshold", threshold);
                 ev.put("envelope", envelope);
+                ev.put("vibeEnergy", vibeEnergy);
+                ev.put("vibeFactor", vibeFactor);
                 ev.put("isBeat", isBeat);
                 ev.put("r", r);
                 ev.put("g", g);
@@ -284,6 +293,7 @@ public class NativeLedPlugin extends Plugin {
         res.put("playbackCaptureSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q);
         res.put("apiLevel", Build.VERSION.SDK_INT);
         res.put("power", LedNativePrefs.getPower(ctx));
+        res.put("liveDynamic", LedBackgroundService.getLiveDynamicSnapshotJson());
         call.resolve(res);
     }
 
@@ -432,6 +442,9 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("turnOnFloorG", LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G),
             call.getInt("turnOnFloorB", LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B)
         );
+        if (call.hasOption("customStripName")) {
+            LedNativePrefs.saveCustomStripName(ctx, call.getString("customStripName", ""));
+        }
         call.resolve();
     }
 
@@ -532,6 +545,22 @@ public class NativeLedPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void morphPower(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            boolean on = call.getBoolean("on", true);
+            int r = call.getInt("r", 245);
+            int g = call.getInt("g", 146);
+            int b = call.getInt("b", 64);
+            int br = call.getInt("brightness", 82);
+            int dur = call.getInt("durationMs", on ? 800 : 1000);
+            LedBackgroundService.getBleController(ctx).morphPower(on, r, g, b, br, dur);
+            LedQuickTileService.requestTileRefresh(ctx);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void sendColor(PluginCall call) {
         Context ctx = getContext();
         if (ctx != null) {
@@ -540,6 +569,34 @@ public class NativeLedPlugin extends Plugin {
             int b = call.getInt("b", 64);
             int br = call.getInt("brightness", 82);
             LedBackgroundService.getBleController(ctx).sendColorPriority(r, g, b, br);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void morphColor(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            int r = call.getInt("r", 245);
+            int g = call.getInt("g", 146);
+            int b = call.getInt("b", 64);
+            int br = call.getInt("brightness", 82);
+            int dur = call.getInt("durationMs", 950);
+            boolean alsoBr = call.getBoolean("alsoUpdateBrightness", false);
+            LedBackgroundService.getBleController(ctx).morphColor(r, g, b, br, dur, alsoBr);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void sendDragFrame(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            int r = call.getInt("r", 245);
+            int g = call.getInt("g", 146);
+            int b = call.getInt("b", 64);
+            int br = call.getInt("brightness", 82);
+            LedBackgroundService.getBleController(ctx).sendDragFrame(r, g, b, br);
         }
         call.resolve();
     }
@@ -710,6 +767,7 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("punch"),
             call.getInt("floor"),
             call.getInt("cooldownMs"),
+            call.getInt("vibeDepth"),
             call.getInt("baseBrightness"),
             parseRgbList(call.getArray("palette")),
             call.getString("baseKind"),
@@ -779,6 +837,7 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("punch", 60),
             call.getInt("floor", 18),
             call.getInt("cooldownMs", 145),
+            call.getInt("vibeDepth", 70),
             r,
             g,
             b,
@@ -805,13 +864,15 @@ public class NativeLedPlugin extends Plugin {
         }
         int[][] colors = parseRgbList(call.getArray("colors"));
         LedBackgroundService.configureNativeDynamic(
+            ctx,
             colors != null ? colors : new int[][] { { 245, 146, 64 }, { 92, 168, 255 } },
             call.getString("style", "crossfade"),
             call.getDouble("stepSeconds", 4.0),
             call.getInt("depth", 70),
             call.getInt("brightness", 82),
             call.getString("spectrumMode", "gamut"),
-            call.getString("label", "Динамика")
+            call.getString("label", "Динамика"),
+            false
         );
 
         LedBackgroundService.setNativeCallbacks(serviceCallbacks);
@@ -832,13 +893,15 @@ public class NativeLedPlugin extends Plugin {
     @PluginMethod
     public void updateNativeDynamicParams(PluginCall call) {
         LedBackgroundService.configureNativeDynamic(
+            getContext(),
             parseRgbList(call.getArray("colors")),
             call.getString("style", "crossfade"),
             call.getDouble("stepSeconds", 4.0),
             call.getInt("depth", 70),
             call.getInt("brightness", 82),
             call.getString("spectrumMode", "gamut"),
-            call.getString("label")
+            call.getString("label"),
+            true
         );
         call.resolve();
     }
