@@ -442,8 +442,9 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("turnOnFloorG", LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G),
             call.getInt("turnOnFloorB", LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B)
         );
-        if (call.hasOption("customStripName")) {
-            LedNativePrefs.saveCustomStripName(ctx, call.getString("customStripName", ""));
+        String customName = call.getString("customStripName");
+        if (customName != null) {
+            LedNativePrefs.saveCustomStripName(ctx, customName);
         }
         call.resolve();
     }
