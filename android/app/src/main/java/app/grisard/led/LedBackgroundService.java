@@ -187,20 +187,20 @@ public class LedBackgroundService extends Service {
     private static volatile int musicCurrentBr = 82;
     private static final NativeBeatDetector sharedBeatDetector = new NativeBeatDetector();
 
-    // Параметры автономной 7-алгоритмовой Динамики
+    // Параметры автономной 8-алгоритмовой Динамики (вкл. «Весь RGB» + «Без BT (чип)»)
     private static volatile int[][] dynColors = new int[][] {
         { 245, 146, 64 },
         { 92, 168, 255 },
     };
     private static volatile String dynStyle = "crossfade";
-    private static volatile String dynSpectrumMode = "gamut";
+    private static volatile String dynSpectrumMode = "gamut"; // gamut | ring | chip
+    private static volatile String dynChipStyle = "smooth-rgb"; // smooth-rgb | rainbow-step | soft-breath
     private static volatile double dynStepSeconds = 4.0;
     private static volatile int dynDepthPct = 70;
     private static volatile int dynBrightness = 82;
     private static volatile String dynLabel = "Динамика";
     private static volatile boolean dynForceImmediate = false;
-    private static volatile double[] dynBlendFromRgb = null;
-    private static volatile double dynBlendFromBr = 0.0;
+    private static volatile double[] dynBlendFromPwm = null;
     private static volatile long dynBlendStartMs = 0L;
     private static volatile long dynBlendDurationMs = 0L;
 
@@ -402,6 +402,10 @@ public class LedBackgroundService extends Service {
         ble.sendAtomicColorPriority(cr, cg, cb, brToSend);
     }
 
+    private static boolean isChipSpectrumLocked() {
+        return "spectrum".equals(dynStyle) && "chip".equals(dynSpectrumMode);
+    }
+
     public static void configureNativeDynamic(
         @Nullable Context ctx,
         int[][] colors,
@@ -410,11 +414,25 @@ public class LedBackgroundService extends Service {
         int depthPct,
         int brightness,
         @Nullable String spectrumMode,
+        @Nullable String chipStyle,
         @Nullable String label,
         boolean crossfadeIfChanged
     ) {
+        boolean sendFullChip = false;
+        boolean sendChipSpeed = false;
+        boolean sendChipBr = false;
+        boolean exitedChip = false;
+        String activeChipStyle;
+        double activeStepSec;
+        int activeBr;
+
         synchronized (ENGINE_LOCK) {
+            boolean wasChip = isChipSpectrumLocked();
             boolean effectSwitched = false;
+            boolean chipStyleChanged = false;
+            boolean stepChanged = false;
+            boolean brChanged = false;
+
             if (colors != null && colors.length > 0) {
                 if (dynColors == null || dynColors.length != colors.length) {
                     effectSwitched = true;
@@ -437,29 +455,88 @@ public class LedBackgroundService extends Service {
                 effectSwitched = true;
             }
             if (spectrumMode != null && !spectrumMode.isEmpty()) {
-                String sm = "ring".equals(spectrumMode) ? "ring" : "gamut";
+                String sm = "chip".equals(spectrumMode)
+                    ? "chip"
+                    : ("ring".equals(spectrumMode) ? "ring" : "gamut");
                 if (!sm.equals(dynSpectrumMode)) {
                     dynSpectrumMode = sm;
                     effectSwitched = true;
                 }
             }
-            dynStepSeconds = Math.max(0.3, Math.min(180.0, stepSeconds));
+            if (chipStyle != null && !chipStyle.isEmpty()) {
+                String cs = "rainbow-step".equals(chipStyle)
+                    ? "rainbow-step"
+                    : ("soft-breath".equals(chipStyle) ? "soft-breath" : "smooth-rgb");
+                if (!cs.equals(dynChipStyle)) {
+                    dynChipStyle = cs;
+                    chipStyleChanged = true;
+                }
+            }
+
+            double nextStep = Math.max(0.3, Math.min(180.0, stepSeconds));
+            if (Math.abs(nextStep - dynStepSeconds) >= 0.05) {
+                dynStepSeconds = nextStep;
+                stepChanged = true;
+            }
             dynDepthPct = Math.max(0, Math.min(100, depthPct));
-            dynBrightness = Math.max(1, Math.min(100, brightness));
+            int nextBr = Math.max(1, Math.min(100, brightness));
+            if (nextBr != dynBrightness) {
+                dynBrightness = nextBr;
+                brChanged = true;
+            }
             if (label != null && !label.isEmpty()) dynLabel = label;
 
-            if (crossfadeIfChanged && effectSwitched && ctx != null && "dynamic".equals(activeEngineName)) {
-                double[] cur = getBleController(ctx).getLastOutputFloat();
-                dynBlendFromRgb = new double[] { cur[0], cur[1], cur[2] };
-                dynBlendFromBr = cur[3];
-                dynBlendStartMs = System.currentTimeMillis();
-                dynBlendDurationMs = 650L;
-            } else {
-                dynForceImmediate = true;
+            boolean nowChip = isChipSpectrumLocked();
+            activeChipStyle = dynChipStyle;
+            activeStepSec = dynStepSeconds;
+            activeBr = dynBrightness;
+
+            if ("dynamic".equals(activeEngineName)) {
+                if (nowChip) {
+                    dynBlendFromPwm = null;
+                    dynBlendDurationMs = 0L;
+                    if (!wasChip || chipStyleChanged) {
+                        sendFullChip = true;
+                    } else {
+                        if (stepChanged) sendChipSpeed = true;
+                        if (brChanged) sendChipBr = true;
+                    }
+                } else {
+                    if (wasChip) {
+                        exitedChip = true;
+                    }
+                    if (crossfadeIfChanged && effectSwitched && ctx != null) {
+                        double[] curPwm = getBleController(ctx).getLastPwmFloat();
+                        dynBlendFromPwm = new double[] { curPwm[0], curPwm[1], curPwm[2] };
+                        dynBlendStartMs = System.currentTimeMillis();
+                        dynBlendDurationMs = 600L;
+                    } else {
+                        dynForceImmediate = true;
+                    }
+                }
             }
         }
 
         if (ctx != null) {
+            NativeBleController ble = getBleController(ctx);
+            if (sendFullChip) {
+                ble.setStreamActive(false);
+                int spd = LedProtocolCodec.stepSecondsToChipSpeed(activeStepSec);
+                ble.sendChipSpectrumSequence(activeChipStyle, spd, activeBr);
+            } else {
+                if (sendChipSpeed) {
+                    int spd = LedProtocolCodec.stepSecondsToChipSpeed(activeStepSec);
+                    ble.updateChipSpectrumSpeed(activeChipStyle, spd);
+                }
+                if (sendChipBr) {
+                    ble.updateChipSpectrumBrightness(activeBr);
+                }
+                if (exitedChip) {
+                    ble.setChipModeActive(false);
+                    ble.setStreamActive(true);
+                    ble.resetStreamDeadband();
+                }
+            }
             persistDynamicSnapshot(ctx);
         }
     }
@@ -477,6 +554,7 @@ public class LedBackgroundService extends Service {
                 obj.put("colors", arr);
                 obj.put("style", dynStyle);
                 obj.put("spectrumMode", dynSpectrumMode);
+                obj.put("chipStyle", dynChipStyle);
                 obj.put("stepSeconds", dynStepSeconds);
                 obj.put("depth", dynDepthPct);
                 obj.put("brightness", dynBrightness);
@@ -495,6 +573,7 @@ public class LedBackgroundService extends Service {
                 obj.put("running", "dynamic".equals(activeEngineName));
                 obj.put("style", dynStyle);
                 obj.put("spectrumMode", dynSpectrumMode);
+                obj.put("chipStyle", dynChipStyle);
                 obj.put("stepSeconds", dynStepSeconds);
                 obj.put("depth", dynDepthPct);
                 obj.put("brightness", dynBrightness);
@@ -654,7 +733,9 @@ public class LedBackgroundService extends Service {
         if (ACTION_STOP_NATIVE_DYNAMIC.equals(action)) {
             stopNativeDynamicInternal();
             LedNativePrefs.saveActiveEngineMode(this, "none");
-            getBleController(this).setStreamActive(isAnyStreamActive());
+            NativeBleController ble = getBleController(this);
+            ble.setChipModeActive(false);
+            ble.setStreamActive(isAnyStreamActive());
             refreshActiveEngineName();
             finishIfIdle();
             return START_NOT_STICKY;
@@ -1044,26 +1125,36 @@ public class LedBackgroundService extends Service {
         }
     }
 
-    // ==================== АВТОНОМНАЯ ДИНАМИКА В JAVA (33 ГЦ, 8 АЛГОРИТМОВ, ЖИВОЙ БЛЕНД + РЕКОННЕКТ) ====================
+    // ==================== АВТОНОМНАЯ ДИНАМИКА В JAVA (50 ГЦ PWM-SPACE, «БЕЗ BT» ЧИП + НЕПРЕРЫВНАЯ ФАЗА) ====================
 
     private void bindServiceBleReconnectHook() {
         NativeBleController ble = getBleController(this);
         ble.setServiceReconnectHook(() -> {
-            // v1.9.0: при восстановлении BLE-связи (даже при выгруженном WebView!)
-            // НИКОГДА не сбрасываем темп и эффект — восстанавливаем питание и мягко разгораемся за 500 мс!
+            // v1.9.1: при обратном включении Bluetooth / реконнекте (даже без WebView!):
+            // — В «Без BT (чип)» НЕ перезаписываем ленту RGB-пакетами (чип сам продолжает крутиться!);
+            // — В потоковых режимах НИКОГДА не сбрасываем dynamicStartedAtMs и dynStepSeconds —
+            //   мягко вливаемся за 400 мс в PWM-пространстве прямо в текущую живую фазу!
             ble.reloadConfigFromPrefs();
             if (dynamicFuture != null) {
+                boolean isChip;
+                synchronized (ENGINE_LOCK) {
+                    isChip = isChipSpectrumLocked();
+                }
+                if (isChip) {
+                    return;
+                }
+                ble.setChipModeActive(false);
                 ble.sendPower(true);
                 ble.setStreamActive(true);
                 ble.resetStreamDeadband();
                 synchronized (ENGINE_LOCK) {
-                    dynBlendFromRgb = new double[] { 0.0, 0.0, 0.0 };
-                    dynBlendFromBr = 0.0;
+                    dynBlendFromPwm = new double[] { 0.0, 0.0, 0.0 };
                     dynBlendStartMs = System.currentTimeMillis();
-                    dynBlendDurationMs = 500L;
+                    dynBlendDurationMs = 400L;
                     dynForceImmediate = true;
                 }
             } else if (nativeMusicAutonomous && !AUDIO_NONE.equals(currentAudioMode)) {
+                ble.setChipModeActive(false);
                 ble.sendPower(true);
                 ble.setStreamActive(true);
                 ble.resetStreamDeadband();
@@ -1084,16 +1175,37 @@ public class LedBackgroundService extends Service {
         dynamicStartedAtMs = System.currentTimeMillis();
         NativeBleController ble = getBleController(this);
         ble.cancelMorph();
-        double[] entry = ble.getLastOutputFloat();
-        synchronized (ENGINE_LOCK) {
-            dynBlendFromRgb = new double[] { entry[0], entry[1], entry[2] };
-            dynBlendFromBr = entry[3];
-            dynBlendStartMs = dynamicStartedAtMs;
-            dynBlendDurationMs = 750L;
-        }
         LedNativePrefs.saveActiveEngineMode(this, "dynamic");
-        ble.setStreamActive(true);
-        ble.resetStreamDeadband();
+
+        boolean initChip;
+        String initChipStyle;
+        double initStepSec;
+        int initBr;
+        synchronized (ENGINE_LOCK) {
+            initChip = isChipSpectrumLocked();
+            initChipStyle = dynChipStyle;
+            initStepSec = dynStepSeconds;
+            initBr = dynBrightness;
+            if (initChip) {
+                dynBlendFromPwm = null;
+                dynBlendDurationMs = 0L;
+            } else {
+                double[] entryPwm = ble.getLastPwmFloat();
+                dynBlendFromPwm = new double[] { entryPwm[0], entryPwm[1], entryPwm[2] };
+                dynBlendStartMs = dynamicStartedAtMs;
+                dynBlendDurationMs = 650L;
+            }
+        }
+
+        if (initChip) {
+            ble.setStreamActive(false);
+            int spd = LedProtocolCodec.stepSecondsToChipSpeed(initStepSec);
+            ble.sendChipSpectrumSequence(initChipStyle, spd, initBr);
+        } else {
+            ble.setChipModeActive(false);
+            ble.setStreamActive(true);
+            ble.resetStreamDeadband();
+        }
 
         dynamicFuture = dynamicExecutor.scheduleAtFixedRate(
             () -> {
@@ -1107,10 +1219,10 @@ public class LedBackgroundService extends Service {
                     int depth;
                     int br;
                     boolean forceNow;
-                    double[] blendFrom;
-                    double blendFromBr;
+                    double[] blendFromPwm;
                     long blendStart;
                     long blendDur;
+                    boolean isChip;
                     synchronized (ENGINE_LOCK) {
                         colors = dynColors;
                         style = dynStyle;
@@ -1120,11 +1232,25 @@ public class LedBackgroundService extends Service {
                         br = dynBrightness;
                         forceNow = dynForceImmediate;
                         dynForceImmediate = false;
-                        blendFrom = dynBlendFromRgb;
-                        blendFromBr = dynBlendFromBr;
+                        blendFromPwm = dynBlendFromPwm;
                         blendStart = dynBlendStartMs;
                         blendDur = dynBlendDurationMs;
+                        isChip = isChipSpectrumLocked();
                     }
+
+                    // В «Без BT (чип)» НЕ шлём RGB в ленту (чтобы не выбить чип!), только плавно двигаем UI-круг!
+                    if (isChip) {
+                        NativeCallbacks ncb = nativeCallbacks;
+                        if (ncb != null && uiVisible && (forceNow || now - lastDynamicUiEmitMs >= 160L)) {
+                            lastDynamicUiEmitMs = now;
+                            LedProtocolCodec.DynamicSample visual = LedProtocolCodec.sampleDynamicFrame(
+                                colors, "spectrum", stepSec, 100, (double) elapsed, br, "chip"
+                            );
+                            ncb.onDynamicFrame(visual.r, visual.g, visual.b, visual.brightness, visual.activeIndex);
+                        }
+                        return;
+                    }
+
                     LedProtocolCodec.DynamicSample sample = LedProtocolCodec.sampleDynamicFrame(
                         colors,
                         style,
@@ -1135,46 +1261,36 @@ public class LedBackgroundService extends Service {
                         specMode
                     );
 
-                    double outRf = sample.rFloat;
-                    double outGf = sample.gFloat;
-                    double outBf = sample.bFloat;
-                    double outBrf = sample.brightnessFloat;
+                    NativeBleController ctrl = getBleController(this);
+                    double[] targetPwm = ctrl.calibrateToPwmFloat(
+                        sample.rFloat, sample.gFloat, sample.bFloat, sample.brightnessFloat
+                    );
+                    ctrl.recordOutputFloat(sample.rFloat, sample.gFloat, sample.bFloat, sample.brightnessFloat);
 
-                    if (blendFrom != null && blendDur > 0L) {
+                    double[] sendPwm = targetPwm;
+                    if (blendFromPwm != null && blendDur > 0L) {
                         double rawT = (double) (now - blendStart) / (double) blendDur;
                         if (rawT >= 1.0) {
                             synchronized (ENGINE_LOCK) {
-                                dynBlendFromRgb = null;
+                                dynBlendFromPwm = null;
                                 dynBlendDurationMs = 0L;
                             }
                         } else if (rawT > 0.0) {
-                            double eased = LedProtocolCodec.smootherstep(rawT);
-                            double[] targetRgb = new double[] { outRf, outGf, outBf };
-                            double[] mixed = LedProtocolCodec.interpolateOklabFloat(blendFrom, targetRgb, eased);
-                            outRf = mixed[0];
-                            outGf = mixed[1];
-                            outBf = mixed[2];
-                            outBrf = blendFromBr + (outBrf - blendFromBr) * eased;
+                            sendPwm = LedProtocolCodec.samplePwmMorphPoint(blendFromPwm, null, targetPwm, rawT, true);
                         }
                     }
 
-                    getBleController(this).sendAtomicStreamFrame(
-                        outRf,
-                        outGf,
-                        outBf,
-                        outBrf,
-                        1,
-                        forceNow
-                    );
+                    // При отключённом BT тихо пропустит GATT-запись, но цикл и фаза продолжают идти непрерывно!
+                    ctrl.sendRawPwmStreamFrame(sendPwm[0], sendPwm[1], sendPwm[2], 1, forceNow);
 
                     NativeCallbacks ncb = nativeCallbacks;
                     if (ncb != null && uiVisible && (forceNow || now - lastDynamicUiEmitMs >= 80L)) {
                         lastDynamicUiEmitMs = now;
                         ncb.onDynamicFrame(
-                            LedProtocolCodec.clampByte(outRf),
-                            LedProtocolCodec.clampByte(outGf),
-                            LedProtocolCodec.clampByte(outBf),
-                            LedProtocolCodec.clampPercent(outBrf, 0, 100),
+                            sample.r,
+                            sample.g,
+                            sample.b,
+                            sample.brightness,
                             sample.activeIndex
                         );
                     }
@@ -1183,7 +1299,7 @@ public class LedBackgroundService extends Service {
                 }
             },
             0L,
-            30L,
+            20L,
             TimeUnit.MILLISECONDS
         );
     }

@@ -27,8 +27,11 @@ export type LedCalibrationProfile = 'grisard-rgb' | 'discrete-2835' | 'raw';
 /** Режим яркости в статике ELK-BLEDOM: точный 1-пакетный ШИМ с Deadzone-Offset (по умолчанию) или регистр BR с предкомпенсацией */
 export type StaticDimmingMode = 'hardware' | 'software';
 
-/** Подрежим «Весь RGB»: 2D-спираль полного цветового охвата (по умолчанию) или 100%-периметр */
-export type SpectrumSubMode = 'gamut' | 'ring';
+/** Подрежим «Весь RGB»: 2D-спираль охвата, 100%-периметр или автономный чип ленты (Без BT) */
+export type SpectrumSubMode = 'gamut' | 'ring' | 'chip';
+
+/** Стиль встроенного перелива чипа ленты в подрежиме «Без BT» (ELK-BLEDOM 0x87/0x88/0x8C) */
+export type ChipSpectrumStyle = 'smooth-rgb' | 'rainbow-step' | 'soft-breath';
 
 export interface LedRgbBalance {
   /** Множитель красного канала (50..100%) */
@@ -66,8 +69,10 @@ export interface CustomDynamicPreset {
   stepSeconds: number;
   /** Глубина / контраст алгоритма или охват пастели (0..100) */
   depth?: number;
-  /** Подрежим «Весь RGB»: 'gamut' (Макс. цветов) или 'ring' (Чистый круг) */
+  /** Подрежим «Весь RGB»: 'gamut' (Макс. цветов), 'ring' (Чистый круг) или 'chip' (Без BT) */
   spectrumMode?: SpectrumSubMode;
+  /** Стиль автономного чип-перелива в подрежиме «Без BT» */
+  chipStyle?: ChipSpectrumStyle;
   /** Индивидуальная яркость эффекта (1..100) */
   brightness?: number;
   builtIn?: boolean;

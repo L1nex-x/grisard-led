@@ -3,10 +3,16 @@ import { KeepAwake } from '@capacitor-community/keep-awake';
 import { describeRgbColor, hexToRgb, hsvToRgb, rgbToHex, rgbToHsv } from '../utils/colorMath';
 import { bleManager } from './BleManager';
 import { clampByte, clampPercent } from './channelOrder';
-import { interpolateOklabFloat, sampleOklabCatmullRomFloat, smootherstep } from './colorTransition';
+import {
+  interpolateOklabFloat,
+  sampleOklabCatmullRomFloat,
+  samplePwmMorphPoint,
+} from './colorTransition';
 import { hsvToFloatRgb, warpedAngleToHue } from './ledCalibration';
 import { isNativeLedAvailable, NativeLed } from './nativeLed';
+import { stepSecondsToChipSpeed } from './protocols';
 import type {
+  ChipSpectrumStyle,
   CustomDynamicPreset,
   DynamicTransitionStyle,
   FloatRgb,
@@ -204,9 +210,9 @@ export function sampleCustomDynamicFrame(
     const p = safeDepth / 100;
 
     let colorFloat: FloatRgb;
-    if (spectrumMode === 'ring') {
+    if (spectrumMode === 'ring' || spectrumMode === 'chip') {
       const hue = warpedAngleToHue(phase01 * 360);
-      const sat = 15 + p * 85;
+      const sat = spectrumMode === 'chip' ? 100 : 15 + p * 85;
       colorFloat = hsvToFloatRgb(hue, sat, 100);
     } else {
       // Ось 1: перцептивно выровненный оттенок 0..360° + плавный иррациональный микро-сдвиг
@@ -417,12 +423,14 @@ export interface DynamicEngineSnapshot {
   currentBrightness: number;
 }
 
-const MIN_TICK_STEP_MS = 26;
+const MIN_TICK_STEP_MS = 16;
 
 /**
- * Программный и нативный движок Динамики v1.7.0 (30–35 Гц + неограниченное число цветов):
- * — На Android запускает адаптивный 30–35 Гц Java-движок внутри LedBackgroundService;
- * — На ПК / в Demo работает локально с шагом ~32 мс (~31 Гц) и атомарными RGB-пакетами.
+ * Программный и нативный движок Динамики v1.9.1 (50 Гц PWM-space + «Без BT (чип)» + непрерывная фаза):
+ * — На Android запускает 50 Гц Java-движок внутри LedBackgroundService;
+ * — На ПК / в Demo работает локально с шагом 20 мс (50 Гц) и атомарными PWM-пакетами;
+ * — В подрежиме «Без BT (чип)» запускает встроенный RGB-перелив в контроллере без RGB-стрима;
+ * — При выключении Bluetooth НЕ останавливает ход фазы и темпа: на реконнекте мягко синхронизируется за 400 мс!
  */
 export class CustomDynamicEngine {
   private listeners = new Set<() => void>();
@@ -438,6 +446,7 @@ export class CustomDynamicEngine {
   private colors: RgbColor[] = BUILTIN_DYNAMIC_PRESETS[0].colors.map(hexToRgb);
   private style: DynamicTransitionStyle = BUILTIN_DYNAMIC_PRESETS[0].style;
   private spectrumMode: SpectrumSubMode = 'gamut';
+  private chipStyle: ChipSpectrumStyle = 'smooth-rgb';
   private stepSeconds = BUILTIN_DYNAMIC_PRESETS[0].stepSeconds;
   private depth = BUILTIN_DYNAMIC_PRESETS[0].depth ?? 72;
   private baseBrightness = 82;
@@ -448,9 +457,8 @@ export class CustomDynamicEngine {
   private nativeSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private lastNativeSyncAtMs = 0;
 
-  // Плавный живой кроссфейд (blend) при входе в Динамику, смене эффекта или реконнекте (v1.9.0)
-  private blendFromColor: FloatRgb | null = null;
-  private blendFromBrightness = 0;
+  // Плавный живой PWM-space кроссфейд при входе в Динамику, смене эффекта или реконнекте (0 скачков 0 -> 8/9!)
+  private blendFromPwm: FloatRgb | null = null;
   private blendStartMs = 0;
   private blendDurationMs = 0;
 
@@ -464,48 +472,47 @@ export class CustomDynamicEngine {
   constructor() {
     this.bleReconnectUnsub = bleManager.onReconnected(() => {
       if (!this.snapshot.running || isNativeLedAvailable()) return;
-      // v1.9.0: НИКОГДА не сбрасываем темп и фазу — делаем мягкое 500 мс разгорание ровно того же эффекта!
+      // В «Без BT (чип)» НЕ отправляем RGB при обратном подключении — чип сам крутит ленту!
+      if (this.isChipSpectrumMode()) return;
+      // В потоковых режимах НИКОГДА не сбрасываем startedAtMs и stepSeconds:
+      // плавно вливаемся за 400 мс в PWM-пространстве прямо в текущую живую фазу!
+      bleManager.setChipModeActive(false);
       bleManager.resetStreamDeadband();
       bleManager.setStreamActive(true);
-      this.startEntryBlend({ r: 0, g: 0, b: 0 }, 0, 500);
+      this.startPwmEntryBlend({ r: 0, g: 0, b: 0 }, 400);
       this.lastTickAtMs = 0;
       this.tickNow(Date.now());
     });
   }
 
-  private startEntryBlend(fromColor: FloatRgb, fromBrightness: number, durationMs: number): void {
+  private isChipSpectrumMode(): boolean {
+    return this.style === 'spectrum' && this.spectrumMode === 'chip';
+  }
+
+  private startPwmEntryBlend(fromPwm: FloatRgb, durationMs: number): void {
     const speed = bleManager.getTransitionSpeed();
     if (speed === 'instant' || durationMs <= 0) {
-      this.blendFromColor = null;
+      this.blendFromPwm = null;
       this.blendDurationMs = 0;
       return;
     }
     const mult = speed === 'fast' ? 0.38 : speed === 'smooth' ? 0.75 : 1.0;
-    this.blendFromColor = { ...fromColor };
-    this.blendFromBrightness = Math.max(0, Math.min(100, fromBrightness));
+    this.blendFromPwm = { ...fromPwm };
     this.blendStartMs = Date.now();
     this.blendDurationMs = Math.round(durationMs * mult);
   }
 
-  private applyEntryBlend(
-    targetColor: FloatRgb,
-    targetBr: number,
-    nowMs: number,
-  ): { colorFloat: FloatRgb; brightnessFloat: number } {
-    if (!this.blendFromColor || this.blendDurationMs <= 0) {
-      return { colorFloat: targetColor, brightnessFloat: targetBr };
+  private applyPwmEntryBlend(targetPwm: FloatRgb, nowMs: number): FloatRgb {
+    if (!this.blendFromPwm || this.blendDurationMs <= 0) {
+      return targetPwm;
     }
     const rawT = (nowMs - this.blendStartMs) / this.blendDurationMs;
     if (rawT >= 1) {
-      this.blendFromColor = null;
+      this.blendFromPwm = null;
       this.blendDurationMs = 0;
-      return { colorFloat: targetColor, brightnessFloat: targetBr };
+      return targetPwm;
     }
-    const eased = smootherstep(Math.max(0, rawT));
-    return {
-      colorFloat: interpolateOklabFloat(this.blendFromColor, targetColor, eased),
-      brightnessFloat: this.blendFromBrightness + (targetBr - this.blendFromBrightness) * eased,
-    };
+    return samplePwmMorphPoint(this.blendFromPwm, null, targetPwm, Math.max(0, rawT), true);
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -522,6 +529,7 @@ export class CustomDynamicEngine {
     running: boolean;
     style: DynamicTransitionStyle;
     spectrumMode: SpectrumSubMode;
+    chipStyle: ChipSpectrumStyle;
     stepSeconds: number;
     depth: number;
     baseBrightness: number;
@@ -530,6 +538,7 @@ export class CustomDynamicEngine {
       running: this.snapshot.running,
       style: this.style,
       spectrumMode: this.spectrumMode,
+      chipStyle: this.chipStyle,
       stepSeconds: this.stepSeconds,
       depth: this.depth,
       baseBrightness: this.baseBrightness,
@@ -549,6 +558,7 @@ export class CustomDynamicEngine {
         colors: this.colorHexes,
         style: this.style,
         spectrumMode: this.spectrumMode,
+        chipStyle: this.chipStyle,
         stepSeconds: this.stepSeconds,
         depth: this.depth,
         brightness: this.baseBrightness,
@@ -575,19 +585,24 @@ export class CustomDynamicEngine {
     colors?: string[];
     style?: DynamicTransitionStyle;
     spectrumMode?: SpectrumSubMode;
+    chipStyle?: ChipSpectrumStyle;
     stepSeconds?: number;
     depth?: number;
     baseBrightness?: number;
     label?: string;
     immediate?: boolean;
   }): void {
+    const wasChip = this.isChipSpectrumMode();
     let visualChanged = false;
     let shouldCrossfadeEffect = false;
+    let chipStyleChanged = false;
+    let stepChanged = false;
+    let brChanged = false;
+
     if (params.colors && params.colors.length >= 2) {
       const colorsChanged =
         params.colors.length !== this.colorHexes.length ||
         params.colors.some((c, i) => c !== this.colorHexes[i]);
-      // Без верхнего ограничения длины цепочки!
       this.colorHexes = [...params.colors];
       this.colors = this.colorHexes.map(hexToRgb);
       if (colorsChanged) {
@@ -605,6 +620,11 @@ export class CustomDynamicEngine {
       visualChanged = true;
       shouldCrossfadeEffect = true;
     }
+    if (params.chipStyle !== undefined && params.chipStyle !== this.chipStyle) {
+      this.chipStyle = params.chipStyle;
+      visualChanged = true;
+      chipStyleChanged = true;
+    }
     if (params.stepSeconds !== undefined) {
       const nextStep = Math.max(
         MIN_DYNAMIC_STEP_SECONDS,
@@ -613,6 +633,7 @@ export class CustomDynamicEngine {
       if (nextStep !== this.stepSeconds) {
         this.stepSeconds = nextStep;
         visualChanged = true;
+        stepChanged = true;
       }
     }
     if (params.depth !== undefined) {
@@ -627,6 +648,7 @@ export class CustomDynamicEngine {
       if (nextBr !== this.baseBrightness) {
         this.baseBrightness = nextBr;
         visualChanged = true;
+        brChanged = true;
       }
     }
     if (params.label !== undefined) {
@@ -640,16 +662,48 @@ export class CustomDynamicEngine {
       return;
     }
 
-    // При смене стиля или палитры запускаем плавный 650 мс кроссфейд от последнего вывода (без вспышки!)
+    const nowChip = this.isChipSpectrumMode();
+
+    // Подрежим «Без BT (чип)»: шлём ТОЛЬКО аппаратные команды чипа, НИКАКИХ RGB-стримов!
+    if (nowChip) {
+      this.blendFromPwm = null;
+      this.blendDurationMs = 0;
+      if (!wasChip || chipStyleChanged) {
+        bleManager.setStreamActive(false);
+        bleManager.sendChipSpectrumMode(
+          this.chipStyle,
+          stepSecondsToChipSpeed(this.stepSeconds),
+          this.baseBrightness,
+        );
+      } else {
+        if (stepChanged) {
+          bleManager.updateChipSpectrumSpeed(
+            this.chipStyle,
+            stepSecondsToChipSpeed(this.stepSeconds),
+            Boolean(params.immediate),
+          );
+        }
+        if (brChanged) {
+          bleManager.updateChipSpectrumBrightness(this.baseBrightness, Boolean(params.immediate));
+        }
+      }
+      return;
+    }
+
+    if (wasChip && !nowChip) {
+      bleManager.setChipModeActive(false);
+      bleManager.resetStreamDeadband();
+      bleManager.setStreamActive(true);
+    }
+
+    // При смене стиля или палитры запускаем плавный 600 мс PWM-space кроссфейд (0 скачков 0 -> 8/9!)
     if (shouldCrossfadeEffect && !params.immediate) {
-      const curOut = bleManager.getLastOutputFloat();
-      this.startEntryBlend(curOut.colorFloat, curOut.brightnessFloat, 650);
+      this.startPwmEntryBlend(bleManager.getLastPwmFloat(), 600);
     } else if (params.immediate) {
-      this.blendFromColor = null;
+      this.blendFromPwm = null;
       this.blendDurationMs = 0;
     }
 
-    // В JS-движке немедленно пересчитываем текущий кадр без сброса фазы и без задержки!
     const nowMs = Date.now();
     const sample = sampleCustomDynamicFrame(
       this.colors,
@@ -660,12 +714,9 @@ export class CustomDynamicEngine {
       this.depth,
       this.spectrumMode,
     );
-    const blended = this.applyEntryBlend(sample.colorFloat, sample.brightnessFloat, nowMs);
-    bleManager.sendStreamFrame(
-      blended.colorFloat,
-      blended.brightnessFloat,
-      Boolean(params.immediate),
-    );
+    const targetPwm = bleManager.calibrateToPwmFloat(sample.colorFloat, sample.brightnessFloat);
+    const blendedPwm = this.applyPwmEntryBlend(targetPwm, nowMs);
+    bleManager.sendRawPwmFrame(blendedPwm, 1, Boolean(params.immediate));
     this.lastTickAtMs = nowMs;
     this.lastNotifiedColor = sample.color;
     if (this.style === 'spectrum') {
@@ -712,17 +763,29 @@ export class CustomDynamicEngine {
       return;
     }
 
-    const entryState = bleManager.getLastOutputFloat();
-    this.startEntryBlend(entryState.colorFloat, entryState.brightnessFloat, 750);
+    if (this.isChipSpectrumMode()) {
+      this.blendFromPwm = null;
+      this.blendDurationMs = 0;
+      bleManager.setStreamActive(false);
+      bleManager.sendChipSpectrumMode(
+        this.chipStyle,
+        stepSecondsToChipSpeed(this.stepSeconds),
+        this.baseBrightness,
+      );
+      this.timer = setInterval(() => {
+        this.tickNow(Date.now());
+      }, 160);
+      return;
+    }
+
+    bleManager.setChipModeActive(false);
+    this.startPwmEntryBlend(bleManager.getLastPwmFloat(), 650);
 
     bleManager.resetStreamDeadband();
     bleManager.setStreamActive(true);
-    const firstBlended = this.applyEntryBlend(
-      first.colorFloat,
-      first.brightnessFloat,
-      this.startedAtMs,
-    );
-    bleManager.sendStreamFrame(firstBlended.colorFloat, firstBlended.brightnessFloat, true);
+    const firstTargetPwm = bleManager.calibrateToPwmFloat(first.colorFloat, first.brightnessFloat);
+    const firstBlendedPwm = this.applyPwmEntryBlend(firstTargetPwm, this.startedAtMs);
+    bleManager.sendRawPwmFrame(firstBlendedPwm, 1, true);
 
     if (!Capacitor.isNativePlatform() || !this.useNativeBackground) {
       void this.acquireWakeLock();
@@ -730,7 +793,7 @@ export class CustomDynamicEngine {
 
     this.timer = setInterval(() => {
       this.tickNow(Date.now());
-    }, 30);
+    }, 20);
   }
 
   private async startNativeAndroidDynamic(): Promise<void> {
@@ -770,17 +833,29 @@ export class CustomDynamicEngine {
         colors: this.colorHexes,
         style: this.style,
         spectrumMode: this.spectrumMode,
+        chipStyle: this.chipStyle,
         stepSeconds: this.stepSeconds,
         depth: this.depth,
         brightness: this.baseBrightness,
         label: this.label,
       });
     } catch {
+      if (this.isChipSpectrumMode()) {
+        bleManager.sendChipSpectrumMode(
+          this.chipStyle,
+          stepSecondsToChipSpeed(this.stepSeconds),
+          this.baseBrightness,
+        );
+        this.timer = setInterval(() => {
+          this.tickNow(Date.now());
+        }, 160);
+        return;
+      }
       bleManager.resetStreamDeadband();
       bleManager.setStreamActive(true);
       this.timer = setInterval(() => {
         this.tickNow(Date.now());
-      }, 32);
+      }, 20);
     }
   }
 
@@ -798,8 +873,13 @@ export class CustomDynamicEngine {
       this.depth,
       this.spectrumMode,
     );
-    const blended = this.applyEntryBlend(sample.colorFloat, sample.brightnessFloat, nowMs);
-    bleManager.sendStreamFrame(blended.colorFloat, blended.brightnessFloat, false);
+
+    // В «Без BT (чип)» НЕ отправляем RGB-кадры — только плавно ведём маркер и название цвета!
+    if (!this.isChipSpectrumMode()) {
+      const targetPwm = bleManager.calibrateToPwmFloat(sample.colorFloat, sample.brightnessFloat);
+      const blendedPwm = this.applyPwmEntryBlend(targetPwm, nowMs);
+      bleManager.sendRawPwmFrame(blendedPwm, 1, false);
+    }
 
     this.snapshot.currentColor = sample.color;
     this.snapshot.currentBrightness = sample.brightness;
@@ -847,6 +927,7 @@ export class CustomDynamicEngine {
     if (isNativeLedAvailable()) {
       void NativeLed.stopNativeDynamic().catch(() => {});
     }
+    bleManager.setChipModeActive(false);
     bleManager.setStreamActive(false);
     void this.releaseWakeLock();
     if (this.snapshot.running) {

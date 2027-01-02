@@ -9,7 +9,9 @@ import {
   MIN_DYNAMIC_STEP_SECONDS,
   MIN_SPECTRUM_CYCLE_SECONDS,
 } from '../ble/dynamicEngine';
+import { CHIP_SPECTRUM_STYLES } from '../ble/protocols';
 import type {
+  ChipSpectrumStyle,
   CustomDynamicPreset,
   DynamicTransitionStyle,
   SpectrumSubMode,
@@ -36,6 +38,7 @@ interface DynamicPanelProps {
   runningIndex: number;
   style: DynamicTransitionStyle;
   spectrumMode: SpectrumSubMode;
+  chipStyle: ChipSpectrumStyle;
   stepSeconds: number;
   depth: number;
   brightness: number;
@@ -45,6 +48,7 @@ interface DynamicPanelProps {
   onAddColorStep: () => void;
   onChangeStyle: (style: DynamicTransitionStyle) => void;
   onChangeSpectrumMode: (mode: SpectrumSubMode) => void;
+  onChangeChipStyle: (style: ChipSpectrumStyle) => void;
   onDragStepSeconds: (sec: number) => void;
   onCommitStepSeconds: (sec: number) => void;
   onDragDepth: (depth: number) => void;
@@ -75,6 +79,7 @@ export const DynamicPanel = memo(function DynamicPanel({
   runningIndex,
   style,
   spectrumMode,
+  chipStyle,
   stepSeconds,
   depth,
   brightness,
@@ -84,6 +89,7 @@ export const DynamicPanel = memo(function DynamicPanel({
   onAddColorStep,
   onChangeStyle,
   onChangeSpectrumMode,
+  onChangeChipStyle,
   onDragStepSeconds,
   onCommitStepSeconds,
   onDragDepth,
@@ -195,14 +201,14 @@ export const DynamicPanel = memo(function DynamicPanel({
             testId="dynamic-preview-canvas"
           />
 
-          {/* Для пользовательских палитр — цепочка бусин; для «Весь RGB» — Макс. цветов | Чистый круг + охват */}
+          {/* Для пользовательских палитр — цепочка бусин; для «Весь RGB» — Макс. цветов | Чистый круг | Без BT */}
           {isSpectrum ? (
             <div data-testid="full-rgb-controls" className="space-y-1.5">
               <div
                 role="tablist"
                 aria-label="Режим охвата Весь RGB"
                 data-testid="full-rgb-submode-switch"
-                className="grid grid-cols-2 overflow-hidden rounded-full border border-line bg-surface p-0.5"
+                className="grid grid-cols-3 overflow-hidden rounded-full border border-line bg-surface p-0.5"
               >
                 <button
                   type="button"
@@ -210,7 +216,7 @@ export const DynamicPanel = memo(function DynamicPanel({
                   aria-selected={spectrumMode === 'gamut'}
                   data-testid="full-rgb-mode-gamut"
                   onClick={() => onChangeSpectrumMode('gamut')}
-                  className={`pressable flex h-6.5 cursor-pointer items-center justify-center rounded-full px-2 text-[12px] ${
+                  className={`pressable flex h-6.5 cursor-pointer items-center justify-center truncate rounded-full px-1.5 text-[11.5px] ${
                     spectrumMode === 'gamut'
                       ? 'bg-accent-soft font-semibold text-accent-bright'
                       : 'font-normal text-ink-muted'
@@ -224,7 +230,7 @@ export const DynamicPanel = memo(function DynamicPanel({
                   aria-selected={spectrumMode === 'ring'}
                   data-testid="full-rgb-mode-ring"
                   onClick={() => onChangeSpectrumMode('ring')}
-                  className={`pressable flex h-6.5 cursor-pointer items-center justify-center rounded-full px-2 text-[12px] ${
+                  className={`pressable flex h-6.5 cursor-pointer items-center justify-center truncate rounded-full px-1.5 text-[11.5px] ${
                     spectrumMode === 'ring'
                       ? 'bg-accent-soft font-semibold text-accent-bright'
                       : 'font-normal text-ink-muted'
@@ -232,20 +238,72 @@ export const DynamicPanel = memo(function DynamicPanel({
                 >
                   Чистый круг
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spectrumMode === 'chip'}
+                  data-testid="full-rgb-mode-chip"
+                  onClick={() => onChangeSpectrumMode('chip')}
+                  className={`pressable flex h-6.5 cursor-pointer items-center justify-center truncate rounded-full px-1.5 text-[11.5px] ${
+                    spectrumMode === 'chip'
+                      ? 'bg-accent-soft font-semibold text-accent-bright'
+                      : 'font-normal text-ink-muted'
+                  }`}
+                >
+                  Без BT
+                </button>
               </div>
 
-              <PrecisionSlider
-                label={spectrumMode === 'gamut' ? 'Охват пастели' : 'Насыщенность'}
-                value={depth}
-                min={0}
-                max={100}
-                step={1}
-                formatValue={(v) => `${Math.round(v)}%`}
-                testId="full-rgb-saturation-slider"
-                dimmed={dimmed}
-                onDrag={onDragDepth}
-                onCommit={onCommitDepth}
-              />
+              {spectrumMode === 'chip' ? (
+                <div data-testid="chip-mode-controls" className="space-y-1">
+                  <div
+                    role="tablist"
+                    aria-label="Стиль чипа ленты"
+                    data-testid="chip-style-switch"
+                    className="grid grid-cols-3 gap-1"
+                  >
+                    {CHIP_SPECTRUM_STYLES.map((item) => {
+                      const activeChip = chipStyle === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={activeChip}
+                          data-testid={`chip-style-${item.id}`}
+                          onClick={() => onChangeChipStyle(item.id)}
+                          className={`pressable flex h-7 cursor-pointer items-center justify-center truncate rounded-full border px-1.5 text-[11.5px] ${
+                            activeChip
+                              ? 'border-accent/50 bg-accent-soft font-semibold text-accent-bright'
+                              : 'border-line bg-surface font-normal text-ink-muted'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p
+                    data-testid="chip-mode-hint"
+                    className="truncate px-0.5 text-[11px] leading-tight text-ink-muted"
+                  >
+                    Крутится в чипе ленты · работает без Bluetooth
+                  </p>
+                </div>
+              ) : (
+                <PrecisionSlider
+                  label={spectrumMode === 'gamut' ? 'Охват пастели' : 'Насыщенность'}
+                  value={depth}
+                  min={0}
+                  max={100}
+                  step={1}
+                  formatValue={(v) => `${Math.round(v)}%`}
+                  testId="full-rgb-saturation-slider"
+                  dimmed={dimmed}
+                  onDrag={onDragDepth}
+                  onCommit={onCommitDepth}
+                />
+              )}
             </div>
           ) : (
             <div
@@ -390,7 +448,13 @@ export const DynamicPanel = memo(function DynamicPanel({
 
           <PrecisionSlider
             label={
-              isSpectrum ? (spectrumMode === 'gamut' ? 'Темп витка' : 'Полный круг 360°') : 'Темп'
+              isSpectrum
+                ? spectrumMode === 'chip'
+                  ? 'Темп чипа'
+                  : spectrumMode === 'gamut'
+                    ? 'Темп витка'
+                    : 'Полный круг 360°'
+                : 'Темп'
             }
             value={
               isSpectrum

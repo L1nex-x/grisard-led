@@ -7,10 +7,16 @@ import {
   type ScanResult,
 } from '@capacitor-community/bluetooth-le';
 import { clampByte, clampPercent } from './channelOrder';
-import { ColorTransitionEngine, getTransitionDurationMs } from './colorTransition';
+import {
+  ColorTransitionEngine,
+  computePwmBezierControl,
+  getTransitionDurationMs,
+  PwmTransitionEngine,
+} from './colorTransition';
 import { AtomicRgbDeadband, BleDeadbandFilter } from './deadband';
 import {
   calibrateAtomicStreamBytes,
+  calibrateAtomicStreamFloat,
   calibrateRgbForLed,
   computeHardwarePrecompensatedCommand,
   DEFAULT_CALIBRATION_CONFIG,
@@ -28,6 +34,8 @@ import {
   ALL_KNOWN_SERVICE_UUIDS,
   buildAtomicRgbPacket,
   buildBrightnessPacket,
+  buildChipSpectrumModePacket,
+  buildChipSpectrumSpeedPacket,
   buildColorPacket,
   buildModePacket,
   buildPowerPacket,
@@ -48,6 +56,7 @@ import type {
   BlePacketLog,
   BleStateSnapshot,
   ChannelOrder,
+  ChipSpectrumStyle,
   FloatRgb,
   LedCalibrationConfig,
   ProtocolId,
@@ -133,13 +142,13 @@ const DEMO_DEVICES: BleDeviceInfo[] = [
 ];
 
 const PACKET_HISTORY_LIMIT = 140;
-const THROTTLE_INTERVAL_MS = 32;
+const THROTTLE_INTERVAL_MS = 22;
 const WRITE_TIMEOUT_MS = 520;
 const MAX_CONSECUTIVE_WRITE_FAILS = 3;
 const KEEP_ALIVE_INTERVAL_MS = 18_000;
 const KEEP_ALIVE_IDLE_MIN_MS = 15_000;
 const MAX_SILENT_RECONNECT_ATTEMPTS = 12;
-const DRAG_EMA_TAU_MS = 38;
+const DRAG_EMA_TAU_MS = 26;
 export const RECONNECT_BACKOFF_MS: readonly number[] = [
   1200, 2000, 3500, 5000, 5000, 5000, 5000, 5000,
 ];
@@ -220,13 +229,14 @@ export class BleManager {
   private streamSmoothness: StreamSmoothnessMode = 'ultra';
   private customStripName = '';
   private elkHardwareFullScaleArmed = false;
-  private dragEmaColor: FloatRgb | null = null;
-  private dragEmaBrightness: number | null = null;
+  private chipModeActive = false;
+  private dragEmaPwm: FloatRgb | null = null;
   private dragLastAtMs = 0;
 
   private snapshot: BleStateSnapshot;
   private readonly queue: BleThrottleQueue<QueuedCommand>;
   private readonly transition = new ColorTransitionEngine();
+  private readonly pwmTransition = new PwmTransitionEngine();
   private readonly atomicDeadband = new AtomicRgbDeadband();
   private readonly streamDeadband = new BleDeadbandFilter(2.5, 4);
   private readonly musicDeadband = new BleDeadbandFilter(3.5, 5);
@@ -273,6 +283,10 @@ export class BleManager {
         }
       },
     });
+
+    this.pwmTransition.snapPwm(
+      calibrateAtomicStreamFloat(this.lastSentUiColor, this.calibration, this.lastSentBrightness),
+    );
 
     if (typeof window !== 'undefined') {
       window.__GRISARD_BLE__ = {
@@ -396,13 +410,35 @@ export class BleManager {
     const prev = this.streamActive;
     this.streamActive = active;
     if (!isNativeLedAvailable()) {
-      this.setHighPriorityLink(active);
-      if (active && !prev) {
+      this.setHighPriorityLink(true);
+      if (active && !prev && !this.chipModeActive) {
         this.armElkFullScaleForAtomicStream();
       } else if (!active && prev) {
         this.disarmElkFullScale();
       }
     }
+  }
+
+  isChipModeActive(): boolean {
+    return this.chipModeActive;
+  }
+
+  setChipModeActive(active: boolean): void {
+    this.chipModeActive = active;
+    if (active) {
+      this.transition.cancel();
+      this.pwmTransition.cancel();
+      this.disarmElkFullScale();
+      this.queue.clearStream();
+    }
+  }
+
+  getLastPwmFloat(): FloatRgb {
+    return this.pwmTransition.getCurrentPwmFloat();
+  }
+
+  calibrateToPwmFloat(rgbFloat: FloatRgb, brightnessPct: number): FloatRgb {
+    return calibrateAtomicStreamFloat(rgbFloat, this.calibration, brightnessPct);
   }
 
   /**
@@ -517,8 +553,11 @@ export class BleManager {
   syncLogicalState(color: RgbColor, brightness: number): void {
     this.lastSentUiColor = { ...color };
     this.lastSentBrightness = clampPercent(brightness, 1, 100);
-    if (!this.transition.isRunning()) {
+    if (!this.transition.isRunning() && !this.pwmTransition.isRunning()) {
       this.transition.snap(color, brightness);
+      this.pwmTransition.snapPwm(
+        calibrateAtomicStreamFloat(color, this.calibration, this.lastSentBrightness),
+      );
     }
   }
 
@@ -532,6 +571,7 @@ export class BleManager {
     this.stopKeepAlive();
     this.cancelReconnect();
     this.transition.cancel();
+    this.pwmTransition.cancel();
     this.queue.clear();
     this.manualDisconnect = false;
 
@@ -1116,11 +1156,12 @@ export class BleManager {
         }
       }
 
-      const desiredPriority = this.streamActive
-        ? ConnectionPriority.CONNECTION_PRIORITY_HIGH
-        : ConnectionPriority.CONNECTION_PRIORITY_BALANCED;
-      this.highPriorityActive = this.streamActive;
-      void BleClient.requestConnectionPriority(device.deviceId, desiredPriority).catch(() => {});
+      // v1.9.1: ВСЕГДА CONNECTION_PRIORITY_HIGH (11.25–15 мс) для масляных морфов, драга и потоков!
+      this.highPriorityActive = true;
+      void BleClient.requestConnectionPriority(
+        device.deviceId,
+        ConnectionPriority.CONNECTION_PRIORITY_HIGH,
+      ).catch(() => {});
 
       this.consecutiveWriteErrors = 0;
       this.musicDeadband.reset();
@@ -1146,16 +1187,18 @@ export class BleManager {
       this.startKeepAlive();
 
       if (wasReconnecting && nextRecoveries > 0) {
-        const powerBytes = buildPowerPacket(this.getEffectiveProtocol(), true);
-        this.queue.flush({
-          command: 'power',
-          bytes: powerBytes,
-          protocol: this.getEffectiveProtocol(),
-          isFinal: false,
-        });
-        // v1.9.0: НЕ перезаписываем статическим цветом, если активен поток Динамики или Музыки!
-        if (!this.streamActive) {
-          this.enqueueCalibratedColor(this.lastSentUiColor, this.lastSentBrightness, true);
+        if (!this.chipModeActive) {
+          const powerBytes = buildPowerPacket(this.getEffectiveProtocol(), true);
+          this.queue.flush({
+            command: 'power',
+            bytes: powerBytes,
+            protocol: this.getEffectiveProtocol(),
+            isFinal: false,
+          });
+          // v1.9.1: НЕ перезаписываем статическим цветом, если активна Динамика, Музыка или Без BT (чип)!
+          if (!this.streamActive) {
+            this.enqueueCalibratedColor(this.lastSentUiColor, this.lastSentBrightness, true);
+          }
         }
         for (const listener of this.reconnectedListeners) {
           try {
@@ -1299,6 +1342,7 @@ export class BleManager {
     this.cancelReconnect();
     this.stopKeepAlive();
     this.transition.cancel();
+    this.pwmTransition.cancel();
     this.queue.clear();
 
     if (isNativeLedAvailable()) {
@@ -1342,7 +1386,10 @@ export class BleManager {
     final: boolean,
     forceAlsoBrightness = false,
   ): void {
+    this.chipModeActive = false;
     const safeBr = clampPercent(brightnessPct, 1, 100);
+    const pwmFloat = calibrateAtomicStreamFloat(rgb, this.calibration, safeBr);
+    this.pwmTransition.trackLivePwm(pwmFloat);
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       void NativeLed.sendColor({
         r: rgb.r,
@@ -1353,7 +1400,7 @@ export class BleManager {
       return;
     }
     const protocol = this.getEffectiveProtocol();
-    // По умолчанию (v1.8.2): точный 1-пакетный ШИМ ('software', BR=100%) с физической компенсацией порога G/B!
+    // По умолчанию (v1.8.5): точный 1-пакетный ШИМ ('software', BR=100%) с физической компенсацией порога G/B!
     const useHardwarePrecomp =
       protocol === 'elk-bledom' && this.calibration.staticDimming === 'hardware';
 
@@ -1362,6 +1409,7 @@ export class BleManager {
         this.armElkFullScaleForAtomicStream();
       }
       const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, safeBr);
+      this.atomicDeadband.shouldSend(atomicRgb, 1, true);
       const bytes = buildAtomicRgbPacket(protocol, atomicRgb, this.channelOrder);
       const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
       if (final) this.queue.flush(payload);
@@ -1369,8 +1417,7 @@ export class BleManager {
       return;
     }
 
-    // Опциональный аппаратный регистр ELK-BLEDOM с предкомпенсацией порога G/B и адаптивным BR_min:
-    // контроллер считает floor(sent_c * BR / 100) >= eff_c — 0 свала в красный!
+    // Опциональный аппаратный регистр ELK-BLEDOM с предкомпенсацией порога G/B и адаптивным BR_min
     const wasFullScale = this.elkHardwareFullScaleArmed;
     this.disarmElkFullScale();
     const { sentRgb, hardwareBrightness } = computeHardwarePrecompensatedCommand(
@@ -1401,7 +1448,13 @@ export class BleManager {
   }
 
   private enqueueCalibratedBrightness(rgb: RgbColor, brightnessPct: number, final: boolean): void {
+    if (this.chipModeActive) {
+      this.updateChipSpectrumBrightness(clampPercent(brightnessPct, 1, 100));
+      return;
+    }
     const safeBr = clampPercent(brightnessPct, 0, 100);
+    const pwmFloat = calibrateAtomicStreamFloat(rgb, this.calibration, safeBr);
+    this.pwmTransition.trackLivePwm(pwmFloat);
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       void NativeLed.sendBrightness({
         r: rgb.r,
@@ -1420,6 +1473,7 @@ export class BleManager {
         this.armElkFullScaleForAtomicStream();
       }
       const atomicRgb = calibrateAtomicStreamBytes(rgb, this.calibration, safeBr);
+      this.atomicDeadband.shouldSend(atomicRgb, 1, true);
       const bytes = buildAtomicRgbPacket(protocol, atomicRgb, this.channelOrder);
       const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: final };
       if (final) this.queue.flush(payload);
@@ -1427,8 +1481,6 @@ export class BleManager {
       return;
     }
 
-    // Аппаратный регистр с предкомпенсацией порога G/B и адаптивным BR_min:
-    // при каждом изменении BR пересчитывает sentRgb + brUsed, чтобы G/B никогда не гасли ниже порога!
     const hwTarget = clampPercent(safeBr, 1, 100);
     this.disarmElkFullScale();
     const { sentRgb, hardwareBrightness } = computeHardwarePrecompensatedCommand(
@@ -1455,6 +1507,10 @@ export class BleManager {
 
   sendPower(on: boolean): void {
     this.transition.cancel();
+    this.pwmTransition.cancel();
+    if (!on) {
+      this.pwmTransition.snapPwm({ r: 0, g: 0, b: 0 });
+    }
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       void NativeLed.sendPower({ on }).catch(() => {});
       return;
@@ -1469,9 +1525,21 @@ export class BleManager {
     const duration = getTransitionDurationMs(this.transitionSpeed, on ? 'power-on' : 'power-off');
     this.resetDragFilter();
 
+    // В подрежиме «Без BT (чип)» не шлём RGB fade (иначе чип выйдет из аппаратного режима!)
+    if (this.chipModeActive) {
+      this.sendPower(on);
+      return;
+    }
+
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       this.transition.cancel();
+      this.pwmTransition.cancel();
       this.transition.trackLiveOutput(color, on ? targetBrightness : 0);
+      this.pwmTransition.trackLivePwm(
+        on
+          ? calibrateAtomicStreamFloat(color, this.calibration, targetBrightness)
+          : { r: 0, g: 0, b: 0 },
+      );
       void NativeLed.morphPower({
         on,
         r: color.r,
@@ -1489,13 +1557,15 @@ export class BleManager {
     }
 
     if (!on) {
+      this.transition.cancel();
       this.atomicDeadband.reset();
       this.armElkFullScaleForAtomicStream();
-      this.transition.transitionTo(color, 0, duration, {
-        onFrame: ({ colorFloat, brightnessFloat }) => {
-          this.enqueueAtomicFloatFrame(colorFloat, brightnessFloat, 1, false);
+      this.pwmTransition.morphToPwm({ r: 0, g: 0, b: 0 }, duration, {
+        onFrame: ({ pwmFloat }) => {
+          this.sendRawPwmFrame(pwmFloat, 1, false);
         },
         onComplete: () => {
+          this.transition.snap(color, 0);
           this.disarmElkFullScale();
           this.sendPower(false);
         },
@@ -1508,19 +1578,24 @@ export class BleManager {
     this.armElkFullScaleForAtomicStream();
     this.atomicDeadband.reset();
     this.transition.snap(color, 0);
-    this.transition.transitionTo(color, targetBrightness, duration, {
-      onFrame: ({ colorFloat, brightnessFloat, isFinal }) => {
+    this.pwmTransition.snapPwm({ r: 0, g: 0, b: 0 });
+    const targetPwm = calibrateAtomicStreamFloat(color, this.calibration, targetBrightness);
+    this.pwmTransition.morphToPwm(targetPwm, duration, {
+      onFrame: ({ pwmFloat, isFinal }) => {
         if (isFinal) {
+          this.transition.snap(color, targetBrightness);
           this.enqueueCalibratedColor(color, targetBrightness, true, protocol === 'elk-bledom');
           return;
         }
-        this.enqueueAtomicFloatFrame(colorFloat, brightnessFloat, 1, false);
+        this.sendRawPwmFrame(pwmFloat, 1, false);
       },
     });
   }
 
   sendColorSmooth(rgb: RgbColor, brightnessPct: number, alsoUpdateBrightness = false): void {
+    this.chipModeActive = false;
     const safeBr = clampPercent(brightnessPct, 1, 100);
+    const prevUi = this.transition.getCurrentFloatState();
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = safeBr;
     this.resetDragFilter();
@@ -1528,7 +1603,9 @@ export class BleManager {
 
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       this.transition.cancel();
+      this.pwmTransition.cancel();
       this.transition.trackLiveOutput(rgb, safeBr);
+      this.pwmTransition.trackLivePwm(calibrateAtomicStreamFloat(rgb, this.calibration, safeBr));
       void NativeLed.morphColor({
         r: rgb.r,
         g: rgb.g,
@@ -1541,38 +1618,65 @@ export class BleManager {
     }
 
     const protocol = this.getEffectiveProtocol();
+    const startPwm = this.pwmTransition.getCurrentPwmFloat();
+    const targetPwm = calibrateAtomicStreamFloat(rgb, this.calibration, safeBr);
+    const ctrlPwm = computePwmBezierControl(
+      startPwm,
+      targetPwm,
+      prevUi.colorFloat,
+      rgb,
+      prevUi.brightnessFloat,
+      safeBr,
+      this.calibration,
+    );
+
     if (duration > 0) {
       this.atomicDeadband.reset();
       this.armElkFullScaleForAtomicStream();
     }
 
-    this.transition.transitionTo(rgb, safeBr, duration, {
-      onFrame: ({ color: c, colorFloat, brightness: br, brightnessFloat, isFinal }) => {
-        if (isFinal) {
-          this.enqueueCalibratedColor(
-            c,
-            br,
-            true,
-            alsoUpdateBrightness || (duration > 0 && protocol === 'elk-bledom'),
-          );
-          return;
-        }
-        this.enqueueAtomicFloatFrame(colorFloat, brightnessFloat, 1, false);
+    this.transition.cancel();
+    this.pwmTransition.morphToPwm(
+      targetPwm,
+      duration,
+      {
+        onFrame: ({ pwmFloat, isFinal }) => {
+          if (isFinal) {
+            this.transition.snap(rgb, safeBr);
+            this.enqueueCalibratedColor(
+              rgb,
+              safeBr,
+              true,
+              alsoUpdateBrightness || (duration > 0 && protocol === 'elk-bledom'),
+            );
+            return;
+          }
+          this.sendRawPwmFrame(pwmFloat, 1, false);
+        },
       },
-    });
+      ctrlPwm,
+    );
   }
 
-  /** Плавная смена яркости кнопками − / + / 15-50-100% (v1.9.0: ~480 мс в режиме Шёлк, 0 резких скачков!) */
+  /** Плавная 50 Гц PWM-space смена яркости кнопками − / + / 15-50-100% (0 скачков 0 -> 8/9!) */
   sendBrightnessSmooth(rgb: RgbColor, targetBrightnessPct: number): void {
     const safeBr = clampPercent(targetBrightnessPct, 1, 100);
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = safeBr;
     this.resetDragFilter();
+
+    if (this.chipModeActive) {
+      this.updateChipSpectrumBrightness(safeBr);
+      return;
+    }
+
     const duration = getTransitionDurationMs(this.transitionSpeed, 'brightness');
 
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       this.transition.cancel();
+      this.pwmTransition.cancel();
       this.transition.trackLiveOutput(rgb, safeBr);
+      this.pwmTransition.trackLivePwm(calibrateAtomicStreamFloat(rgb, this.calibration, safeBr));
       void NativeLed.morphColor({
         r: rgb.r,
         g: rgb.g,
@@ -1589,37 +1693,42 @@ export class BleManager {
       return;
     }
 
+    this.transition.cancel();
     this.atomicDeadband.reset();
     this.armElkFullScaleForAtomicStream();
-    this.transition.transitionTo(rgb, safeBr, duration, {
-      onFrame: ({ color: c, colorFloat, brightness: br, brightnessFloat, isFinal }) => {
+    const targetPwm = calibrateAtomicStreamFloat(rgb, this.calibration, safeBr);
+    this.pwmTransition.morphToPwm(targetPwm, duration, {
+      onFrame: ({ pwmFloat, isFinal }) => {
         if (isFinal) {
-          this.enqueueCalibratedBrightness(c, br, true);
+          this.transition.snap(rgb, safeBr);
+          this.enqueueCalibratedBrightness(rgb, safeBr, true);
           return;
         }
-        this.enqueueAtomicFloatFrame(colorFloat, brightnessFloat, 1, false);
+        this.sendRawPwmFrame(pwmFloat, 1, false);
       },
     });
   }
 
   private resetDragFilter(): void {
-    this.dragEmaColor = null;
-    this.dragEmaBrightness = null;
+    this.dragEmaPwm = null;
     this.dragLastAtMs = 0;
   }
 
   /**
-   * Лёгкий экспоненциальный фильтр (~38 мс) для живого перетаскивания пальцем по кругу/дуге:
-   * сохраняет мгновенную отзывчивость, убирая микро-дрожание пальца на стене.
+   * Лёгкий экспоненциальный фильтр (~26 мс) в откалиброванном PWM-пространстве для живого драга:
+   * сохраняет мгновенную отзывчивость и сглаживает переход границы чистого красного без щелчка!
    */
   sendDragSmooth(rgb: RgbColor, brightnessPct: number): void {
+    this.chipModeActive = false;
     const safeBr = clampPercent(brightnessPct, 1, 100);
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = safeBr;
     this.transition.cancel();
+    this.pwmTransition.cancel();
 
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       this.transition.trackLiveOutput(rgb, safeBr);
+      this.pwmTransition.trackLivePwm(calibrateAtomicStreamFloat(rgb, this.calibration, safeBr));
       void NativeLed.sendDragFrame({
         r: rgb.r,
         g: rgb.g,
@@ -1629,27 +1738,25 @@ export class BleManager {
       return;
     }
 
+    const targetPwm = calibrateAtomicStreamFloat(rgb, this.calibration, safeBr);
     const now = Date.now();
-    if (!this.dragEmaColor || this.dragEmaBrightness === null || now - this.dragLastAtMs > 180) {
-      const cur = this.transition.getCurrentFloatState();
-      this.dragEmaColor = { ...cur.colorFloat };
-      this.dragEmaBrightness = cur.brightnessFloat;
+    if (!this.dragEmaPwm || now - this.dragLastAtMs > 180) {
+      this.dragEmaPwm = this.pwmTransition.getCurrentPwmFloat();
       this.dragLastAtMs = now;
     }
     const dt = Math.max(8, Math.min(120, now - this.dragLastAtMs || 16));
     this.dragLastAtMs = now;
     const alpha = 1 - Math.exp(-dt / DRAG_EMA_TAU_MS);
 
-    this.dragEmaColor = {
-      r: this.dragEmaColor.r + (rgb.r - this.dragEmaColor.r) * alpha,
-      g: this.dragEmaColor.g + (rgb.g - this.dragEmaColor.g) * alpha,
-      b: this.dragEmaColor.b + (rgb.b - this.dragEmaColor.b) * alpha,
+    this.dragEmaPwm = {
+      r: this.dragEmaPwm.r + (targetPwm.r - this.dragEmaPwm.r) * alpha,
+      g: this.dragEmaPwm.g + (targetPwm.g - this.dragEmaPwm.g) * alpha,
+      b: this.dragEmaPwm.b + (targetPwm.b - this.dragEmaPwm.b) * alpha,
     };
-    this.dragEmaBrightness = this.dragEmaBrightness + (safeBr - this.dragEmaBrightness) * alpha;
 
-    this.transition.trackLiveOutput(this.dragEmaColor, this.dragEmaBrightness);
+    this.transition.trackLiveOutput(rgb, safeBr);
     this.armElkFullScaleForAtomicStream();
-    this.enqueueAtomicFloatFrame(this.dragEmaColor, this.dragEmaBrightness, 1, false);
+    this.sendRawPwmFrame(this.dragEmaPwm, 1, false);
   }
 
   sendColor(
@@ -1658,10 +1765,12 @@ export class BleManager {
     final: boolean,
     alsoSendBrightness = false,
   ): void {
+    this.chipModeActive = false;
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
     if (final) this.resetDragFilter();
     this.transition.snap(rgb, brightnessPct);
+    this.pwmTransition.cancel();
     this.enqueueCalibratedColor(rgb, brightnessPct, final, alsoSendBrightness);
   }
 
@@ -1669,12 +1778,19 @@ export class BleManager {
     this.lastSentUiColor = { ...rgb };
     this.lastSentBrightness = clampPercent(brightnessPct, 1, 100);
     if (final) this.resetDragFilter();
+    if (this.chipModeActive) {
+      this.updateChipSpectrumBrightness(this.lastSentBrightness);
+      return;
+    }
     this.transition.snap(rgb, brightnessPct);
+    this.pwmTransition.cancel();
     this.enqueueCalibratedBrightness(rgb, brightnessPct, final);
   }
 
   sendMode(mode: StripMode, speedPct: number, rgb: RgbColor, brightnessPct: number): void {
+    this.chipModeActive = false;
     this.transition.cancel();
+    this.pwmTransition.cancel();
     if (isNativeLedAvailable() && !this.snapshot.isDemo) {
       void NativeLed.sendHardwareMode({
         mode,
@@ -1715,14 +1831,126 @@ export class BleManager {
     }
   }
 
+  /**
+   * Запускает автономный аппаратный перелив «Без BT (чип)» внутри микроконтроллера ленты (v1.9.1):
+   * — Шлёт строго последовательно Brightness -> Speed -> Mode (ELK-BLEDOM: 7E 00 01 -> 7E 00 02 -> 7E 00 03 87/88/8C);
+   * — Включает chipModeActive: блокирует любые RGB-стрим пакеты, чтобы не сбить чип-режим!
+   */
+  sendChipSpectrumMode(
+    chipStyle: ChipSpectrumStyle,
+    speedPct: number,
+    brightnessPct: number,
+  ): void {
+    this.transition.cancel();
+    this.pwmTransition.cancel();
+    this.chipModeActive = true;
+    this.disarmElkFullScale();
+    const safeSpeed = clampPercent(speedPct, 1, 100);
+    const safeBr = clampPercent(brightnessPct, 1, 100);
+
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.sendChipSpectrum({
+        chipStyle,
+        speed: safeSpeed,
+        brightness: safeBr,
+      }).catch(() => {});
+      return;
+    }
+
+    const protocol = this.getEffectiveProtocol();
+    if (protocol === 'elk-bledom') {
+      const brBytes = buildBrightnessPacket(
+        protocol,
+        { r: 255, g: 255, b: 255 },
+        safeBr,
+        this.channelOrder,
+      );
+      const speedBytes = buildChipSpectrumSpeedPacket(protocol, chipStyle, safeSpeed);
+      const modeBytes = buildChipSpectrumModePacket(protocol, chipStyle, safeSpeed);
+      this.queue.flushSequence(
+        [
+          { command: 'brightness', bytes: brBytes, protocol, isFinal: false },
+          { command: 'speed', bytes: speedBytes, protocol, isFinal: false },
+          { command: 'mode', bytes: modeBytes, protocol, isFinal: true },
+        ],
+        true,
+      );
+      return;
+    }
+
+    const modeBytes = buildChipSpectrumModePacket(protocol, chipStyle, safeSpeed);
+    this.queue.clearStream();
+    this.queue.flush({ command: 'mode', bytes: modeBytes, protocol, isFinal: true });
+  }
+
+  updateChipSpectrumSpeed(chipStyle: ChipSpectrumStyle, speedPct: number, final = false): void {
+    if (!this.chipModeActive) return;
+    const safeSpeed = clampPercent(speedPct, 1, 100);
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.updateChipSpeed({ chipStyle, speed: safeSpeed }).catch(() => {});
+      return;
+    }
+    const protocol = this.getEffectiveProtocol();
+    const bytes = buildChipSpectrumSpeedPacket(protocol, chipStyle, safeSpeed);
+    const payload: QueuedCommand = { command: 'speed', bytes, protocol, isFinal: final };
+    if (final) this.queue.flush(payload);
+    else this.queue.enqueue(payload);
+  }
+
+  updateChipSpectrumBrightness(brightnessPct: number, final = false): void {
+    if (!this.chipModeActive) return;
+    const safeBr = clampPercent(brightnessPct, 1, 100);
+    if (isNativeLedAvailable() && !this.snapshot.isDemo) {
+      void NativeLed.updateChipBrightness({ brightness: safeBr }).catch(() => {});
+      return;
+    }
+    const protocol = this.getEffectiveProtocol();
+    if (protocol !== 'elk-bledom') return;
+    const bytes = buildBrightnessPacket(
+      protocol,
+      { r: 255, g: 255, b: 255 },
+      safeBr,
+      this.channelOrder,
+    );
+    const payload: QueuedCommand = { command: 'brightness', bytes, protocol, isFinal: final };
+    if (final) this.queue.flush(payload);
+    else this.queue.enqueue(payload);
+  }
+
   resetStreamDeadband(): void {
     this.streamDeadband.reset();
     this.atomicDeadband.reset();
   }
 
   /**
+   * Прямая отправка откалиброванного PWM-вектора (0..255 float) без повторной калибровки (v1.9.1):
+   * 0 скачков 0 -> 8/9 на границе зажигания, 100% соблюдение chipModeActive.
+   */
+  sendRawPwmFrame(pwmFloat: FloatRgb, deadbandThreshold = 1, force = false): 'sent' | 'deadband' {
+    if (this.chipModeActive) return 'deadband';
+    this.pwmTransition.trackLivePwm(pwmFloat);
+    const finalBytes: RgbColor = {
+      r: clampByte(pwmFloat.r),
+      g: clampByte(pwmFloat.g),
+      b: clampByte(pwmFloat.b),
+    };
+    if (!this.atomicDeadband.shouldSend(finalBytes, deadbandThreshold, force)) {
+      return 'deadband';
+    }
+    const protocol = this.getEffectiveProtocol();
+    const bytes = buildAtomicRgbPacket(protocol, finalBytes, this.channelOrder);
+    const payload: QueuedCommand = { command: 'color', bytes, protocol, isFinal: force };
+    if (force) {
+      this.queue.flush(payload);
+    } else {
+      this.queue.enqueue(payload);
+    }
+    return 'sent';
+  }
+
+  /**
    * Атомарный 1-пакетный кадр для «жидкой» плавности (Динамика, переходы, Музыка):
-   * — Дробный расчёт `RGB × brightness` через `calibrateAtomicStreamBytes` (smooth toe + gamma);
+   * — Дробный расчёт `RGB × brightness` через `calibrateAtomicStreamFloat`;
    * — Ровно 1 RGB-пакет за кадр на всех протоколах (ELK-BLEDOM, Triones, Zengge);
    * — `deadbandThreshold = 1` для Динамики/переходов (пропуск только 100% идентичных байт!).
    */
@@ -1732,6 +1960,9 @@ export class BleManager {
     deadbandThreshold = 1,
     force = false,
   ): 'sent' | 'deadband' {
+    if (this.chipModeActive) return 'deadband';
+    const pwmFloat = calibrateAtomicStreamFloat(rgbFloat, this.calibration, brightnessPct);
+    this.pwmTransition.trackLivePwm(pwmFloat);
     const finalBytes = calibrateAtomicStreamBytes(rgbFloat, this.calibration, brightnessPct);
     if (!this.atomicDeadband.shouldSend(finalBytes, deadbandThreshold, force)) {
       return 'deadband';
@@ -1760,7 +1991,9 @@ export class BleManager {
   }
 
   sendStreamFrame(rgb: FloatRgb, brightnessPct: number, force = false): 'sent' | 'deadband' {
+    if (this.chipModeActive) return 'deadband';
     this.transition.cancel();
+    this.pwmTransition.cancel();
     this.transition.trackLiveOutput(rgb, brightnessPct);
     if (!isNativeLedAvailable()) {
       this.armElkFullScaleForAtomicStream();
@@ -1774,27 +2007,33 @@ export class BleManager {
     return this.enqueueAtomicFloatFrame(rgb, brightnessPct, 1, force);
   }
 
-  /** Имитация обрыва и восстановления BLE-связи для автотестов устойчивости Динамики (v1.9.0) */
-  simulateDisconnectAndReconnect(): void {
-    const prevStatus = this.snapshot.status;
+  /** Имитация выключения Bluetooth / отключения ленты без остановки фазы Динамики (для тестов v1.9.1) */
+  simulateDisconnect(): void {
     this.queue.clear();
     this.transition.cancel();
-    this.updateSnapshot({ status: 'reconnecting', reconnectAttempt: 1 });
+    this.pwmTransition.cancel();
+    this.updateSnapshot({ status: 'disconnected', reconnectAttempt: 0 });
+  }
+
+  /** Имитация обратного включения Bluetooth и переподключения (для тестов v1.9.1) */
+  simulateReconnect(restoreDemo = true): void {
     this.atomicDeadband.reset();
     this.updateSnapshot({
-      status: prevStatus === 'demo' ? 'demo' : 'connected',
+      status: restoreDemo ? 'demo' : 'connected',
       reconnectAttempt: 0,
       recoveriesCount: this.snapshot.recoveriesCount + 1,
     });
-    const powerBytes = buildPowerPacket(this.getEffectiveProtocol(), true);
-    this.queue.flush({
-      command: 'power',
-      bytes: powerBytes,
-      protocol: this.getEffectiveProtocol(),
-      isFinal: false,
-    });
-    if (!this.streamActive) {
-      this.enqueueCalibratedColor(this.lastSentUiColor, this.lastSentBrightness, true);
+    if (!this.chipModeActive) {
+      const powerBytes = buildPowerPacket(this.getEffectiveProtocol(), true);
+      this.queue.flush({
+        command: 'power',
+        bytes: powerBytes,
+        protocol: this.getEffectiveProtocol(),
+        isFinal: false,
+      });
+      if (!this.streamActive) {
+        this.enqueueCalibratedColor(this.lastSentUiColor, this.lastSentBrightness, true);
+      }
     }
     for (const listener of this.reconnectedListeners) {
       try {
@@ -1803,6 +2042,16 @@ export class BleManager {
         // ignore
       }
     }
+  }
+
+  /** Имитация обрыва и восстановления BLE-связи для автотестов устойчивости Динамики (v1.9.0 / v1.9.1) */
+  simulateDisconnectAndReconnect(): void {
+    const prevStatus = this.snapshot.status;
+    this.queue.clear();
+    this.transition.cancel();
+    this.pwmTransition.cancel();
+    this.updateSnapshot({ status: 'reconnecting', reconnectAttempt: 1 });
+    this.simulateReconnect(prevStatus === 'demo');
   }
 
   resetMusicDeadband(): void {
@@ -1885,6 +2134,8 @@ export class BleManager {
   private async executePacket(cmd: QueuedCommand): Promise<void> {
     const { status, transportKind, device } = this.snapshot;
     if (status !== 'connected' && status !== 'demo') return;
+    // Железный барьер: пока активен «Без BT (чип)», ни один устаревший RGB-пакет не может выбить аппаратный режим!
+    if (this.chipModeActive && cmd.command === 'color') return;
 
     this.lastWriteAtMs = Date.now();
 

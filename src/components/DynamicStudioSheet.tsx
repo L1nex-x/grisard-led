@@ -22,7 +22,13 @@ import {
   MIN_DYNAMIC_STEP_SECONDS,
   MIN_SPECTRUM_CYCLE_SECONDS,
 } from '../ble/dynamicEngine';
-import type { CustomDynamicPreset, DynamicTransitionStyle, SpectrumSubMode } from '../ble/types';
+import { CHIP_SPECTRUM_STYLES } from '../ble/protocols';
+import type {
+  ChipSpectrumStyle,
+  CustomDynamicPreset,
+  DynamicTransitionStyle,
+  SpectrumSubMode,
+} from '../ble/types';
 import { ModalDialog } from '../design-system/ModalDialog';
 import { hexToRgb } from '../utils/colorMath';
 import { DynamicPreviewStrip } from './DynamicPreviewStrip';
@@ -49,6 +55,7 @@ interface DynamicStudioSheetProps {
   selectedIndex: number;
   style: DynamicTransitionStyle;
   spectrumMode?: SpectrumSubMode;
+  chipStyle?: ChipSpectrumStyle;
   stepSeconds: number;
   depth: number;
   brightness: number;
@@ -63,6 +70,7 @@ interface DynamicStudioSheetProps {
   onReplaceAllColors: (colors: string[]) => void;
   onChangeStyle: (style: DynamicTransitionStyle) => void;
   onChangeSpectrumMode?: (mode: SpectrumSubMode) => void;
+  onChangeChipStyle?: (style: ChipSpectrumStyle) => void;
   onDragStepSeconds: (sec: number) => void;
   onCommitStepSeconds: (sec: number) => void;
   onDragDepth: (depth: number) => void;
@@ -88,6 +96,7 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
   selectedIndex,
   style,
   spectrumMode = 'gamut',
+  chipStyle = 'smooth-rgb',
   stepSeconds,
   depth,
   brightness,
@@ -102,6 +111,7 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
   onReplaceAllColors,
   onChangeStyle,
   onChangeSpectrumMode,
+  onChangeChipStyle,
   onDragStepSeconds,
   onCommitStepSeconds,
   onDragDepth,
@@ -175,9 +185,11 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
       title={title}
       subtitle={
         isSpectrum
-          ? spectrumMode === 'ring'
-            ? 'Весь RGB · чистый 360° круг'
-            : 'Весь RGB · макс. цветов (весь охват)'
+          ? spectrumMode === 'chip'
+            ? 'Весь RGB · автономно в чипе (Без BT)'
+            : spectrumMode === 'ring'
+              ? 'Весь RGB · чистый 360° круг'
+              : 'Весь RGB · макс. цветов (весь охват)'
           : `${activeStyleMeta.label} · ${colors.length} цв.`
       }
     >
@@ -235,19 +247,19 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
 
           {/* Подрежим «Весь RGB» прямо в Студии */}
           {mountStage >= 1 && isSpectrum && onChangeSpectrumMode ? (
-            <section className="space-y-1.5" style={{ contain: 'layout style' }}>
+            <section className="space-y-2" style={{ contain: 'layout style' }}>
               <p className="text-[13px] font-semibold text-ink">Охват спектра</p>
               <div
                 role="tablist"
                 aria-label="Подрежим Весь RGB"
-                className="grid grid-cols-2 rounded-full border border-line bg-surface-2 p-0.5"
+                className="grid grid-cols-3 rounded-full border border-line bg-surface-2 p-0.5"
               >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={spectrumMode === 'gamut'}
                   onClick={() => onChangeSpectrumMode('gamut')}
-                  className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full text-[13px] ${
+                  className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full px-1 text-[12px] ${
                     spectrumMode === 'gamut'
                       ? 'bg-accent-soft font-semibold text-accent-bright'
                       : 'font-normal text-ink-muted'
@@ -260,7 +272,7 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
                   role="tab"
                   aria-selected={spectrumMode === 'ring'}
                   onClick={() => onChangeSpectrumMode('ring')}
-                  className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full text-[13px] ${
+                  className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full px-1 text-[12px] ${
                     spectrumMode === 'ring'
                       ? 'bg-accent-soft font-semibold text-accent-bright'
                       : 'font-normal text-ink-muted'
@@ -268,7 +280,52 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
                 >
                   Чистый круг
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={spectrumMode === 'chip'}
+                  onClick={() => onChangeSpectrumMode('chip')}
+                  className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-full px-1 text-[12px] ${
+                    spectrumMode === 'chip'
+                      ? 'bg-accent-soft font-semibold text-accent-bright'
+                      : 'font-normal text-ink-muted'
+                  }`}
+                >
+                  Без BT
+                </button>
               </div>
+              {spectrumMode === 'chip' && onChangeChipStyle ? (
+                <div className="space-y-1.5">
+                  <div
+                    role="tablist"
+                    aria-label="Стиль чипа в Студии"
+                    className="grid grid-cols-3 gap-1.5"
+                  >
+                    {CHIP_SPECTRUM_STYLES.map((item) => {
+                      const activeChip = chipStyle === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={activeChip}
+                          onClick={() => onChangeChipStyle(item.id)}
+                          className={`pressable flex h-8 cursor-pointer items-center justify-center rounded-[8px] border px-1.5 text-[12px] ${
+                            activeChip
+                              ? 'border-accent/55 bg-accent-soft font-semibold text-accent-bright'
+                              : 'border-line bg-surface-2 font-normal text-ink-muted'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11.5px] leading-snug text-ink-muted">
+                    Крутится в чипе ленты · работает без Bluetooth и при закрытом Ореоле
+                  </p>
+                </div>
+              ) : null}
             </section>
           ) : null}
 
@@ -456,9 +513,11 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
               <PrecisionSlider
                 label={
                   isSpectrum
-                    ? spectrumMode === 'ring'
-                      ? 'Полный круг 360°'
-                      : 'Темп витка'
+                    ? spectrumMode === 'chip'
+                      ? 'Темп чипа'
+                      : spectrumMode === 'ring'
+                        ? 'Полный круг 360°'
+                        : 'Темп витка'
                     : 'Темп эффекта'
                 }
                 value={
@@ -480,23 +539,25 @@ export const DynamicStudioSheet = memo(function DynamicStudioSheet({
                 onDrag={onDragStepSeconds}
                 onCommit={onCommitStepSeconds}
               />
-              <PrecisionSlider
-                label={
-                  isSpectrum
-                    ? spectrumMode === 'ring'
-                      ? 'Насыщенность спектра'
-                      : 'Охват пастели'
-                    : 'Глубина и контраст'
-                }
-                value={depth}
-                min={0}
-                max={100}
-                step={1}
-                formatValue={(v) => `${Math.round(v)}%`}
-                testId="studio-depth-slider"
-                onDrag={onDragDepth}
-                onCommit={onCommitDepth}
-              />
+              {!(isSpectrum && spectrumMode === 'chip') ? (
+                <PrecisionSlider
+                  label={
+                    isSpectrum
+                      ? spectrumMode === 'ring'
+                        ? 'Насыщенность спектра'
+                        : 'Охват пастели'
+                      : 'Глубина и контраст'
+                  }
+                  value={depth}
+                  min={0}
+                  max={100}
+                  step={1}
+                  formatValue={(v) => `${Math.round(v)}%`}
+                  testId="studio-depth-slider"
+                  onDrag={onDragDepth}
+                  onCommit={onCommitDepth}
+                />
+              ) : null}
             </section>
           ) : null}
 

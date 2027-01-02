@@ -1,6 +1,7 @@
 import { Capacitor, type PluginListenerHandle, registerPlugin } from '@capacitor/core';
 import type {
   ChannelOrder,
+  ChipSpectrumStyle,
   CircadianKind,
   DynamicTransitionStyle,
   LedCalibrationProfile,
@@ -73,6 +74,7 @@ export interface NativeLiveDynamicSnapshot {
   running: boolean;
   style: DynamicTransitionStyle;
   spectrumMode: SpectrumSubMode;
+  chipStyle?: ChipSpectrumStyle;
   stepSeconds: number;
   depth: number;
   brightness: number;
@@ -164,6 +166,13 @@ export interface NativeLedPluginInterface {
     brightness: number;
   }): Promise<void>;
   sendHardwareSpeed(opts: { mode: string; speed: number }): Promise<void>;
+  sendChipSpectrum(opts: {
+    chipStyle: ChipSpectrumStyle;
+    speed: number;
+    brightness: number;
+  }): Promise<void>;
+  updateChipSpeed(opts: { chipStyle: ChipSpectrumStyle; speed: number }): Promise<void>;
+  updateChipBrightness(opts: { brightness: number }): Promise<void>;
 
   startNativeMusic(opts: {
     source: 'visualizer' | 'microphone' | 'playbackCapture';
@@ -219,6 +228,7 @@ export interface NativeLedPluginInterface {
     depth: number;
     brightness: number;
     spectrumMode?: SpectrumSubMode;
+    chipStyle?: ChipSpectrumStyle;
     label?: string;
   }): Promise<{ started: boolean }>;
   updateNativeDynamicParams(opts: {
@@ -228,6 +238,7 @@ export interface NativeLedPluginInterface {
     depth?: number;
     brightness?: number;
     spectrumMode?: SpectrumSubMode;
+    chipStyle?: ChipSpectrumStyle;
     label?: string;
   }): Promise<void>;
   stopNativeDynamic(): Promise<void>;

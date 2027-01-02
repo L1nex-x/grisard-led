@@ -259,57 +259,57 @@ import {
   assert.equal(formatTimerHeaderBadge(3600, 'clock', '01:30'), 'до 01:30');
 }
 
-// 8. OTA-логика v1.9.0 («Ореол»):
-//    — для установленного APK v1.8.5 (nativeSchema = '1.8.5') релиз v1.9.0 (minNativeVersion = '1.9.0')
+// 8. OTA-логика v1.9.1 («Ореол»):
+//    — для установленного APK v1.9.0 (nativeSchema = '1.9.0') релиз v1.9.1 (minNativeVersion = '1.9.1')
 //      ОБЯЗАН предложить скачивание нового APK;
-//    — для будущих UI-релизов поверх APK v1.9.0 (1.9.0 -> 1.9.1) снова работает бесшовный OTA!
+//    — для будущих UI-релизов поверх APK v1.9.1 (1.9.1 -> 1.9.2) снова работает бесшовный OTA!
 {
-  assert.equal(APP_VERSION, '1.9.0');
-  assert.equal(NATIVE_SCHEMA_VERSION, '1.9.0');
-  assert.equal(cleanVersion('v1.9.0-rc1'), '1.9.0');
-  assert.equal(isNewerVersion('1.9.0', '1.8.5'), true);
-  assert.equal(isNewerVersion('1.9.0', '1.9.0'), false);
+  assert.equal(APP_VERSION, '1.9.1');
+  assert.equal(NATIVE_SCHEMA_VERSION, '1.9.1');
+  assert.equal(cleanVersion('v1.9.1-rc1'), '1.9.1');
+  assert.equal(isNewerVersion('1.9.1', '1.9.0'), true);
+  assert.equal(isNewerVersion('1.9.1', '1.9.1'), false);
 
   const validSha = 'b'.repeat(64);
   assert.equal(normalizeSha256(`sha256:${validSha.toUpperCase()}`), validSha);
   assert.equal(normalizeSha256('short'), null);
 
-  const nativeUpgrade190 = parsePagesManifest(
+  const nativeUpgrade191 = parsePagesManifest(
     {
-      version: '1.9.0',
+      version: '1.9.1',
       url: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.9.0',
+      minNativeVersion: '1.9.1',
     },
-    '1.8.5',
+    '1.9.0',
   );
-  assert.ok(nativeUpgrade190 !== null);
-  assert.equal(nativeUpgrade190.version, '1.9.0');
+  assert.ok(nativeUpgrade191 !== null);
+  assert.equal(nativeUpgrade191.version, '1.9.1');
   assert.equal(
-    nativeUpgrade190.requiresApkUpdate,
+    nativeUpgrade191.requiresApkUpdate,
     true,
-    '1.8.5 -> 1.9.0 MUST require APK install due to Java Morpher / Vibe / Persistent Dynamic core',
+    '1.9.0 -> 1.9.1 MUST require APK install due to 50Hz PWM-Space Morpher & Bez BT chip core',
   );
   assert.equal(
-    canInstallOtaUpdate(nativeUpgrade190, true),
+    canInstallOtaUpdate(nativeUpgrade191, true),
     false,
     'OTA button must be hidden when minNativeVersion > currentNativeSchema',
   );
 
-  const futureOta191 = parsePagesManifest(
+  const futureOta192 = parsePagesManifest(
     {
-      version: '1.9.1',
+      version: '1.9.2',
       bundleUrl: 'https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip',
       sha256: validSha,
-      minNativeVersion: '1.9.0',
+      minNativeVersion: '1.9.1',
     },
-    '1.9.0',
+    '1.9.1',
   );
-  assert.ok(futureOta191 !== null);
-  assert.equal(futureOta191.requiresApkUpdate, false);
-  assert.equal(canInstallOtaUpdate(futureOta191, true), true);
+  assert.ok(futureOta192 !== null);
+  assert.equal(futureOta192.requiresApkUpdate, false);
+  assert.equal(canInstallOtaUpdate(futureOta192, true), true);
   assert.equal(
-    canInstallOtaUpdate(futureOta191, false),
+    canInstallOtaUpdate(futureOta192, false),
     false,
     'Browser preview cannot run native OTA',
   );
@@ -1334,6 +1334,139 @@ import {
   }
 }
 
+// 23. Работа RGB-круга после выключения Bluetooth (v1.9.1):
+//     — 23a: Потоковый «Весь RGB · Чистый круг» продолжает двигаться по фазе при отключённом BT
+//            (не обнуляет темп и фазу, не спамит пакетами в офлайне, мягко подхватывает живую фазу при включении BT);
+//     — 23b: Автономный «Весь RGB · Без BT (чип)» шлёт BR->Speed->Mode (0x87), 0 RGB-пакетов в стриме,
+//            крутит визуальный круг и при обратном включении BT НЕ перезаписывает работающий чип RGB-пакетом!
+{
+  // 23a. Потоковый «Весь RGB» при отключении и повторном включении BT
+  bleManager.enableDemoMode();
+  const streamDyn = new CustomDynamicEngine();
+  streamDyn.updateParams({
+    style: 'spectrum',
+    spectrumMode: 'ring',
+    stepSeconds: 12,
+    depth: 100,
+    baseBrightness: 85,
+  });
+  streamDyn.start();
+  const colorStart = { ...streamDyn.getSnapshot().currentColor };
+
+  bleManager.simulateDisconnect();
+  bleManager.getSnapshot().packetHistory = [];
+  const tBase = Date.now();
+  streamDyn.tickNow(tBase + 2500);
+  streamDyn.tickNow(tBase + 5000);
+  const colorWhileOff = { ...streamDyn.getSnapshot().currentColor };
+
+  assert.equal(
+    streamDyn.getSnapshot().running,
+    true,
+    'Streaming RGB circle must stay running while Bluetooth is OFF',
+  );
+  assert.equal(streamDyn.getLiveParams().stepSeconds, 12);
+  const movedOff =
+    Math.abs(colorWhileOff.r - colorStart.r) +
+    Math.abs(colorWhileOff.g - colorStart.g) +
+    Math.abs(colorWhileOff.b - colorStart.b);
+  assert.ok(
+    movedOff > 40,
+    `RGB circle phase must advance continuously while BT is OFF (start=${JSON.stringify(colorStart)}, off=${JSON.stringify(colorWhileOff)})`,
+  );
+  assert.equal(
+    bleManager.getSnapshot().packetHistory.length,
+    0,
+    'Disconnected BLE must skip GATT writes silently',
+  );
+
+  // Обратное включение BT: темп сохранён, лента получает power + живой цвет без сброса фазы!
+  bleManager.simulateReconnect(true);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(streamDyn.getLiveParams().stepSeconds, 12);
+  assert.equal(streamDyn.getSnapshot().running, true);
+  assert.ok(bleManager.getSnapshot().packetHistory.some((p) => p.command === 'color'));
+  streamDyn.dispose();
+
+  // 23b. Автономный «Без BT (чип)»
+  bleManager.enableDemoMode();
+  bleManager.setConfig({ protocolOverride: 'elk-bledom' });
+  bleManager.getSnapshot().packetHistory = [];
+
+  const chipDyn = new CustomDynamicEngine();
+  chipDyn.updateParams({
+    style: 'spectrum',
+    spectrumMode: 'chip',
+    chipStyle: 'smooth-rgb',
+    stepSeconds: 20,
+    baseBrightness: 80,
+  });
+  chipDyn.start();
+  await new Promise((r) => setTimeout(r, 45));
+
+  const initPkts = bleManager.getSnapshot().packetHistory;
+  assert.equal(
+    initPkts.filter((p) => p.command === 'color').length,
+    0,
+    'Bez BT chip mode must emit ZERO RGB stream packets on start',
+  );
+  assert.ok(
+    initPkts.some((p) => p.hex === '7E 00 03 87 03 00 00 00 EF'),
+    'Bez BT chip mode must emit ELK-BLEDOM 0x87 smooth RGB hardware mode',
+  );
+
+  // Визуальный круг двигается, но 0 RGB-пакетов уходит в BLE
+  bleManager.getSnapshot().packetHistory = [];
+  const c0 = { ...chipDyn.getSnapshot().currentColor };
+  chipDyn.tickNow(Date.now() + 4500);
+  const c1 = { ...chipDyn.getSnapshot().currentColor };
+  assert.ok(
+    Math.abs(c1.r - c0.r) + Math.abs(c1.g - c0.g) + Math.abs(c1.b - c0.b) > 40,
+    'Chip mode must smoothly advance visual RGB wheel marker',
+  );
+  assert.equal(
+    bleManager.getSnapshot().packetHistory.filter((p) => p.command === 'color').length,
+    0,
+    'Chip mode ticks must NEVER emit RGB packets',
+  );
+
+  // Отключаем BT и включаем обратно: при реконнекте chip-режима НЕ шлём RGB, чтобы не сбить чип!
+  bleManager.simulateDisconnect();
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.simulateReconnect(true);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(
+    bleManager.getSnapshot().packetHistory.filter((p) => p.command === 'color').length,
+    0,
+    'Reconnecting in Bez BT chip mode must NOT overwrite hardware strip mode with RGB',
+  );
+  chipDyn.dispose();
+
+  // Сохранение dynamicSpectrumMode='chip' + dynamicChipStyle='soft-breath' в localStorage
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, val: string) => store.set(k, val),
+    },
+  };
+  try {
+    savePersistedState({
+      ...DEFAULT_APP_STATE,
+      dynamicStyle: 'spectrum',
+      dynamicSpectrumMode: 'chip',
+      dynamicChipStyle: 'soft-breath',
+    });
+    const loaded = loadPersistedState();
+    assert.equal(loaded.dynamicSpectrumMode, 'chip');
+    assert.equal(loaded.dynamicChipStyle, 'soft-breath');
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+}
+
 console.log(
-  '✓ Beat DSP (10-min 18k-frame + Vibe/Onset), Unbreakable Dynamic Reconnect, Personalization v9 & OTA v1.9.0 tests passed',
+  '✓ Beat DSP (10-min 18k-frame + Vibe/Onset), Unbreakable Dynamic + Без BT Chip + Offline Phase & OTA v1.9.1 tests passed',
 );

@@ -35,8 +35,7 @@ export class BleThrottleQueue<T> {
   private readonly sender: (payload: T) => Promise<void>;
 
   private pendingArm: T | null = null;
-  private pendingPriority: T | null = null;
-  private pendingPriorityFollowUp: T | null = null;
+  private priorityQueue: T[] = [];
   private pending: T | null = null;
   private inFlight = false;
   private inFlightGen = 0;
@@ -70,9 +69,9 @@ export class BleThrottleQueue<T> {
     }
   }
 
-  /** Обновляет границы pacing (например, при переключении Стандарт 20 Гц / Ультра 30 Гц / Макс) */
+  /** Обновляет границы pacing (например, при переключении Стандарт / Ультра 45 Гц / Макс 50 Гц) */
   setPacing(opts: { minMs: number; baseMs: number; maxMs: number; adaptive: boolean }): void {
-    this.minIntervalMs = Math.max(16, Math.round(opts.minMs));
+    this.minIntervalMs = Math.max(14, Math.round(opts.minMs));
     this.maxIntervalMs = Math.max(this.minIntervalMs, Math.round(opts.maxMs));
     this.adaptive = opts.adaptive;
     const next = Math.max(
@@ -109,10 +108,9 @@ export class BleThrottleQueue<T> {
   /** Гарантированно отправляет приоритетное значение поверх стрима без ожидания троттлинга */
   flush(payload?: T): void {
     if (payload !== undefined) {
-      this.pendingPriority = payload;
-      this.pendingPriorityFollowUp = null;
-    } else if (this.pending !== null && this.pendingPriority === null) {
-      this.pendingPriority = this.pending;
+      this.priorityQueue = [payload];
+    } else if (this.pending !== null && this.priorityQueue.length === 0) {
+      this.priorityQueue = [this.pending];
       this.pending = null;
     }
     if (this.timer !== null) {
@@ -124,8 +122,17 @@ export class BleThrottleQueue<T> {
 
   /** Гарантированно отправляет пару приоритетных пакетов строго по порядку (например RGB + BR) */
   flushPair(first: T, second: T): void {
-    this.pendingPriority = first;
-    this.pendingPriorityFollowUp = second;
+    this.flushSequence([first, second]);
+  }
+
+  /** Гарантированно отправляет последовательность приоритетных пакетов по порядку (например BR -> Speed -> Mode) */
+  flushSequence(items: readonly T[], dropStream = false): void {
+    if (items.length === 0) return;
+    if (dropStream) {
+      this.pending = null;
+      this.pendingArm = null;
+    }
+    this.priorityQueue = [...items];
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -133,10 +140,15 @@ export class BleThrottleQueue<T> {
     this.drain();
   }
 
+  /** Сбрасывает устаревший пакет из стримового слота (например, при переходе в аппаратный режим чипа) */
+  clearStream(): void {
+    this.pending = null;
+    this.pendingArm = null;
+  }
+
   clear(): void {
     this.pendingArm = null;
-    this.pendingPriority = null;
-    this.pendingPriorityFollowUp = null;
+    this.priorityQueue = [];
     this.pending = null;
     this.inFlight = false;
     this.inFlightGen += 1;
@@ -157,12 +169,7 @@ export class BleThrottleQueue<T> {
   }
 
   private hasPending(): boolean {
-    return (
-      this.pendingArm !== null ||
-      this.pendingPriority !== null ||
-      this.pendingPriorityFollowUp !== null ||
-      this.pending !== null
-    );
+    return this.pendingArm !== null || this.priorityQueue.length > 0 || this.pending !== null;
   }
 
   private adjustPacingOnWrite(rttMs: number, ok: boolean): void {
@@ -204,11 +211,7 @@ export class BleThrottleQueue<T> {
 
   private schedule(): void {
     if (this.inFlight || !this.hasPending()) return;
-    if (
-      this.pendingArm !== null ||
-      this.pendingPriority !== null ||
-      this.pendingPriorityFollowUp !== null
-    ) {
+    if (this.pendingArm !== null || this.priorityQueue.length > 0) {
       this.drain();
       return;
     }
@@ -233,12 +236,8 @@ export class BleThrottleQueue<T> {
     if (this.pendingArm !== null) {
       payload = this.pendingArm;
       this.pendingArm = null;
-    } else if (this.pendingPriority !== null) {
-      payload = this.pendingPriority;
-      this.pendingPriority = null;
-    } else if (this.pendingPriorityFollowUp !== null) {
-      payload = this.pendingPriorityFollowUp;
-      this.pendingPriorityFollowUp = null;
+    } else if (this.priorityQueue.length > 0) {
+      payload = this.priorityQueue.shift() as T;
     } else if (this.pending !== null) {
       payload = this.pending;
       this.pending = null;

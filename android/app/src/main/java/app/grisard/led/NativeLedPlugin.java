@@ -68,13 +68,14 @@ public class NativeLedPlugin extends Plugin {
 
         @Override
         public void onReconnected() {
-            // Основное восстановление питания, Динамики (500 мс fade-in) и Музыки теперь работает
+            // Основное восстановление питания, Динамики (400 мс PWM fade-in) и Музыки работает
             // напрямую внутри LedBackgroundService.bindServiceBleReconnectHook() даже без WebView!
+            // В подрежиме «Без BT (чип)» НЕ перезаписываем ленту статическим RGB!
             String engine = LedBackgroundService.getActiveEngineName();
             Context ctx = getContext();
             if (ctx != null && "none".equals(engine)) {
                 NativeBleController ble = LedBackgroundService.getBleController(ctx);
-                if (LedNativePrefs.getPower(ctx)) {
+                if (!ble.isChipModeActive() && LedNativePrefs.getPower(ctx)) {
                     ble.sendPower(true);
                     int[] rgb = LedNativePrefs.getLastColor(ctx);
                     int br = LedNativePrefs.getLastBrightness(ctx);
@@ -657,6 +658,42 @@ public class NativeLedPlugin extends Plugin {
         call.resolve();
     }
 
+    @PluginMethod
+    public void sendChipSpectrum(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            LedBackgroundService.getBleController(ctx).sendChipSpectrumSequence(
+                call.getString("chipStyle", "smooth-rgb"),
+                call.getInt("speed", 54),
+                call.getInt("brightness", 82)
+            );
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updateChipSpeed(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            LedBackgroundService.getBleController(ctx).updateChipSpectrumSpeed(
+                call.getString("chipStyle", "smooth-rgb"),
+                call.getInt("speed", 54)
+            );
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updateChipBrightness(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            LedBackgroundService.getBleController(ctx).updateChipSpectrumBrightness(
+                call.getInt("brightness", 82)
+            );
+        }
+        call.resolve();
+    }
+
     // ==================== АВТОНОМНАЯ МУЗЫКА В JAVA ====================
 
     @PluginMethod
@@ -872,6 +909,7 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("depth", 70),
             call.getInt("brightness", 82),
             call.getString("spectrumMode", "gamut"),
+            call.getString("chipStyle", "smooth-rgb"),
             call.getString("label", "Динамика"),
             false
         );
@@ -901,6 +939,7 @@ public class NativeLedPlugin extends Plugin {
             call.getInt("depth", 70),
             call.getInt("brightness", 82),
             call.getString("spectrumMode", "gamut"),
+            call.getString("chipStyle", "smooth-rgb"),
             call.getString("label"),
             true
         );

@@ -306,18 +306,16 @@ export function computeCalibratedBaseFloat(
 }
 
 /**
- * Физически точный димминг «Свет над порогом» + Dominance Lock (v1.8.4, 1-к-1 с LedProtocolCodec.java):
- * — Активные каналы масштабируют именно излучаемый свет СВЕРХ физического порога зажигания диода (G=8, B=9):
- *   `eff_c = min(base_c, floor_c) + max(0, base_c - floor_c) * (br / 100)^1.15`;
- * — Выключенные каналы (base_c = 0) строго остаются 0 (Чистый красный всегда G=0, B=0);
- * — Dominance Lock удерживает ведущий канал строго впереди на 1–15% (исключая переворот красного в синий/зелёный);
- * — Профиль RAW на 100% возвращает точный `rgb * balance`, а на <100% опционально использует пороги G/B.
+ * Точный вещественный PWM-вектор (0..255 double) после физической калибровки v1.8.5
+ * («Свет над порогом» G=8/B=9 + Dominance Lock + чистый красный G=0/B=0), ДО финального округления.
+ * Используется PWM-space морфером v1.9.1 для интерполяции без скачков 0 -> 8/9 на границе зажигания,
+ * гарантируя 100% побайтовое совпадение финального кадра с v1.8.5!
  */
-export function calibrateAtomicStreamBytes(
+export function calibrateAtomicStreamFloat(
   rgbFloat: FloatRgb,
   config: LedCalibrationConfig,
   brightnessPct: number,
-): RgbColor {
+): FloatRgb {
   const brFactor = Math.max(0, Math.min(1, brightnessPct / 100));
   if (brFactor <= 0.0001) {
     return { r: 0, g: 0, b: 0 };
@@ -331,9 +329,9 @@ export function calibrateAtomicStreamBytes(
 
   if (config.profile === 'raw' && brightnessPct >= 99.9) {
     return {
-      r: clampByte(base.r),
-      g: clampByte(base.g),
-      b: clampByte(base.b),
+      r: Math.max(0, Math.min(255, base.r)),
+      g: Math.max(0, Math.min(255, base.g)),
+      b: Math.max(0, Math.min(255, base.b)),
     };
   }
 
@@ -363,9 +361,29 @@ export function calibrateAtomicStreamBytes(
     eb = applyDominanceLock(base.b, base.g, eb, eg, 2.2);
   }
 
-  const outR = clampByte(er);
-  const outG = clampByte(eg);
-  const outB = clampByte(eb);
+  return {
+    r: Math.max(0, Math.min(255, er)),
+    g: Math.max(0, Math.min(255, eg)),
+    b: Math.max(0, Math.min(255, eb)),
+  };
+}
+
+/**
+ * Физически точный димминг «Свет над порогом» + Dominance Lock (v1.8.5, 1-к-1 с LedProtocolCodec.java):
+ * — Активные каналы масштабируют именно излучаемый свет СВЕРХ физического порога зажигания диода (G=8, B=9);
+ * — Выключенные каналы (base_c = 0) строго остаются 0 (Чистый красный всегда G=0, B=0);
+ * — Dominance Lock удерживает ведущий канал строго впереди на 1–15% (исключая переворот красного в синий/зелёный);
+ * — Профиль RAW на 100% возвращает точный `rgb * balance`, а на <100% опционально использует пороги G/B.
+ */
+export function calibrateAtomicStreamBytes(
+  rgbFloat: FloatRgb,
+  config: LedCalibrationConfig,
+  brightnessPct: number,
+): RgbColor {
+  const pwm = calibrateAtomicStreamFloat(rgbFloat, config, brightnessPct);
+  const outR = clampByte(pwm.r);
+  const outG = clampByte(pwm.g);
+  const outB = clampByte(pwm.b);
 
   if (
     outR === 0 &&
@@ -374,11 +392,15 @@ export function calibrateAtomicStreamBytes(
     brightnessPct >= 1 &&
     (rgbFloat.r > 1 || rgbFloat.g > 1 || rgbFloat.b > 1)
   ) {
-    return {
-      r: base.r === baseMax ? 1 : 0,
-      g: base.g === baseMax ? 1 : 0,
-      b: base.b === baseMax ? 1 : 0,
-    };
+    const base = computeCalibratedBaseFloat(rgbFloat, config);
+    const baseMax = Math.max(base.r, base.g, base.b);
+    if (baseMax > 0.05) {
+      return {
+        r: base.r === baseMax ? 1 : 0,
+        g: base.g === baseMax ? 1 : 0,
+        b: base.b === baseMax ? 1 : 0,
+      };
+    }
   }
 
   return { r: outR, g: outG, b: outB };
@@ -453,12 +475,13 @@ export function getStreamPacingBounds(mode: 'standard' | 'ultra' | 'adaptive'): 
   adaptive: boolean;
 } {
   if (mode === 'standard') {
-    return { minMs: 50, baseMs: 50, maxMs: 56, adaptive: false };
+    return { minMs: 36, baseMs: 40, maxMs: 52, adaptive: false };
   }
   if (mode === 'adaptive') {
-    return { minMs: 28, baseMs: 28, maxMs: 54, adaptive: true };
+    return { minMs: 18, baseMs: 20, maxMs: 46, adaptive: true };
   }
-  return { minMs: 32, baseMs: 32, maxMs: 52, adaptive: true };
+  // ultra (45–50 Гц по умолчанию с самозащитой до 46 мс под High-Priority BLE)
+  return { minMs: 20, baseMs: 22, maxMs: 46, adaptive: true };
 }
 
 export { clampPercent };

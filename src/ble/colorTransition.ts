@@ -1,5 +1,6 @@
 import { clampByte, clampPercent } from './channelOrder';
-import type { FloatRgb, RgbColor, TransitionSpeedMode } from './types';
+import { calibrateAtomicStreamFloat, hsvToFloatRgb } from './ledCalibration';
+import type { FloatRgb, LedCalibrationConfig, RgbColor, TransitionSpeedMode } from './types';
 
 export interface TransitionFrame {
   color: RgbColor;
@@ -11,6 +12,17 @@ export interface TransitionFrame {
   isFinal: boolean;
 }
 
+export interface PwmTransitionFrame {
+  pwmFloat: FloatRgb;
+  pwmBytes: RgbColor;
+  isFinal: boolean;
+}
+
+export interface PwmTransitionCallbacks {
+  onFrame: (frame: PwmTransitionFrame) => void;
+  onComplete?: () => void;
+}
+
 export interface TransitionCallbacks {
   onFrame: (frame: TransitionFrame) => void;
   onComplete?: () => void;
@@ -18,8 +30,9 @@ export interface TransitionCallbacks {
 
 export type TransitionKind = 'color' | 'brightness' | 'power-on' | 'power-off';
 
-/** Высокочастотный шаг переходов (~33 Гц) для «жидкой» плавности без видимых рывков */
-const STEP_MS = 30;
+/** Высокочастотный шаг переходов (~50 Гц / 20 мс) для «масляной» плавности под High-Priority BLE */
+export const MORPH_STEP_MS = 20;
+const STEP_MS = MORPH_STEP_MS;
 
 export function getTransitionDurationMs(
   speed: TransitionSpeedMode,
@@ -172,6 +185,252 @@ export function easeOutCubic(t: number): number {
 export function easeInOutCubic(t: number): number {
   const u = Math.max(0, Math.min(1, t));
   return u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2;
+}
+
+function rgbFloatToHueSat(rgb: FloatRgb): { h: number; s: number; v: number } {
+  const r = Math.max(0, Math.min(255, rgb.r)) / 255;
+  const g = Math.max(0, Math.min(255, rgb.g)) / 255;
+  const b = Math.max(0, Math.min(255, rgb.b)) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  if (d > 1e-6) {
+    if (max === r) h = 60 * (((g - b) / d) % 6);
+    else if (max === g) h = 60 * ((b - r) / d + 2);
+    else h = 60 * ((r - g) / d + 4);
+    if (h < 0) h += 360;
+  }
+  const s = max > 1e-6 ? d / max : 0;
+  return { h, s, v: max };
+}
+
+/**
+ * Вычисляет промежуточную контрольную точку Безье в откалиброванном PWM-пространстве
+ * для переходов через противоположные оттенки (hueDiff > 105°, например Красный <-> Голубой),
+ * чтобы лента проходила через живой насыщенный оттенок вместо тускло-серой середины!
+ * 1-к-1 синхронизировано с LedProtocolCodec.java.
+ */
+export function computePwmBezierControl(
+  startPwm: FloatRgb,
+  endPwm: FloatRgb,
+  startUiRgb: FloatRgb,
+  endUiRgb: FloatRgb,
+  startBr: number,
+  endBr: number,
+  config: LedCalibrationConfig,
+): FloatRgb | null {
+  if (startBr < 2 || endBr < 2) return null;
+  const hs1 = rgbFloatToHueSat(startUiRgb);
+  const hs2 = rgbFloatToHueSat(endUiRgb);
+  if (hs1.s < 0.35 || hs2.s < 0.35 || hs1.v < 0.1 || hs2.v < 0.1) return null;
+
+  let diff = hs2.h - hs1.h;
+  if (diff > 180) diff -= 360;
+  if (diff < -180) diff += 360;
+  if (Math.abs(diff) <= 105) return null;
+
+  const midHue = (((hs1.h + diff * 0.5) % 360) + 360) % 360;
+  const midSat = Math.min(100, Math.max(hs1.s, hs2.s) * 100);
+  const midBr = Math.max(startBr, endBr);
+  const midUi = hsvToFloatRgb(midHue, midSat, 100);
+  const midPwm = calibrateAtomicStreamFloat(midUi, config, midBr);
+
+  // Контрольная точка P_ctrl так, чтобы квадратичная Безье B(0.5) == midPwm
+  return {
+    r: Math.max(0, Math.min(255, 2 * midPwm.r - 0.5 * (startPwm.r + endPwm.r))),
+    g: Math.max(0, Math.min(255, 2 * midPwm.g - 0.5 * (startPwm.g + endPwm.g))),
+    b: Math.max(0, Math.min(255, 2 * midPwm.b - 0.5 * (startPwm.b + endPwm.b))),
+  };
+}
+
+/**
+ * «Масляная» интерполяция одного канала в откалиброванном PWM-пространстве (v1.9.1):
+ * — Без повторного прогона `turnOnFloor` / `pureRedZone` на промежуточных кадрах -> 0 скачков `0 -> 8/9`!
+ * — Для нижней зоны (`start < 1` или `end < 1`) добавляет мягкий гамма-варп, чтобы шаги 1..15
+ *   выходили и затухали максимально деликатно.
+ * 1-к-1 синхронизировано с LedProtocolCodec.java.
+ */
+function samplePwmChannel(
+  startCh: number,
+  ctrlCh: number | null,
+  endCh: number,
+  eased: number,
+  risingFromDark: boolean,
+  fadingToDark: boolean,
+): number {
+  let u = eased;
+  if (risingFromDark || (startCh < 0.8 && endCh > 0.8 && ctrlCh === null)) {
+    u = eased ** 1.18;
+  } else if (fadingToDark || (endCh < 0.8 && startCh > 0.8 && ctrlCh === null)) {
+    u = 1 - (1 - eased) ** 1.18;
+  }
+
+  if (ctrlCh !== null) {
+    const inv = 1 - u;
+    return Math.max(0, Math.min(255, inv * inv * startCh + 2 * inv * u * ctrlCh + u * u * endCh));
+  }
+  return Math.max(0, Math.min(255, startCh + (endCh - startCh) * u));
+}
+
+/**
+ * Сэмплирует точку плавного перехода напрямую в откалиброванном PWM-пространстве (0..255 float).
+ * На `rawT >= 1` возвращает строго `endPwm` без искажений (100% точность v1.8.5 в покое).
+ */
+export function samplePwmMorphPoint(
+  startPwm: FloatRgb,
+  ctrlPwm: FloatRgb | null,
+  endPwm: FloatRgb,
+  rawT: number,
+  useSmootherstep = true,
+): FloatRgb {
+  if (rawT <= 0) return { ...startPwm };
+  if (rawT >= 1) return { ...endPwm };
+  const eased = useSmootherstep ? smootherstep(rawT) : easeOutCubic(rawT);
+  const startPeak = Math.max(startPwm.r, startPwm.g, startPwm.b);
+  const endPeak = Math.max(endPwm.r, endPwm.g, endPwm.b);
+  const risingFromDark = startPeak < 12 && endPeak > startPeak + 6;
+  const fadingToDark = endPeak < 12 && startPeak > endPeak + 6;
+
+  return {
+    r: samplePwmChannel(
+      startPwm.r,
+      ctrlPwm ? ctrlPwm.r : null,
+      endPwm.r,
+      eased,
+      risingFromDark,
+      fadingToDark,
+    ),
+    g: samplePwmChannel(
+      startPwm.g,
+      ctrlPwm ? ctrlPwm.g : null,
+      endPwm.g,
+      eased,
+      risingFromDark,
+      fadingToDark,
+    ),
+    b: samplePwmChannel(
+      startPwm.b,
+      ctrlPwm ? ctrlPwm.b : null,
+      endPwm.b,
+      eased,
+      risingFromDark,
+      fadingToDark,
+    ),
+  };
+}
+
+/**
+ * 50 Гц PWM-Space Morpher v1.9.1:
+ * интерполирует фактические откалиброванные PWM-значения `currentPwmFloat -> targetPwmFloat`
+ * напрямую (с опциональной квадратичной Безье-дугой для противоположных оттенков),
+ * полностью устраняя рывки `0 -> 8/9`, границу чистого красного и изломы Dominance Lock по пути!
+ */
+export class PwmTransitionEngine {
+  private currentPwm: FloatRgb = { r: 245, g: 100, b: 20 };
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private onCompleteCb: (() => void) | null = null;
+  private readonly nowFn: () => number;
+
+  constructor(nowFn: () => number = () => Date.now()) {
+    this.nowFn = nowFn;
+  }
+
+  getCurrentPwmFloat(): FloatRgb {
+    return { ...this.currentPwm };
+  }
+
+  trackLivePwm(pwmFloat: FloatRgb): void {
+    this.currentPwm = {
+      r: Math.max(0, Math.min(255, pwmFloat.r)),
+      g: Math.max(0, Math.min(255, pwmFloat.g)),
+      b: Math.max(0, Math.min(255, pwmFloat.b)),
+    };
+  }
+
+  snapPwm(pwmFloat: FloatRgb): void {
+    this.cancel();
+    this.trackLivePwm(pwmFloat);
+  }
+
+  isRunning(): boolean {
+    return this.timer !== null;
+  }
+
+  cancel(): void {
+    if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+    this.onCompleteCb = null;
+  }
+
+  morphToPwm(
+    targetPwm: FloatRgb,
+    durationMs: number,
+    callbacks: PwmTransitionCallbacks,
+    ctrlPwm: FloatRgb | null = null,
+  ): void {
+    this.cancel();
+
+    const endPwm: FloatRgb = {
+      r: Math.max(0, Math.min(255, targetPwm.r)),
+      g: Math.max(0, Math.min(255, targetPwm.g)),
+      b: Math.max(0, Math.min(255, targetPwm.b)),
+    };
+    const startPwm = { ...this.currentPwm };
+
+    const maxDelta = Math.max(
+      Math.abs(endPwm.r - startPwm.r),
+      Math.abs(endPwm.g - startPwm.g),
+      Math.abs(endPwm.b - startPwm.b),
+    );
+
+    if (durationMs <= 0 || maxDelta <= 0.6) {
+      this.currentPwm = { ...endPwm };
+      callbacks.onFrame({
+        pwmFloat: { ...endPwm },
+        pwmBytes: {
+          r: clampByte(endPwm.r),
+          g: clampByte(endPwm.g),
+          b: clampByte(endPwm.b),
+        },
+        isFinal: true,
+      });
+      callbacks.onComplete?.();
+      return;
+    }
+
+    const startedAt = this.nowFn();
+    this.onCompleteCb = callbacks.onComplete ?? null;
+    const useSmootherstep = durationMs >= 120;
+
+    const tick = () => {
+      const elapsed = this.nowFn() - startedAt;
+      const rawT = Math.min(1, Math.max(0, elapsed / durationMs));
+      const nextFloat = samplePwmMorphPoint(startPwm, ctrlPwm, endPwm, rawT, useSmootherstep);
+      this.currentPwm = nextFloat;
+      const isFinal = rawT >= 1;
+
+      callbacks.onFrame({
+        pwmFloat: nextFloat,
+        pwmBytes: {
+          r: clampByte(nextFloat.r),
+          g: clampByte(nextFloat.g),
+          b: clampByte(nextFloat.b),
+        },
+        isFinal,
+      });
+
+      if (isFinal) {
+        const done = this.onCompleteCb;
+        this.cancel();
+        done?.();
+      }
+    };
+
+    this.timer = setInterval(tick, MORPH_STEP_MS);
+  }
 }
 
 /**

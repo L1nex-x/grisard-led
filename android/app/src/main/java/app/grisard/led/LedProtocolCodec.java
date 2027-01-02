@@ -346,12 +346,11 @@ public final class LedProtocolCodec {
     }
 
     /**
-     * Физически точный димминг «Свет над порогом» + Dominance Lock (v1.8.4, 1-к-1 с ledCalibration.ts):
-     * — Активные каналы масштабируют свет СВЕРХ физического порога зажигания (G=8, B=9);
-     * — Выключенные каналы строго 0 (Чистый красный всегда G=0, B=0);
-     * — Dominance Lock удерживает ведущий канал строго впереди на 1–15% (исключая переворот в синий/зелёный).
+     * Точный вещественный PWM-вектор (0..255 double) после физической калибровки v1.8.5
+     * («Свет над порогом» G=8/B=9 + Dominance Lock + чистый красный G=0/B=0), ДО округления.
+     * 1-к-1 с ledCalibration.ts. Используется PWM-space морфером v1.9.1 для 0 скачков 0 -> 8/9!
      */
-    public static int[] calibrateAtomicStreamBytes(
+    public static double[] calibrateAtomicStreamFloat(
         double rFloat,
         double gFloat,
         double bFloat,
@@ -365,7 +364,7 @@ public final class LedProtocolCodec {
     ) {
         double brFactor = Math.max(0.0, Math.min(1.0, brightnessPct / 100.0));
         if (brFactor <= 0.0001) {
-            return new int[] { 0, 0, 0 };
+            return new double[] { 0.0, 0.0, 0.0 };
         }
 
         int fGInt = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorG));
@@ -376,12 +375,16 @@ public final class LedProtocolCodec {
         );
         double baseMax = Math.max(base[0], Math.max(base[1], base[2]));
         if (baseMax <= 0.05) {
-            return new int[] { 0, 0, 0 };
+            return new double[] { 0.0, 0.0, 0.0 };
         }
 
         boolean isRaw = "raw".equals(profile);
         if (isRaw && brightnessPct >= 99.9) {
-            return new int[] { clampByte(base[0]), clampByte(base[1]), clampByte(base[2]) };
+            return new double[] {
+                Math.max(0.0, Math.min(255.0, base[0])),
+                Math.max(0.0, Math.min(255.0, base[1])),
+                Math.max(0.0, Math.min(255.0, base[2])),
+            };
         }
 
         double floorG = fGInt;
@@ -404,9 +407,37 @@ public final class LedProtocolCodec {
             eb = applyDominanceLock(base[2], base[1], eb, eg, 2.2);
         }
 
-        int outR = clampByte(er);
-        int outG = clampByte(eg);
-        int outB = clampByte(eb);
+        return new double[] {
+            Math.max(0.0, Math.min(255.0, er)),
+            Math.max(0.0, Math.min(255.0, eg)),
+            Math.max(0.0, Math.min(255.0, eb)),
+        };
+    }
+
+    /**
+     * Физически точный димминг «Свет над порогом» + Dominance Lock (v1.8.5, 1-к-1 с ledCalibration.ts):
+     * — Активные каналы масштабируют свет СВЕРХ физического порога зажигания (G=8, B=9);
+     * — Выключенные каналы строго 0 (Чистый красный всегда G=0, B=0);
+     * — Dominance Lock удерживает ведущий канал строго впереди на 1–15% (исключая переворот в синий/зелёный).
+     */
+    public static int[] calibrateAtomicStreamBytes(
+        double rFloat,
+        double gFloat,
+        double bFloat,
+        String profile,
+        int balR,
+        int balG,
+        int balB,
+        double brightnessPct,
+        int turnOnFloorG,
+        int turnOnFloorB
+    ) {
+        double[] pwm = calibrateAtomicStreamFloat(
+            rFloat, gFloat, bFloat, profile, balR, balG, balB, brightnessPct, turnOnFloorG, turnOnFloorB
+        );
+        int outR = clampByte(pwm[0]);
+        int outG = clampByte(pwm[1]);
+        int outB = clampByte(pwm[2]);
 
         if (
             outR == 0 &&
@@ -415,10 +446,130 @@ public final class LedProtocolCodec {
             brightnessPct >= 1.0 &&
             (rFloat > 1.0 || gFloat > 1.0 || bFloat > 1.0)
         ) {
-            return new int[] { base[0] == baseMax ? 1 : 0, base[1] == baseMax ? 1 : 0, base[2] == baseMax ? 1 : 0 };
+            int fGInt = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorG));
+            int fBInt = Math.max(0, Math.min(MAX_TURN_ON_FLOOR, turnOnFloorB));
+            double[] base = computeCalibratedBaseFloat(
+                rFloat, gFloat, bFloat, profile, balR, balG, balB, fGInt, fBInt
+            );
+            double baseMax = Math.max(base[0], Math.max(base[1], base[2]));
+            if (baseMax > 0.05) {
+                return new int[] {
+                    base[0] == baseMax ? 1 : 0,
+                    base[1] == baseMax ? 1 : 0,
+                    base[2] == baseMax ? 1 : 0,
+                };
+            }
         }
 
         return new int[] { outR, outG, outB };
+    }
+
+    private static double[] rgbFloatToHueSat(double r255, double g255, double b255) {
+        double r = Math.max(0.0, Math.min(255.0, r255)) / 255.0;
+        double g = Math.max(0.0, Math.min(255.0, g255)) / 255.0;
+        double b = Math.max(0.0, Math.min(255.0, b255)) / 255.0;
+        double max = Math.max(r, Math.max(g, b));
+        double min = Math.min(r, Math.min(g, b));
+        double d = max - min;
+        double h = 0.0;
+        if (d > 1e-6) {
+            if (max == r) h = 60.0 * (((g - b) / d) % 6.0);
+            else if (max == g) h = 60.0 * ((b - r) / d + 2.0);
+            else h = 60.0 * ((r - g) / d + 4.0);
+            if (h < 0.0) h += 360.0;
+        }
+        double s = max > 1e-6 ? (d / max) : 0.0;
+        return new double[] { h, s, max };
+    }
+
+    /**
+     * Контрольная точка квадратичной Безье в PWM-пространстве для противоположных оттенков (hueDiff > 105°),
+     * сохраняющая живой промежуточный цвет без тускло-серого провала (1-к-1 с colorTransition.ts).
+     */
+    public static double[] computePwmBezierControl(
+        double[] startPwm,
+        double[] endPwm,
+        double[] startUiRgb,
+        double[] endUiRgb,
+        double startBr,
+        double endBr,
+        String profile,
+        int balR,
+        int balG,
+        int balB,
+        int turnOnFloorG,
+        int turnOnFloorB
+    ) {
+        if (startBr < 2.0 || endBr < 2.0) return null;
+        double[] hs1 = rgbFloatToHueSat(startUiRgb[0], startUiRgb[1], startUiRgb[2]);
+        double[] hs2 = rgbFloatToHueSat(endUiRgb[0], endUiRgb[1], endUiRgb[2]);
+        if (hs1[1] < 0.35 || hs2[1] < 0.35 || hs1[2] < 0.1 || hs2[2] < 0.1) return null;
+
+        double diff = hs2[0] - hs1[0];
+        if (diff > 180.0) diff -= 360.0;
+        if (diff < -180.0) diff += 360.0;
+        if (Math.abs(diff) <= 105.0) return null;
+
+        double midHue = (((hs1[0] + diff * 0.5) % 360.0) + 360.0) % 360.0;
+        double midSat = Math.min(100.0, Math.max(hs1[1], hs2[1]) * 100.0);
+        double midBr = Math.max(startBr, endBr);
+        double[] midUi = hsvToRgbFloat(midHue, midSat, 100.0);
+        double[] midPwm = calibrateAtomicStreamFloat(
+            midUi[0], midUi[1], midUi[2], profile, balR, balG, balB, midBr, turnOnFloorG, turnOnFloorB
+        );
+        return new double[] {
+            Math.max(0.0, Math.min(255.0, 2.0 * midPwm[0] - 0.5 * (startPwm[0] + endPwm[0]))),
+            Math.max(0.0, Math.min(255.0, 2.0 * midPwm[1] - 0.5 * (startPwm[1] + endPwm[1]))),
+            Math.max(0.0, Math.min(255.0, 2.0 * midPwm[2] - 0.5 * (startPwm[2] + endPwm[2]))),
+        };
+    }
+
+    private static double samplePwmChannel(
+        double startCh,
+        double ctrlCh,
+        boolean hasCtrl,
+        double endCh,
+        double eased,
+        boolean risingFromDark,
+        boolean fadingToDark
+    ) {
+        double u = eased;
+        if (risingFromDark || (startCh < 0.8 && endCh > 0.8 && !hasCtrl)) {
+            u = Math.pow(eased, 1.18);
+        } else if (fadingToDark || (endCh < 0.8 && startCh > 0.8 && !hasCtrl)) {
+            u = 1.0 - Math.pow(1.0 - eased, 1.18);
+        }
+        if (hasCtrl) {
+            double inv = 1.0 - u;
+            return Math.max(0.0, Math.min(255.0, inv * inv * startCh + 2.0 * inv * u * ctrlCh + u * u * endCh));
+        }
+        return Math.max(0.0, Math.min(255.0, startCh + (endCh - startCh) * u));
+    }
+
+    /**
+     * «Масляная» PWM-space интерполяция (v1.9.1, 1-к-1 с colorTransition.ts):
+     * 0 скачков 0 -> 8/9 на границе зажигания и 100% точный v1.8.5 байт на rawT >= 1.0.
+     */
+    public static double[] samplePwmMorphPoint(
+        double[] startPwm,
+        double[] ctrlPwm,
+        double[] endPwm,
+        double rawT,
+        boolean useSmootherstep
+    ) {
+        if (rawT <= 0.0) return new double[] { startPwm[0], startPwm[1], startPwm[2] };
+        if (rawT >= 1.0) return new double[] { endPwm[0], endPwm[1], endPwm[2] };
+        double eased = useSmootherstep ? smootherstep(rawT) : (1.0 - Math.pow(1.0 - rawT, 3.0));
+        double startPeak = Math.max(startPwm[0], Math.max(startPwm[1], startPwm[2]));
+        double endPeak = Math.max(endPwm[0], Math.max(endPwm[1], endPwm[2]));
+        boolean rising = startPeak < 12.0 && endPeak > startPeak + 6.0;
+        boolean fading = endPeak < 12.0 && startPeak > endPeak + 6.0;
+        boolean hasCtrl = ctrlPwm != null;
+        return new double[] {
+            samplePwmChannel(startPwm[0], hasCtrl ? ctrlPwm[0] : 0.0, hasCtrl, endPwm[0], eased, rising, fading),
+            samplePwmChannel(startPwm[1], hasCtrl ? ctrlPwm[1] : 0.0, hasCtrl, endPwm[1], eased, rising, fading),
+            samplePwmChannel(startPwm[2], hasCtrl ? ctrlPwm[2] : 0.0, hasCtrl, endPwm[2], eased, rising, fading),
+        };
     }
 
     private static double dimChannelAboveFloor(double baseVal, double floor, double scale) {
@@ -614,6 +765,40 @@ public final class LedProtocolCodec {
         return buildHardwareModePacket(protocol, mode, speedPct, 255, 255, 255, 100, "RGB");
     }
 
+    /** Логарифмический перевод темпа «Весь RGB» (5..180 с) в аппаратную скорость чипа (1..100, 1-к-1 с protocols.ts) */
+    public static int stepSecondsToChipSpeed(double stepSeconds) {
+        double sec = Double.isFinite(stepSeconds) ? Math.max(5.0, Math.min(180.0, stepSeconds)) : 28.0;
+        double norm = Math.log(sec / 5.0) / Math.log(180.0 / 5.0);
+        return clampPercent(100.0 - norm * 96.0, 1, 100);
+    }
+
+    /** Аппаратный режим чипа для подрежима «Без BT» (ELK-BLEDOM 0x87 / 0x88 / 0x8C, Triones/Zengge 0x25 / 0x38 / 0x26) */
+    public static byte[] buildChipSpectrumModePacket(String protocol, String chipStyle, int speedPct) {
+        int invSpeed = Math.max(1, Math.min(31, (int) Math.round(32.0 - (clampPercent(speedPct, 1, 100) / 100.0) * 31.0)));
+        if ("triones".equals(protocol) || "zengge".equals(protocol)) {
+            int mb = 0x25;
+            if ("rainbow-step".equals(chipStyle)) mb = 0x38;
+            else if ("soft-breath".equals(chipStyle)) mb = 0x26;
+            if ("zengge".equals(protocol)) {
+                return appendChecksum(0x61, mb, invSpeed, 0x0f);
+            }
+            return new byte[] { (byte) 0xbb, (byte) mb, (byte) invSpeed, 0x44 };
+        }
+        int mb = 0x87;
+        if ("rainbow-step".equals(chipStyle)) mb = 0x88;
+        else if ("soft-breath".equals(chipStyle)) mb = 0x8c;
+        return new byte[] { 0x7e, 0x00, 0x03, (byte) mb, 0x03, 0x00, 0x00, 0x00, (byte) 0xef };
+    }
+
+    /** Пакет скорости автономного чип-перелива «Без BT» */
+    public static byte[] buildChipSpectrumSpeedPacket(String protocol, String chipStyle, int speedPct) {
+        int sp = clampPercent(speedPct, 1, 100);
+        if ("elk-bledom".equals(protocol) || protocol == null) {
+            return new byte[] { 0x7e, 0x00, 0x02, (byte) sp, 0x00, 0x00, 0x00, 0x00, (byte) 0xef };
+        }
+        return buildChipSpectrumModePacket(protocol, chipStyle, sp);
+    }
+
     // ==================== OKLAB ДРОБНАЯ ИНТЕРПОЛЯЦИЯ И CATMULL-ROM СПЛАЙН ====================
 
     private static double srgbToLin(double v255) {
@@ -785,9 +970,9 @@ public final class LedProtocolCodec {
             double p = safeDepth / 100.0;
 
             double[] c;
-            if ("ring".equals(spectrumMode)) {
+            if ("ring".equals(spectrumMode) || "chip".equals(spectrumMode)) {
                 double hue = warpedAngleToHue(phase01 * 360.0);
-                double sat = 15.0 + p * 85.0;
+                double sat = "chip".equals(spectrumMode) ? 100.0 : (15.0 + p * 85.0);
                 c = hsvToRgbFloat(hue, sat, 100.0);
             } else {
                 double twoPi = 2.0 * Math.PI;

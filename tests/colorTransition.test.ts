@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
 import {
   ColorTransitionEngine,
+  computePwmBezierControl,
   easeInOutCubic,
   easeOutCubic,
   getTransitionDurationMs,
   interpolateOklabRgb,
+  MORPH_STEP_MS,
+  PwmTransitionEngine,
   sampleOklabCatmullRomFloat,
+  samplePwmMorphPoint,
   smootherstep,
 } from '../src/ble/colorTransition';
+import {
+  calibrateAtomicStreamBytes,
+  calibrateAtomicStreamFloat,
+  DEFAULT_CALIBRATION_CONFIG,
+} from '../src/ble/ledCalibration';
 import type { RgbColor } from '../src/ble/types';
 
 // 1. Базовая математика OKLab-интерполяции, кривых smootherstep и замкнутого Catmull-Rom сплайна
@@ -166,6 +175,127 @@ import type { RgbColor } from '../src/ble/types';
   assert.equal(last.brightness, 95);
 }
 
+// 6. «Масляный» 50 Гц PWM-Space Morpher v1.9.1:
+//    — НИКАКИХ скачков 0 -> 8/9 на границе зажигания (Чистый красный -> Вишнёвый / Алый, Чёрный -> Кармин 15%);
+//    — Противоположные оттенки (Красный -> Голубой) идут по Безье-дуге через живой цвет, а не тускло-серый;
+//    — Финальный кадр 100% побайтово равен калибровке v1.8.5!
+{
+  assert.equal(MORPH_STEP_MS, 20, 'Morph cadence must be 20ms (50 Hz)');
+
+  const assertSmoothPwmTransition = (
+    label: string,
+    startPwm: { r: number; g: number; b: number },
+    targetUi: RgbColor,
+    targetBr: number,
+    steps: number,
+    maxAllowedStep: number,
+  ) => {
+    const endPwm = calibrateAtomicStreamFloat(targetUi, DEFAULT_CALIBRATION_CONFIG, targetBr);
+    const expectedRest = calibrateAtomicStreamBytes(targetUi, DEFAULT_CALIBRATION_CONFIG, targetBr);
+    let prev = {
+      r: Math.round(startPwm.r),
+      g: Math.round(startPwm.g),
+      b: Math.round(startPwm.b),
+    };
+    let maxStep = 0;
+
+    for (let i = 1; i <= steps; i += 1) {
+      const p = samplePwmMorphPoint(startPwm, null, endPwm, i / steps, true);
+      const cur = { r: Math.round(p.r), g: Math.round(p.g), b: Math.round(p.b) };
+      const step = Math.max(
+        Math.abs(cur.r - prev.r),
+        Math.abs(cur.g - prev.g),
+        Math.abs(cur.b - prev.b),
+      );
+      if (step > maxStep) maxStep = step;
+      prev = cur;
+    }
+
+    assert.ok(
+      maxStep <= maxAllowedStep,
+      `${label}: max PWM jump per 20ms frame must be <= ${maxAllowedStep} (got ${maxStep})`,
+    );
+    assert.deepEqual(prev, expectedRest, `${label}: final PWM byte must match v1.8.5 1:1`);
+  };
+
+  // Чистый красный (255, 0, 0) -> Вишнёвый (255, 0, 24) на 100% за 500 мс (25 кадров 50 Гц): 0 скачка 0 -> 9!
+  assertSmoothPwmTransition(
+    'Pure Red -> Cherry 100%',
+    { r: 255, g: 0, b: 0 },
+    { r: 255, g: 0, b: 24 },
+    100,
+    25,
+    2,
+  );
+  // Чистый красный -> Алый (255, 26, 0) на 100% за 400 мс (20 кадров): финал ровно (255, 11, 0), maxStep <= 2!
+  assertSmoothPwmTransition(
+    'Pure Red -> Scarlet 100%',
+    { r: 255, g: 0, b: 0 },
+    { r: 255, g: 26, b: 0 },
+    100,
+    20,
+    2,
+  );
+  // Чёрный (0, 0, 0) -> Кармин (255, 0, 40) на 15% за 600 мс (30 кадров): 0 скачка 0 -> 9!
+  assertSmoothPwmTransition(
+    'Black -> Carmine 15%',
+    { r: 0, g: 0, b: 0 },
+    { r: 255, g: 0, b: 40 },
+    15,
+    30,
+    3,
+  );
+
+  // Противоположные оттенки: Чистый красный -> Голубой 85% через Безье-дугу без тусклого провала
+  const redStartPwm = calibrateAtomicStreamFloat(
+    { r: 255, g: 0, b: 0 },
+    DEFAULT_CALIBRATION_CONFIG,
+    85,
+  );
+  const cyanEndPwm = calibrateAtomicStreamFloat(
+    { r: 0, g: 230, b: 255 },
+    DEFAULT_CALIBRATION_CONFIG,
+    85,
+  );
+  const ctrl = computePwmBezierControl(
+    redStartPwm,
+    cyanEndPwm,
+    { r: 255, g: 0, b: 0 },
+    { r: 0, g: 230, b: 255 },
+    85,
+    85,
+    DEFAULT_CALIBRATION_CONFIG,
+  );
+  assert.ok(ctrl !== null, 'Opposite hues (>105 deg) must generate PWM Bezier mid-waypoint');
+  const mid = samplePwmMorphPoint(redStartPwm, ctrl, cyanEndPwm, 0.5, true);
+  assert.ok(
+    Math.max(mid.r, mid.g, mid.b) >= 150,
+    `Opposite-hue Bezier midpoint must stay vivid (got ${JSON.stringify(mid)})`,
+  );
+
+  // Живой PwmTransitionEngine (50 Гц) выдаёт >= 12 кадров за 400 мс, 0 скачка 0->9 и точный финал
+  const pwmEngine = new PwmTransitionEngine();
+  pwmEngine.snapPwm({ r: 255, g: 0, b: 0 });
+  const pwmFrames: Array<{ r: number; g: number; b: number; isFinal: boolean }> = [];
+  pwmEngine.morphToPwm({ r: 255, g: 0, b: 25 }, 400, {
+    onFrame: ({ pwmBytes, isFinal }) => pwmFrames.push({ ...pwmBytes, isFinal }),
+  });
+  await new Promise((r) => setTimeout(r, 520));
+  assert.ok(pwmFrames.length >= 12, `Expected >= 12 50Hz PWM frames, got ${pwmFrames.length}`);
+  const firstNonZeroB = pwmFrames.find((f) => f.b > 0);
+  assert.ok(
+    firstNonZeroB && firstNonZeroB.b <= 3,
+    `First non-zero B step must rise gently from 0 (<=3, no 0->9 jump), got ${firstNonZeroB?.b}`,
+  );
+  for (let i = 1; i < pwmFrames.length; i += 1) {
+    const dB = Math.abs(pwmFrames[i].b - pwmFrames[i - 1].b);
+    assert.ok(dB <= 4, `PWM B channel must climb smoothly without jump (got dB=${dB})`);
+  }
+  const lastPwm = pwmFrames[pwmFrames.length - 1];
+  assert.equal(lastPwm.isFinal, true);
+  assert.deepEqual({ r: lastPwm.r, g: lastPwm.g, b: lastPwm.b }, { r: 255, g: 0, b: 25 });
+}
+
 console.log(
-  '✓ Color transition engine tests passed (OKLab smootherstep silk, live tracking, interrupt/snap, instant)',
+  '✓ Color transition engine tests passed (50Hz PWM-Space Morpher, Bezier opposite-hue arc, 0->9 jump eliminated, OKLab smootherstep)',
 );

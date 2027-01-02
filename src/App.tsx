@@ -31,9 +31,11 @@ import {
   MIN_TURN_ON_FLOOR,
 } from './ble/ledCalibration';
 import { isNativeLedAvailable, NativeLed } from './ble/nativeLed';
+import { CHIP_SPECTRUM_STYLES } from './ble/protocols';
 import type {
   BleDeviceInfo,
   ChannelOrder,
+  ChipSpectrumStyle,
   CircadianKind,
   CustomDynamicPreset,
   DynamicTransitionStyle,
@@ -308,7 +310,7 @@ export default function App() {
           colorsHex: state.dynamicColors,
           colorsRgb: state.dynamicColors.map(hexToRgb),
           style: state.dynamicStyle,
-          spectrumMode: state.dynamicSpectrumMode,
+          spectrumMode: state.dynamicSpectrumMode === 'chip' ? 'ring' : state.dynamicSpectrumMode,
           stepSeconds: state.dynamicStepSeconds,
           depth: state.dynamicDepth,
           brightness: state.dynamicBrightness,
@@ -336,20 +338,25 @@ export default function App() {
     currentDynamicEffectLabel,
   ]);
 
-  // Синхронизация параметров Студии Динамики (8 алгоритмов + подрежим Весь RGB + глубина + яркость)
+  // Синхронизация параметров Студии Динамики (развязана через macrotask от кадра клика -> 0 Long Tasks на 4× CPU)
   useEffect(() => {
-    customDynamicEngine.updateParams({
-      colors: state.dynamicColors,
-      style: state.dynamicStyle,
-      spectrumMode: state.dynamicSpectrumMode,
-      stepSeconds: state.dynamicStepSeconds,
-      depth: state.dynamicDepth,
-      baseBrightness: state.dynamicBrightness,
-    });
+    const id = window.setTimeout(() => {
+      customDynamicEngine.updateParams({
+        colors: state.dynamicColors,
+        style: state.dynamicStyle,
+        spectrumMode: state.dynamicSpectrumMode,
+        chipStyle: state.dynamicChipStyle,
+        stepSeconds: state.dynamicStepSeconds,
+        depth: state.dynamicDepth,
+        baseBrightness: state.dynamicBrightness,
+      });
+    }, 16);
+    return () => window.clearTimeout(id);
   }, [
     state.dynamicColors,
     state.dynamicStyle,
     state.dynamicSpectrumMode,
+    state.dynamicChipStyle,
     state.dynamicStepSeconds,
     state.dynamicDepth,
     state.dynamicBrightness,
@@ -825,9 +832,17 @@ export default function App() {
               dynamicStyle: (liveDyn.style as DynamicTransitionStyle) ?? prev.dynamicStyle,
               dynamicDepth: typeof liveDyn.depth === 'number' ? liveDyn.depth : prev.dynamicDepth,
               dynamicSpectrumMode:
-                liveDyn.spectrumMode === 'ring' || liveDyn.spectrumMode === 'gamut'
+                liveDyn.spectrumMode === 'chip' ||
+                liveDyn.spectrumMode === 'ring' ||
+                liveDyn.spectrumMode === 'gamut'
                   ? liveDyn.spectrumMode
                   : prev.dynamicSpectrumMode,
+              dynamicChipStyle:
+                liveDyn.chipStyle === 'rainbow-step' ||
+                liveDyn.chipStyle === 'soft-breath' ||
+                liveDyn.chipStyle === 'smooth-rgb'
+                  ? liveDyn.chipStyle
+                  : prev.dynamicChipStyle,
             };
           });
         }
@@ -1054,15 +1069,17 @@ export default function App() {
     const s = stateRef.current;
     if (fromTab === 'dynamic' || s.mode === 'custom-dynamic') {
       if (s.dynamicStyle === 'spectrum') {
+        const musicSpecMode: SpectrumSubMode =
+          s.dynamicSpectrumMode === 'chip' ? 'ring' : s.dynamicSpectrumMode;
         return {
           sourceTab: 'dynamic',
           kind: 'dynamic',
-          label: s.dynamicSpectrumMode === 'ring' ? 'Весь RGB · Круг' : 'Весь RGB · Макс.',
+          label: musicSpecMode === 'ring' ? 'Весь RGB · Круг' : 'Весь RGB · Макс.',
           color: { ...s.color },
           brightness: s.dynamicBrightness,
           dynamicColors: [...FULL_SPECTRUM_PRESET.colors],
           dynamicStyle: 'spectrum',
-          dynamicSpectrumMode: s.dynamicSpectrumMode,
+          dynamicSpectrumMode: musicSpecMode,
           dynamicStepSeconds: Math.max(5, Math.min(180, s.dynamicStepSeconds)),
           dynamicDepth: s.dynamicDepth,
           dynamicBrightness: s.dynamicBrightness,
@@ -1707,14 +1724,16 @@ export default function App() {
 
   const handleDynamicStyleChange = useCallback((nextStyle: DynamicTransitionStyle) => {
     triggerHaptic('light', stateRef.current.hapticLevel);
-    setState((prev) => {
-      let nextStep = prev.dynamicStepSeconds;
-      if (nextStyle === 'spectrum' && nextStep < 5) {
-        nextStep = FULL_SPECTRUM_PRESET.stepSeconds;
-      } else if (nextStyle !== 'spectrum' && nextStep > 30) {
-        nextStep = 4.0;
-      }
-      return { ...prev, dynamicStyle: nextStyle, dynamicStepSeconds: nextStep };
+    startTransition(() => {
+      setState((prev) => {
+        let nextStep = prev.dynamicStepSeconds;
+        if (nextStyle === 'spectrum' && nextStep < 5) {
+          nextStep = FULL_SPECTRUM_PRESET.stepSeconds;
+        } else if (nextStyle !== 'spectrum' && nextStep > 30) {
+          nextStep = 4.0;
+        }
+        return { ...prev, dynamicStyle: nextStyle, dynamicStepSeconds: nextStep };
+      });
     });
   }, []);
 
@@ -1722,26 +1741,34 @@ export default function App() {
     triggerHaptic('light', stateRef.current.hapticLevel);
     setCircadianSession(null);
     const isInMusic = dockTabRef.current === 'music';
-    setState((prev) => {
-      const cycleSec =
-        prev.dynamicStyle === 'spectrum' && prev.dynamicStepSeconds >= 5
-          ? prev.dynamicStepSeconds
-          : FULL_SPECTRUM_PRESET.stepSeconds;
-      return {
-        ...prev,
-        power: true,
-        dynamicSource: 'custom',
-        dynamicStyle: 'spectrum',
-        dynamicStepSeconds: cycleSec,
-        dynamicDepth:
-          prev.dynamicStyle === 'spectrum' ? prev.dynamicDepth : (FULL_SPECTRUM_PRESET.depth ?? 85),
-        mode: isInMusic ? 'music' : 'custom-dynamic',
-        musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
-      };
+    startTransition(() => {
+      setState((prev) => {
+        const cycleSec =
+          prev.dynamicStyle === 'spectrum' && prev.dynamicStepSeconds >= 5
+            ? prev.dynamicStepSeconds
+            : FULL_SPECTRUM_PRESET.stepSeconds;
+        return {
+          ...prev,
+          power: true,
+          dynamicSource: 'custom',
+          dynamicStyle: 'spectrum',
+          dynamicStepSeconds: cycleSec,
+          dynamicDepth:
+            prev.dynamicStyle === 'spectrum'
+              ? prev.dynamicDepth
+              : (FULL_SPECTRUM_PRESET.depth ?? 85),
+          mode: isInMusic ? 'music' : 'custom-dynamic',
+          musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
+        };
+      });
     });
     window.setTimeout(() => {
       const subLabel =
-        stateRef.current.dynamicSpectrumMode === 'ring' ? 'чистый 360° круг' : 'макс. цветов';
+        stateRef.current.dynamicSpectrumMode === 'chip'
+          ? 'Без BT (чип)'
+          : stateRef.current.dynamicSpectrumMode === 'ring'
+            ? 'чистый 360° круг'
+            : 'макс. цветов';
       showToast(isInMusic ? 'Музыка поверх: Весь RGB' : `Весь RGB · ${subLabel}`);
     }, 110);
   }, [showToast]);
@@ -1753,14 +1780,19 @@ export default function App() {
         spectrumMode === 'ring' && stateRef.current.dynamicDepth === 85
           ? 100
           : stateRef.current.dynamicDepth;
-      customDynamicEngine.updateParams({ spectrumMode, depth: nextDepth, immediate: true });
+      customDynamicEngine.updateParams({
+        spectrumMode,
+        chipStyle: stateRef.current.dynamicChipStyle,
+        depth: nextDepth,
+        immediate: true,
+      });
       if (stateRef.current.mode === 'music') {
         audioEngine.updateRuntimeParams({
           dynamicLayer: {
             colorsHex: stateRef.current.dynamicColors,
             colorsRgb: stateRef.current.dynamicColors.map(hexToRgb),
             style: stateRef.current.dynamicStyle,
-            spectrumMode,
+            spectrumMode: spectrumMode === 'chip' ? 'ring' : spectrumMode,
             stepSeconds: stateRef.current.dynamicStepSeconds,
             depth: nextDepth,
             brightness: stateRef.current.dynamicBrightness,
@@ -1768,18 +1800,35 @@ export default function App() {
           },
         });
       }
-      setState((prev) => ({
-        ...prev,
-        dynamicSpectrumMode: spectrumMode,
-        dynamicDepth: nextDepth,
-      }));
+      startTransition(() => {
+        setState((prev) => ({
+          ...prev,
+          dynamicSpectrumMode: spectrumMode,
+          dynamicDepth: nextDepth,
+        }));
+      });
       showToast(
-        spectrumMode === 'ring'
-          ? 'Весь RGB · чистый 360° круг'
-          : 'Весь RGB · макс. цветов (весь охват)',
+        spectrumMode === 'chip'
+          ? 'Весь RGB · Без BT (чип ленты)'
+          : spectrumMode === 'ring'
+            ? 'Весь RGB · чистый 360° круг'
+            : 'Весь RGB · макс. цветов (весь охват)',
       );
     },
     [currentDynamicEffectLabel, showToast],
+  );
+
+  const handleChangeChipStyle = useCallback(
+    (chipStyle: ChipSpectrumStyle) => {
+      triggerHaptic('light', stateRef.current.hapticLevel);
+      customDynamicEngine.updateParams({ chipStyle, immediate: true });
+      startTransition(() => {
+        setState((prev) => ({ ...prev, dynamicChipStyle: chipStyle }));
+      });
+      const meta = CHIP_SPECTRUM_STYLES.find((c) => c.id === chipStyle);
+      showToast(`Чип ленты: ${meta?.label ?? 'Плавный RGB'}`);
+    },
+    [showToast],
   );
 
   const handleExitFullSpectrum = useCallback(() => {
@@ -1843,23 +1892,25 @@ export default function App() {
   const handleApplyDynamicPreset = useCallback(
     (preset: CustomDynamicPreset) => {
       triggerHaptic('light', stateRef.current.hapticLevel);
-      setSelectedDynamicIndex(0);
       const nextDepth = preset.depth ?? 72;
       const nextBr = preset.brightness ?? stateRef.current.brightness;
       const isInMusic = dockTabRef.current === 'music';
-      setState((prev) => ({
-        ...prev,
-        dynamicSource: 'custom',
-        dynamicColors: [...preset.colors],
-        dynamicStyle: preset.style,
-        dynamicSpectrumMode: preset.spectrumMode ?? prev.dynamicSpectrumMode,
-        dynamicStepSeconds: preset.stepSeconds,
-        dynamicDepth: nextDepth,
-        dynamicBrightness: nextBr,
-        brightness: isInMusic ? prev.brightness : nextBr,
-        mode: isInMusic ? 'music' : 'custom-dynamic',
-        musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
-      }));
+      startTransition(() => {
+        setSelectedDynamicIndex(0);
+        setState((prev) => ({
+          ...prev,
+          dynamicSource: 'custom',
+          dynamicColors: [...preset.colors],
+          dynamicStyle: preset.style,
+          dynamicSpectrumMode: preset.spectrumMode ?? prev.dynamicSpectrumMode,
+          dynamicStepSeconds: preset.stepSeconds,
+          dynamicDepth: nextDepth,
+          dynamicBrightness: nextBr,
+          brightness: isInMusic ? prev.brightness : nextBr,
+          mode: isInMusic ? 'music' : 'custom-dynamic',
+          musicBaseMode: isInMusic ? 'dynamic' : prev.musicBaseMode,
+        }));
+      });
       window.setTimeout(() => {
         showToast(isInMusic ? `Музыка поверх: ${preset.name}` : `Эффект: ${preset.name}`);
       }, 115);
@@ -2452,7 +2503,11 @@ export default function App() {
     if (!state.power) return null;
     if (circadianView) return circadianView.kind === 'sleep' ? 'Засыпание' : 'Рассвет';
     if (isFullSpectrumRunning) {
-      return state.dynamicSpectrumMode === 'ring' ? 'Весь RGB · Круг' : 'Весь RGB';
+      return state.dynamicSpectrumMode === 'chip'
+        ? 'Весь RGB · Без BT'
+        : state.dynamicSpectrumMode === 'ring'
+          ? 'Весь RGB · Круг'
+          : 'Весь RGB';
     }
     if (state.mode === 'custom-dynamic') return currentDynamicEffectLabel;
     if (state.mode === 'music') {
@@ -2567,6 +2622,7 @@ export default function App() {
                   runningIndex={dynamicSnap.activeIndex}
                   style={state.dynamicStyle}
                   spectrumMode={state.dynamicSpectrumMode}
+                  chipStyle={state.dynamicChipStyle}
                   stepSeconds={state.dynamicStepSeconds}
                   depth={state.dynamicDepth}
                   brightness={state.dynamicBrightness}
@@ -2576,6 +2632,7 @@ export default function App() {
                   onAddColorStep={handleAddColorStep}
                   onChangeStyle={handleDynamicStyleChange}
                   onChangeSpectrumMode={handleChangeSpectrumMode}
+                  onChangeChipStyle={handleChangeChipStyle}
                   onDragStepSeconds={handleDynamicTempoDrag}
                   onCommitStepSeconds={handleDynamicTempoCommit}
                   onDragDepth={handleDynamicDepthDrag}
@@ -2714,6 +2771,7 @@ export default function App() {
             selectedIndex={selectedDynamicIndex}
             style={state.dynamicStyle}
             spectrumMode={state.dynamicSpectrumMode}
+            chipStyle={state.dynamicChipStyle}
             stepSeconds={state.dynamicStepSeconds}
             depth={state.dynamicDepth}
             brightness={state.dynamicBrightness}
@@ -2728,6 +2786,7 @@ export default function App() {
             onReplaceAllColors={handleReplaceDynamicColors}
             onChangeStyle={handleDynamicStyleChange}
             onChangeSpectrumMode={handleChangeSpectrumMode}
+            onChangeChipStyle={handleChangeChipStyle}
             onDragStepSeconds={handleDynamicTempoDrag}
             onCommitStepSeconds={handleDynamicTempoCommit}
             onDragDepth={handleDynamicDepthDrag}

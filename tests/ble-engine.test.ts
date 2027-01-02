@@ -6,6 +6,8 @@ import { calibrateAtomicStreamBytes, DEFAULT_CALIBRATION_CONFIG } from '../src/b
 import {
   buildAtomicRgbPacket,
   buildBrightnessPacket,
+  buildChipSpectrumModePacket,
+  buildChipSpectrumSpeedPacket,
   buildColorPacket,
   buildModePacket,
   buildPowerPacket,
@@ -14,6 +16,7 @@ import {
   detectProtocolFromName,
   isLikelyLedDevice,
   resolveGattEndpoint,
+  stepSecondsToChipSpeed,
 } from '../src/ble/protocols';
 import { BleThrottleQueue } from '../src/ble/throttleQueue';
 
@@ -424,6 +427,94 @@ assert.equal(
   );
 }
 
+// 16. Автономный режим «Без BT (чип)» v1.9.1:
+//     — Логарифмическое преобразование темпа 5..180с -> скорость 100..4;
+//     — Строгая 3-пакетная последовательность ELK-BLEDOM: Brightness -> Speed -> Mode (0x87 / 0x88 / 0x8C);
+//     — Блокировка RGB-стримов (0 пакетов 7E 00 05 03), чистое управление яркостью и питанием без сброса чипа!
+{
+  assert.equal(stepSecondsToChipSpeed(5), 100);
+  const spd28 = stepSecondsToChipSpeed(28);
+  assert.ok(spd28 >= 48 && spd28 <= 60, `28s chip speed expected ~54, got ${spd28}`);
+  assert.ok(stepSecondsToChipSpeed(180) <= 6, '180s chip speed must be ultra-slow (<=6)');
+
+  assert.equal(
+    bytesToHex(buildChipSpectrumModePacket('elk-bledom', 'smooth-rgb', 54)),
+    '7E 00 03 87 03 00 00 00 EF',
+  );
+  assert.equal(
+    bytesToHex(buildChipSpectrumModePacket('elk-bledom', 'rainbow-step', 54)),
+    '7E 00 03 88 03 00 00 00 EF',
+  );
+  assert.equal(
+    bytesToHex(buildChipSpectrumModePacket('elk-bledom', 'soft-breath', 54)),
+    '7E 00 03 8C 03 00 00 00 EF',
+  );
+  assert.equal(
+    bytesToHex(buildChipSpectrumSpeedPacket('elk-bledom', 'smooth-rgb', 54)),
+    '7E 00 02 36 00 00 00 00 EF',
+  );
+  assert.equal(
+    bytesToHex(buildChipSpectrumModePacket('triones', 'smooth-rgb', 100)),
+    'BB 25 01 44',
+  );
+
+  bleManager.enableDemoMode();
+  bleManager.setConfig({ protocolOverride: 'elk-bledom' });
+  bleManager.getSnapshot().packetHistory = [];
+
+  bleManager.sendChipSpectrumMode('smooth-rgb', 54, 78);
+  await new Promise((r) => setTimeout(r, 45));
+
+  const seq = bleManager.getSnapshot().packetHistory;
+  assert.equal(seq.length, 3, `Chip mode must emit BR -> Speed -> Mode (got ${seq.length})`);
+  assert.equal(seq[0].hex, '7E 00 01 4E 00 00 00 00 EF');
+  assert.equal(seq[1].hex, '7E 00 02 36 00 00 00 00 EF');
+  assert.equal(seq[2].hex, '7E 00 03 87 03 00 00 00 EF');
+  assert.equal(bleManager.isChipModeActive(), true);
+
+  // Попытка стрима RGB во время «Без BT (чип)» строго блокируется (0 пакетов 7E 00 05 03!)
+  bleManager.getSnapshot().packetHistory = [];
+  assert.equal(bleManager.sendStreamFrame({ r: 255, g: 0, b: 0 }, 80, true), 'deadband');
+  assert.equal(bleManager.sendRawPwmFrame({ r: 200, g: 50, b: 20 }, 1, true), 'deadband');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(
+    bleManager.getSnapshot().packetHistory.filter((p) => p.command === 'color').length,
+    0,
+    'RGB stream packets MUST NEVER fire while chip mode is active',
+  );
+
+  // Регулировка яркости и питание в chip-режиме шлют ТОЛЬКО hardware BR/power без RGB!
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.sendBrightnessSmooth({ r: 255, g: 0, b: 0 }, 45);
+  bleManager.sendPowerSmooth(false, { r: 255, g: 0, b: 0 }, 45);
+  await new Promise((r) => setTimeout(r, 35));
+  const chipControls = bleManager.getSnapshot().packetHistory;
+  assert.equal(
+    chipControls.filter((p) => p.command === 'color').length,
+    0,
+    'Brightness & power in chip mode must NOT emit RGB packets that break hardware fade',
+  );
+  assert.ok(chipControls.some((p) => p.command === 'power'));
+
+  // Регрессия: устаревший RGB-пакет в стримовом слоте обязан сбрасываться при входе в «Без BT (чип)»
+  bleManager.sendColor({ r: 255, g: 0, b: 0 }, 80, true);
+  assert.equal(bleManager.isChipModeActive(), false);
+  bleManager.sendStreamFrame({ r: 100, g: 200, b: 50 }, 80, false);
+  bleManager.getSnapshot().packetHistory = [];
+  bleManager.sendChipSpectrumMode('smooth-rgb', 54, 78);
+  await new Promise((r) => setTimeout(r, 55));
+  const afterModeHist = bleManager.getSnapshot().packetHistory;
+  const idx87 = afterModeHist.findIndex((p) => p.hex === '7E 00 03 87 03 00 00 00 EF');
+  assert.ok(idx87 >= 0, '0x87 mode packet must be present');
+  assert.equal(
+    afterModeHist.slice(idx87 + 1).filter((p) => p.command === 'color').length,
+    0,
+    'No stale RGB packet may fire AFTER 0x87 chip mode activation',
+  );
+  bleManager.sendColor({ r: 255, g: 0, b: 0 }, 80, true);
+  assert.equal(bleManager.isChipModeActive(), false);
+}
+
 console.log(
-  '✓ BLE engine tests passed (v1.8.5: Pure Red G=0/B=0, Light-above-threshold Exact PWM G=8/B=9, Dominance Lock, hardware BR precomp, flushPair & adaptive pacing)',
+  '✓ BLE engine tests passed (v1.9.1: Chip Без BT BR->Speed->Mode 0x87/0x88/0x8C, v1.8.5 Pure Red & Exact PWM intact, flushSequence & adaptive pacing)',
 );

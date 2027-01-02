@@ -21,8 +21,10 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -126,8 +128,8 @@ public final class NativeBleController {
     private static final long KEEP_ALIVE_IDLE_MS = 15000L;
     private static final long[] RECONNECT_DELAYS_MS = new long[] { 1200L, 2000L, 3500L, 5000L };
     private static final int MAX_RECONNECT_ATTEMPTS = 24;
-    private static final long MORPH_STEP_MS = 30L;
-    private static final double DRAG_EMA_TAU_MS = 38.0;
+    private static final long MORPH_STEP_MS = 20L;
+    private static final double DRAG_EMA_TAU_MS = 26.0;
 
     private static final Pattern ELK_REGEX = Pattern.compile("(elk[-_ ]?bledom|melk|bledom|lotus|ledlamp|triones[-_ ]?elk)", Pattern.CASE_INSENSITIVE);
     private static final Pattern TRIONES_REGEX = Pattern.compile("(triones|qhm|ledble|happylighting|ledblue)", Pattern.CASE_INSENSITIVE);
@@ -174,15 +176,16 @@ public final class NativeBleController {
     private volatile int turnOnFloorG = LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_G;
     private volatile int turnOnFloorB = LedProtocolCodec.DEFAULT_TURN_ON_FLOOR_B;
 
-    // Adaptive Frame Pacing (28..54 мс в зависимости от профиля и реального RTT записей GATT)
-    private volatile long minThrottleMs = 32L;
-    private volatile long maxThrottleMs = 52L;
-    private volatile long currentThrottleMs = 32L;
+    // Adaptive Frame Pacing (18..46 мс под High-Priority BLE 11.25–15 мс — до 45–50 Гц!)
+    private volatile long minThrottleMs = 20L;
+    private volatile long maxThrottleMs = 46L;
+    private volatile long currentThrottleMs = 22L;
     private volatile boolean adaptivePacingEnabled = true;
-    private double emaWriteRttMs = 14.0;
+    private double emaWriteRttMs = 11.0;
     private int fastWriteStreak = 0;
     private long currentWriteStartedAtMs = 0L;
     private volatile boolean elkFullScaleArmed = false;
+    private volatile boolean chipModeActive = false;
 
     private volatile Integer lastRssi = null;
     private volatile String lastError = null;
@@ -196,11 +199,10 @@ public final class NativeBleController {
     private volatile CountDownLatch connectLatch = null;
     private volatile boolean connectLatchResult = false;
 
-    // Очередь записи с раздельными слотами: arm ELK 100%, приоритетный пакет, парный follow-up и поток
+    // Очередь записи с раздельными слотами: arm ELK 100%, FIFO-приоритет (до 4 пакетов: BR -> Speed -> Mode) и стрим
     private final Object queueLock = new Object();
     private byte[] pendingElkArm = null;
-    private byte[] pendingPriority = null;
-    private byte[] pendingPriorityFollowUp = null;
+    private final Deque<byte[]> priorityQueue = new ArrayDeque<>();
     private byte[] pendingStream = null;
     private boolean writeInFlight = false;
     private int writeGen = 0;
@@ -212,17 +214,19 @@ public final class NativeBleController {
     private ScheduledFuture<?> reconnectFuture;
     private ScheduledFuture<?> scanStopFuture;
 
-    // Continuous State Morpher v1.9.0: вещественный вектор последнего вывода + 33 Гц OKLab smootherstep
+    // Continuous PWM-Space Morpher v1.9.1: 50 Гц в откалиброванном PWM-пространстве (0 скачков 0 -> 8/9!)
     private final Object morphLock = new Object();
     private double lastOutR = 245.0;
     private double lastOutG = 146.0;
     private double lastOutB = 64.0;
     private double lastOutBr = 82.0;
+    private double lastPwmR = 200.0;
+    private double lastPwmG = 60.0;
+    private double lastPwmB = 10.0;
     private ScheduledFuture<?> morphFuture;
-    private double dragEmaR = -1.0;
-    private double dragEmaG = -1.0;
-    private double dragEmaB = -1.0;
-    private double dragEmaBr = -1.0;
+    private double dragEmaPwmR = -1.0;
+    private double dragEmaPwmG = -1.0;
+    private double dragEmaPwmB = -1.0;
     private long dragLastAtMs = 0L;
 
     private ScanCallback activeScanCallback;
@@ -241,6 +245,12 @@ public final class NativeBleController {
         lastOutG = savedColor[1];
         lastOutB = savedColor[2];
         lastOutBr = LedNativePrefs.getLastBrightness(appCtx);
+        double[] initPwm = LedProtocolCodec.calibrateAtomicStreamFloat(
+            lastOutR, lastOutG, lastOutB, calProfile, calBalR, calBalG, calBalB, lastOutBr, turnOnFloorG, turnOnFloorB
+        );
+        lastPwmR = initPwm[0];
+        lastPwmG = initPwm[1];
+        lastPwmB = initPwm[2];
     }
 
     public void setListener(@Nullable Listener listener) {
@@ -257,6 +267,18 @@ public final class NativeBleController {
         }
     }
 
+    public double[] getLastPwmFloat() {
+        synchronized (morphLock) {
+            return new double[] { lastPwmR, lastPwmG, lastPwmB };
+        }
+    }
+
+    public double[] calibrateToPwmFloat(double rFloat, double gFloat, double bFloat, double brPct) {
+        return LedProtocolCodec.calibrateAtomicStreamFloat(
+            rFloat, gFloat, bFloat, calProfile, calBalR, calBalG, calBalB, brPct, turnOnFloorG, turnOnFloorB
+        );
+    }
+
     public void recordOutputFloat(double r, double g, double b, double br) {
         synchronized (morphLock) {
             lastOutR = Math.max(0.0, Math.min(255.0, r));
@@ -266,14 +288,38 @@ public final class NativeBleController {
         }
     }
 
+    public void recordPwmFloat(double rPwm, double gPwm, double bPwm) {
+        synchronized (morphLock) {
+            lastPwmR = Math.max(0.0, Math.min(255.0, rPwm));
+            lastPwmG = Math.max(0.0, Math.min(255.0, gPwm));
+            lastPwmB = Math.max(0.0, Math.min(255.0, bPwm));
+        }
+    }
+
     public void cancelMorph() {
         synchronized (morphLock) {
             if (morphFuture != null) {
                 morphFuture.cancel(false);
                 morphFuture = null;
             }
-            dragEmaR = -1.0;
+            dragEmaPwmR = -1.0;
             dragLastAtMs = 0L;
+        }
+    }
+
+    public boolean isChipModeActive() {
+        return chipModeActive;
+    }
+
+    public void setChipModeActive(boolean active) {
+        this.chipModeActive = active;
+        if (active) {
+            cancelMorph();
+            elkFullScaleArmed = false;
+            synchronized (queueLock) {
+                pendingElkArm = null;
+                pendingStream = null;
+            }
         }
     }
 
@@ -296,20 +342,20 @@ public final class NativeBleController {
         this.streamSmoothness = s;
         synchronized (queueLock) {
             if ("standard".equals(s)) {
-                minThrottleMs = 50L;
-                maxThrottleMs = 56L;
-                currentThrottleMs = 50L;
+                minThrottleMs = 36L;
+                maxThrottleMs = 52L;
+                currentThrottleMs = 40L;
                 adaptivePacingEnabled = false;
             } else if ("adaptive".equals(s)) {
-                minThrottleMs = 28L;
-                maxThrottleMs = 54L;
-                currentThrottleMs = 28L;
+                minThrottleMs = 18L;
+                maxThrottleMs = 46L;
+                currentThrottleMs = 20L;
                 adaptivePacingEnabled = true;
             } else {
-                // ultra (30 Гц по умолчанию с мягкой самозащитой до 52 мс)
-                minThrottleMs = 32L;
-                maxThrottleMs = 52L;
-                currentThrottleMs = 32L;
+                // ultra (45–50 Гц по умолчанию под High-Priority BLE с самозащитой до 46 мс)
+                minThrottleMs = 20L;
+                maxThrottleMs = 46L;
+                currentThrottleMs = 22L;
                 adaptivePacingEnabled = true;
             }
             fastWriteStreak = 0;
@@ -394,15 +440,14 @@ public final class NativeBleController {
         synchronized (gattLock) {
             if (gatt != null && "connected".equals(status) && hasConnectPerm()) {
                 try {
-                    gatt.requestConnectionPriority(
-                        active ? BluetoothGatt.CONNECTION_PRIORITY_HIGH : BluetoothGatt.CONNECTION_PRIORITY_BALANCED
-                    );
+                    // Всегда держим CONNECTION_PRIORITY_HIGH (11.25–15 мс) для масляных морфов и потоков
+                    gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
                 } catch (Exception ignored) {
                     // ignore
                 }
             }
         }
-        if (active && !prev) {
+        if (active && !prev && !chipModeActive) {
             armElkFullScaleForAtomicStream();
         } else if (!active && prev) {
             elkFullScaleArmed = false;
@@ -783,20 +828,20 @@ public final class NativeBleController {
                 lastError = null;
 
                 try {
-                    g.requestConnectionPriority(
-                        streamActive ? BluetoothGatt.CONNECTION_PRIORITY_HIGH : BluetoothGatt.CONNECTION_PRIORITY_BALANCED
-                    );
+                    // v1.9.1: ВСЕГДА запрашиваем HIGH priority (11.25–15 мс) сразу после подключения,
+                    // чтобы статические 50 Гц морфы, драг и динамика шли без слипания пакетов!
+                    g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH);
                 } catch (Exception ignored) {}
 
                 startKeepAlive();
                 signalConnectLatch(true);
                 emitState();
 
+                Runnable hook = serviceReconnectHook;
+                if (hook != null) {
+                    exec.execute(hook);
+                }
                 if (wasReconnecting) {
-                    Runnable hook = serviceReconnectHook;
-                    if (hook != null) {
-                        exec.execute(hook);
-                    }
                     Listener l = listener;
                     if (l != null) l.onReconnected();
                 }
@@ -965,6 +1010,9 @@ public final class NativeBleController {
         if (!on) {
             synchronized (morphLock) {
                 lastOutBr = 0.0;
+                lastPwmR = 0.0;
+                lastPwmG = 0.0;
+                lastPwmB = 0.0;
             }
         }
         byte[] pkt = LedProtocolCodec.buildPowerPacket(getEffectiveProtocol(), on);
@@ -972,9 +1020,9 @@ public final class NativeBleController {
     }
 
     /**
-     * Бархатное включение/выключение питания через 33 Гц OKLab smootherstep (v1.9.0):
-     * — Выключение: плавно гасит ленту от текущего lastOutBr в 0, затем шлёт аппаратный power-off;
-     * — Включение: шлёт аппаратный power-on, стартует с 0 и плавно разгорается до targetBr.
+     * Бархатное включение/выключение питания через 50 Гц PWM-Space Morpher (v1.9.1):
+     * — В подрежиме «Без BT (чип)» шлёт строго аппаратный пакет питания без RGB (не сбивая чип!);
+     * — В обычных режимах плавно гасит/разгорает напрямую в откалиброванном PWM-пространстве (0 скачков 0 -> 8/9!).
      */
     public void morphPower(boolean on, int targetR, int targetG, int targetB, int targetBr, int durationMs) {
         cancelMorph();
@@ -982,6 +1030,11 @@ public final class NativeBleController {
         int safeG = LedProtocolCodec.clampByte(targetG);
         int safeB = LedProtocolCodec.clampByte(targetB);
         int safeBr = Math.max(1, Math.min(100, targetBr));
+
+        if (chipModeActive) {
+            sendPower(on);
+            return;
+        }
 
         if (durationMs <= 0) {
             sendPower(on);
@@ -991,27 +1044,26 @@ public final class NativeBleController {
 
         if (!on) {
             LedNativePrefs.savePower(appCtx, false);
-            double[] start = getLastOutputFloat();
-            double startBr = start[3];
-            if (startBr <= 0.5) {
+            double[] startPwm = getLastPwmFloat();
+            double startPeak = Math.max(startPwm[0], Math.max(startPwm[1], startPwm[2]));
+            if (startPeak <= 0.5) {
                 sendPower(false);
                 return;
             }
             armElkFullScaleForAtomicStream();
             resetStreamDeadband();
-            long startedAt = System.currentTimeMillis();
-            double[] fromRgb = new double[] { start[0], start[1], start[2] };
-            double[] toRgb = new double[] { safeR, safeG, safeB };
+            final long startedAt = System.currentTimeMillis();
+            final double[] endPwm = new double[] { 0.0, 0.0, 0.0 };
             synchronized (morphLock) {
                 morphFuture = exec.scheduleAtFixedRate(
                     () -> {
                         double rawT = Math.min(1.0, Math.max(0.0, (double) (System.currentTimeMillis() - startedAt) / durationMs));
-                        double eased = LedProtocolCodec.smootherstep(rawT);
-                        double[] rgb = LedProtocolCodec.interpolateOklabFloat(fromRgb, toRgb, eased * 0.25);
-                        double br = startBr * (1.0 - eased);
-                        sendAtomicStreamFrame(rgb[0], rgb[1], rgb[2], br, 1, false);
+                        double[] pwm = LedProtocolCodec.samplePwmMorphPoint(startPwm, null, endPwm, rawT, true);
+                        sendRawPwmStreamFrame(pwm[0], pwm[1], pwm[2], 1, false);
                         if (rawT >= 1.0) {
                             cancelMorph();
+                            recordOutputFloat(safeR, safeG, safeB, 0.0);
+                            recordPwmFloat(0.0, 0.0, 0.0);
                             elkFullScaleArmed = false;
                             byte[] offPkt = LedProtocolCodec.buildPowerPacket(getEffectiveProtocol(), false);
                             enqueuePacket(offPkt, true);
@@ -1025,18 +1077,22 @@ public final class NativeBleController {
             return;
         }
 
-        // Включение: power-on -> плавное разгорание от 0 до safeBr
+        // Включение: power-on -> плавное 50 Гц разгорание в PWM-пространстве от (0,0,0) до точного v1.8.5 targetPwm
         LedNativePrefs.savePower(appCtx, true);
         LedNativePrefs.saveColorAndBrightness(appCtx, safeR, safeG, safeB, safeBr);
         byte[] onPkt = LedProtocolCodec.buildPowerPacket(getEffectiveProtocol(), true);
         enqueuePacket(onPkt, true);
         recordOutputFloat(safeR, safeG, safeB, 0.0);
+        recordPwmFloat(0.0, 0.0, 0.0);
         morphColor(safeR, safeG, safeB, safeBr, durationMs, true);
     }
 
     /**
-     * Непрерывный 33 Гц OKLab smootherstep морфер цвета и яркости от последнего физического вывода (v1.9.0):
-     * — На каждом кадре прогоняет калибровку v1.8.5 (пороги G/B, Dominance Lock, чистый красный G=0/B=0).
+     * «Масляный» 50 Гц PWM-Space Morpher v1.9.1:
+     * — Интерполирует напрямую от фактического откалиброванного PWM-вектора (lastPwmR/G/B) к целевому v1.8.5 PWM
+     *   с квадратичной Безье-дугой для противоположных оттенков и мягким микро-изингом нижней зоны (<40 ШИМ);
+     * — Полностью устраняет скачки 0 -> 8/9 и границу чистого красного по пути;
+     * — Финальный кадр отправляет точный байт v1.8.5 1-в-1!
      */
     public void morphColor(
         int targetR,
@@ -1046,6 +1102,7 @@ public final class NativeBleController {
         int durationMs,
         boolean alsoUpdateBrightness
     ) {
+        chipModeActive = false;
         cancelMorph();
         int safeR = LedProtocolCodec.clampByte(targetR);
         int safeG = LedProtocolCodec.clampByte(targetG);
@@ -1053,46 +1110,61 @@ public final class NativeBleController {
         int safeBr = Math.max(1, Math.min(100, targetBr));
         LedNativePrefs.saveColorAndBrightness(appCtx, safeR, safeG, safeB, safeBr);
 
-        double[] start = getLastOutputFloat();
-        double colorDelta = Math.max(
-            Math.abs(safeR - start[0]),
-            Math.max(Math.abs(safeG - start[1]), Math.abs(safeB - start[2]))
-        );
-        double brDelta = Math.abs(safeBr - start[3]);
+        final double[] startUi = getLastOutputFloat();
+        final double[] startPwm = getLastPwmFloat();
+        final double[] endPwm = calibrateToPwmFloat(safeR, safeG, safeB, safeBr);
 
-        if (durationMs <= 0 || (colorDelta <= 1.2 && brDelta <= 0.4)) {
+        double maxPwmDelta = Math.max(
+            Math.abs(endPwm[0] - startPwm[0]),
+            Math.max(Math.abs(endPwm[1] - startPwm[1]), Math.abs(endPwm[2] - startPwm[2]))
+        );
+
+        if (durationMs <= 0 || maxPwmDelta <= 0.6) {
             if (alsoUpdateBrightness) sendBrightnessPriority(safeR, safeG, safeB, safeBr);
             else sendColorPriority(safeR, safeG, safeB, safeBr);
             return;
         }
 
+        final double[] ctrlPwm = LedProtocolCodec.computePwmBezierControl(
+            startPwm,
+            endPwm,
+            new double[] { startUi[0], startUi[1], startUi[2] },
+            new double[] { safeR, safeG, safeB },
+            startUi[3],
+            safeBr,
+            calProfile,
+            calBalR,
+            calBalG,
+            calBalB,
+            turnOnFloorG,
+            turnOnFloorB
+        );
+
         armElkFullScaleForAtomicStream();
         resetStreamDeadband();
-        final double[] fromRgb = new double[] { start[0], start[1], start[2] };
-        final double[] toRgb = new double[] { safeR, safeG, safeB };
-        final double startBr = start[3];
         final long startedAt = System.currentTimeMillis();
-        final boolean useSmootherstep = durationMs >= 140;
+        final boolean useSmootherstep = durationMs >= 120;
 
         synchronized (morphLock) {
             morphFuture = exec.scheduleAtFixedRate(
                 () -> {
                     double rawT = Math.min(1.0, Math.max(0.0, (double) (System.currentTimeMillis() - startedAt) / durationMs));
-                    double eased = useSmootherstep
-                        ? LedProtocolCodec.smootherstep(rawT)
-                        : (1.0 - Math.pow(1.0 - rawT, 3.0));
-                    double[] curRgb = rawT >= 1.0
-                        ? toRgb
-                        : LedProtocolCodec.interpolateOklabFloat(fromRgb, toRgb, eased);
-                    double curBr = rawT >= 1.0 ? safeBr : (startBr + (safeBr - startBr) * eased);
-
                     if (rawT >= 1.0) {
                         cancelMorph();
                         if (alsoUpdateBrightness) sendBrightnessPriority(safeR, safeG, safeB, safeBr);
                         else sendColorPriority(safeR, safeG, safeB, safeBr);
-                    } else {
-                        sendAtomicStreamFrame(curRgb[0], curRgb[1], curRgb[2], curBr, 1, false);
+                        return;
                     }
+                    double[] pwm = LedProtocolCodec.samplePwmMorphPoint(
+                        startPwm, ctrlPwm, endPwm, rawT, useSmootherstep
+                    );
+                    recordOutputFloat(
+                        startUi[0] + (safeR - startUi[0]) * rawT,
+                        startUi[1] + (safeG - startUi[1]) * rawT,
+                        startUi[2] + (safeB - startUi[2]) * rawT,
+                        startUi[3] + (safeBr - startUi[3]) * rawT
+                    );
+                    sendRawPwmStreamFrame(pwm[0], pwm[1], pwm[2], 1, false);
                 },
                 0L,
                 MORPH_STEP_MS,
@@ -1101,42 +1173,41 @@ public final class NativeBleController {
         }
     }
 
-    /** Мягко фильтрованный кадр драга пальцем (~38 мс EMA) для 0 рывков на стене */
+    /** Мягко фильтрованный кадр драга пальцем в PWM-пространстве (~26 мс EMA) — 0 щелчков на границе 0 -> 8/9 */
     public void sendDragFrame(int r, int g, int b, int brightnessPct) {
+        chipModeActive = false;
         int safeR = LedProtocolCodec.clampByte(r);
         int safeG = LedProtocolCodec.clampByte(g);
         int safeB = LedProtocolCodec.clampByte(b);
         int safeBr = Math.max(1, Math.min(100, brightnessPct));
-        double outR;
-        double outG;
-        double outB;
-        double outBr;
+        double[] targetPwm = calibrateToPwmFloat(safeR, safeG, safeB, safeBr);
+        double outPwmR;
+        double outPwmG;
+        double outPwmB;
         synchronized (morphLock) {
             if (morphFuture != null) {
                 morphFuture.cancel(false);
                 morphFuture = null;
             }
             long now = System.currentTimeMillis();
-            if (dragEmaR < 0.0 || (now - dragLastAtMs) > 180L) {
-                dragEmaR = lastOutR;
-                dragEmaG = lastOutG;
-                dragEmaB = lastOutB;
-                dragEmaBr = lastOutBr;
+            if (dragEmaPwmR < 0.0 || (now - dragLastAtMs) > 180L) {
+                dragEmaPwmR = lastPwmR;
+                dragEmaPwmG = lastPwmG;
+                dragEmaPwmB = lastPwmB;
                 dragLastAtMs = now;
             }
             double dt = Math.max(8.0, Math.min(120.0, (double) Math.max(16L, now - dragLastAtMs)));
             dragLastAtMs = now;
             double alpha = 1.0 - Math.exp(-dt / DRAG_EMA_TAU_MS);
-            dragEmaR += (safeR - dragEmaR) * alpha;
-            dragEmaG += (safeG - dragEmaG) * alpha;
-            dragEmaB += (safeB - dragEmaB) * alpha;
-            dragEmaBr += (safeBr - dragEmaBr) * alpha;
-            outR = dragEmaR;
-            outG = dragEmaG;
-            outB = dragEmaB;
-            outBr = dragEmaBr;
+            dragEmaPwmR += (targetPwm[0] - dragEmaPwmR) * alpha;
+            dragEmaPwmG += (targetPwm[1] - dragEmaPwmG) * alpha;
+            dragEmaPwmB += (targetPwm[2] - dragEmaPwmB) * alpha;
+            outPwmR = dragEmaPwmR;
+            outPwmG = dragEmaPwmG;
+            outPwmB = dragEmaPwmB;
         }
-        sendAtomicStreamFrame(outR, outG, outB, outBr, 1, false);
+        recordOutputFloat(safeR, safeG, safeB, safeBr);
+        sendRawPwmStreamFrame(outPwmR, outPwmG, outPwmB, 1, false);
     }
 
     /** Гарантированная тройная отправка выключения (180 мс шаг) для ночного будильника */
@@ -1158,9 +1229,12 @@ public final class NativeBleController {
 
     /** Приоритетная отправка цвета (из RGB-круга / свотча) — НИКОГДА не перетирается стримом! */
     public void sendColorPriority(int r, int g, int b, int brightnessPct) {
+        chipModeActive = false;
         cancelMorph();
         int safeBr = Math.max(1, Math.min(100, brightnessPct));
         recordOutputFloat(r, g, b, safeBr);
+        double[] pwm = calibrateToPwmFloat(r, g, b, safeBr);
+        recordPwmFloat(pwm[0], pwm[1], pwm[2]);
         String proto = getEffectiveProtocol();
         boolean useHardwarePrecomp = "hardware".equals(staticDimming) && "elk-bledom".equals(proto);
         if (!useHardwarePrecomp) {
@@ -1175,11 +1249,12 @@ public final class NativeBleController {
         byte[] colorPkt = LedProtocolCodec.buildColorPacket(proto, pre[0], pre[1], pre[2], pre[3], channelOrder);
         byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, pre[0], pre[1], pre[2], pre[3], channelOrder);
         resetStreamDeadband();
-        enqueuePacketPair(colorPkt, brPkt);
+        enqueuePacketSequence(colorPkt, brPkt);
     }
 
-    /** Приоритетный атомарный RGB-пакет с физической компенсацией порога зажигания G/B (v1.8.2) */
+    /** Приоритетный атомарный RGB-пакет с физической компенсацией порога зажигания G/B (v1.8.5) */
     public void sendAtomicColorPriority(double rFloat, double gFloat, double bFloat, double brightnessPct) {
+        chipModeActive = false;
         recordOutputFloat(rFloat, gFloat, bFloat, brightnessPct);
         armElkFullScaleForAtomicStream();
         LedNativePrefs.saveColorAndBrightness(
@@ -1189,6 +1264,8 @@ public final class NativeBleController {
             LedProtocolCodec.clampByte(bFloat),
             Math.max(1, LedProtocolCodec.clampPercent(brightnessPct, 1, 100))
         );
+        double[] pwm = calibrateToPwmFloat(rFloat, gFloat, bFloat, brightnessPct);
+        recordPwmFloat(pwm[0], pwm[1], pwm[2]);
         int[] bytesRgb = LedProtocolCodec.calibrateAtomicStreamBytes(
             rFloat,
             gFloat,
@@ -1215,9 +1292,15 @@ public final class NativeBleController {
     }
 
     public void sendBrightnessPriority(int r, int g, int b, int brightnessPct) {
+        if (chipModeActive) {
+            updateChipSpectrumBrightness(Math.max(1, brightnessPct));
+            return;
+        }
         cancelMorph();
         int safeBr = Math.max(0, Math.min(100, brightnessPct));
         recordOutputFloat(r, g, b, safeBr);
+        double[] pwm = calibrateToPwmFloat(r, g, b, safeBr);
+        recordPwmFloat(pwm[0], pwm[1], pwm[2]);
         String proto = getEffectiveProtocol();
         boolean useHardwarePrecomp = "hardware".equals(staticDimming) && "elk-bledom".equals(proto);
         if (!useHardwarePrecomp) {
@@ -1233,10 +1316,12 @@ public final class NativeBleController {
         byte[] colorPkt = LedProtocolCodec.buildColorPacket(proto, pre[0], pre[1], pre[2], pre[3], channelOrder);
         byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, pre[0], pre[1], pre[2], pre[3], channelOrder);
         resetStreamDeadband();
-        enqueuePacketPair(colorPkt, brPkt);
+        enqueuePacketSequence(colorPkt, brPkt);
     }
 
     public void sendHardwareMode(String mode, int speedPct, int r, int g, int b, int brightnessPct) {
+        chipModeActive = false;
+        cancelMorph();
         elkFullScaleArmed = false;
         int[] cal = LedProtocolCodec.calibrateRgb(
             r, g, b, calProfile, calBalR, calBalG, calBalB, turnOnFloorG, turnOnFloorB
@@ -1251,37 +1336,68 @@ public final class NativeBleController {
     }
 
     /**
-     * Атомарный 1-пакетный кадр для «жидкой» Динамики, Музыки и переходов (v1.7.0):
-     * — Дробный расчёт `RGB × brightness` через `calibrateAtomicStreamBytes` (smooth toe + gamma);
-     * — Ровно 1 пакет за кадр на всех протоколах (ELK-BLEDOM, Triones, Zengge);
-     * — `deadbandThreshold = 1` для Динамики и бархатного спада бита (пропускает ТОЛЬКО идентичные байты!).
+     * Запускает автономный аппаратный перелив «Без BT (чип)» внутри микроконтроллера ленты (v1.9.1):
+     * шлёт строго последовательно Brightness -> Speed -> Mode, активирует chipModeActive (блокируя RGB-стрим),
+     * чтобы лента продолжала плавно крутить RGB-круг даже после полного выключения Bluetooth на телефоне!
      */
-    public boolean sendAtomicStreamFrame(
-        double rFloat,
-        double gFloat,
-        double bFloat,
-        double brightnessPct,
+    public void sendChipSpectrumSequence(String chipStyle, int speedPct, int brightnessPct) {
+        cancelMorph();
+        chipModeActive = true;
+        elkFullScaleArmed = false;
+        resetStreamDeadband();
+        synchronized (queueLock) {
+            pendingElkArm = null;
+            pendingStream = null;
+        }
+        int safeSpd = LedProtocolCodec.clampPercent(speedPct, 1, 100);
+        int safeBr = LedProtocolCodec.clampPercent(brightnessPct, 1, 100);
+        String proto = getEffectiveProtocol();
+        if ("elk-bledom".equals(proto)) {
+            byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, 255, 255, 255, safeBr, channelOrder);
+            byte[] spdPkt = LedProtocolCodec.buildChipSpectrumSpeedPacket(proto, chipStyle, safeSpd);
+            byte[] modePkt = LedProtocolCodec.buildChipSpectrumModePacket(proto, chipStyle, safeSpd);
+            enqueuePacketSequence(brPkt, spdPkt, modePkt);
+        } else {
+            byte[] modePkt = LedProtocolCodec.buildChipSpectrumModePacket(proto, chipStyle, safeSpd);
+            enqueuePacket(modePkt, true);
+        }
+    }
+
+    public void updateChipSpectrumSpeed(String chipStyle, int speedPct) {
+        if (!chipModeActive) return;
+        byte[] spdPkt = LedProtocolCodec.buildChipSpectrumSpeedPacket(getEffectiveProtocol(), chipStyle, speedPct);
+        enqueuePacket(spdPkt, false);
+    }
+
+    public void updateChipSpectrumBrightness(int brightnessPct) {
+        if (!chipModeActive) return;
+        String proto = getEffectiveProtocol();
+        if (!"elk-bledom".equals(proto)) return;
+        int safeBr = LedProtocolCodec.clampPercent(brightnessPct, 1, 100);
+        byte[] brPkt = LedProtocolCodec.buildBrightnessPacket(proto, 255, 255, 255, safeBr, channelOrder);
+        enqueuePacket(brPkt, false);
+    }
+
+    /**
+     * Прямая отправка откалиброванного PWM-вектора (0..255 float) без повторной калибровки (v1.9.1):
+     * используется PWM-space морфером, драгом и плавным входом в Динамику (0 скачков 0 -> 8/9!).
+     * При отключённом BLE тихо обновляет lastPwm и не забивает очередь.
+     */
+    public boolean sendRawPwmStreamFrame(
+        double rPwm,
+        double gPwm,
+        double bPwm,
         int deadbandThreshold,
         boolean force
     ) {
-        recordOutputFloat(rFloat, gFloat, bFloat, brightnessPct);
+        if (chipModeActive) return false;
+        recordPwmFloat(rPwm, gPwm, bPwm);
+        if (!isConnected()) return false;
         armElkFullScaleForAtomicStream();
-        int[] bytesRgb = LedProtocolCodec.calibrateAtomicStreamBytes(
-            rFloat,
-            gFloat,
-            bFloat,
-            calProfile,
-            calBalR,
-            calBalG,
-            calBalB,
-            brightnessPct,
-            turnOnFloorG,
-            turnOnFloorB
-        );
 
-        int outR = bytesRgb[0];
-        int outG = bytesRgb[1];
-        int outB = bytesRgb[2];
+        int outR = LedProtocolCodec.clampByte(rPwm);
+        int outG = LedProtocolCodec.clampByte(gPwm);
+        int outB = LedProtocolCodec.clampByte(bPwm);
 
         if (!force && lastAtomicR >= 0) {
             int maxDelta = Math.max(
@@ -1311,6 +1427,25 @@ public final class NativeBleController {
         return true;
     }
 
+    /**
+     * Атомарный 1-пакетный кадр для «жидкой» Динамики и Музыки (v1.9.1):
+     * — Дробный расчёт через `calibrateAtomicStreamFloat` -> `sendRawPwmStreamFrame`;
+     * — При отключённом BLE тихо пропускает GATT-запись, позволяя Динамике непрерывно крутить фазу!
+     */
+    public boolean sendAtomicStreamFrame(
+        double rFloat,
+        double gFloat,
+        double bFloat,
+        double brightnessPct,
+        int deadbandThreshold,
+        boolean force
+    ) {
+        if (chipModeActive) return false;
+        recordOutputFloat(rFloat, gFloat, bFloat, brightnessPct);
+        double[] pwm = calibrateToPwmFloat(rFloat, gFloat, bFloat, brightnessPct);
+        return sendRawPwmStreamFrame(pwm[0], pwm[1], pwm[2], deadbandThreshold, force);
+    }
+
     /** Обратная совместимость: делегирует в атомарный 1-пакетный поток */
     public void sendStreamFrame(int r, int g, int b, int brightnessPct, boolean includeColor, boolean force) {
         sendAtomicStreamFrame(r, g, b, brightnessPct, 1, force);
@@ -1322,8 +1457,8 @@ public final class NativeBleController {
         if (bytes == null || bytes.length == 0) return;
         synchronized (queueLock) {
             if (priority) {
-                pendingPriority = Arrays.copyOf(bytes, bytes.length);
-                pendingPriorityFollowUp = null;
+                priorityQueue.clear();
+                priorityQueue.addLast(Arrays.copyOf(bytes, bytes.length));
             } else {
                 pendingStream = Arrays.copyOf(bytes, bytes.length);
             }
@@ -1331,13 +1466,15 @@ public final class NativeBleController {
         }
     }
 
-    private void enqueuePacketPair(byte[] first, byte[] second) {
-        if (first == null || first.length == 0) return;
+    private void enqueuePacketSequence(byte[]... packets) {
+        if (packets == null || packets.length == 0) return;
         synchronized (queueLock) {
-            pendingPriority = Arrays.copyOf(first, first.length);
-            pendingPriorityFollowUp = (second != null && second.length > 0)
-                ? Arrays.copyOf(second, second.length)
-                : null;
+            priorityQueue.clear();
+            for (byte[] p : packets) {
+                if (p != null && p.length > 0) {
+                    priorityQueue.addLast(Arrays.copyOf(p, p.length));
+                }
+            }
             scheduleDrainLocked();
         }
     }
@@ -1345,8 +1482,7 @@ public final class NativeBleController {
     private void clearWriteQueue() {
         synchronized (queueLock) {
             pendingElkArm = null;
-            pendingPriority = null;
-            pendingPriorityFollowUp = null;
+            priorityQueue.clear();
             pendingStream = null;
             writeInFlight = false;
             writeGen += 1;
@@ -1363,7 +1499,7 @@ public final class NativeBleController {
 
     private void scheduleDrainLocked() {
         if (writeInFlight) return;
-        boolean hasPriority = pendingElkArm != null || pendingPriority != null || pendingPriorityFollowUp != null;
+        boolean hasPriority = pendingElkArm != null || !priorityQueue.isEmpty();
         if (!hasPriority && pendingStream == null) return;
 
         long throttle = currentThrottleMs;
@@ -1421,16 +1557,13 @@ public final class NativeBleController {
             if (pendingElkArm != null) {
                 payload = pendingElkArm;
                 pendingElkArm = null;
-            } else if (pendingPriority != null) {
-                payload = pendingPriority;
-                pendingPriority = null;
-            } else if (pendingPriorityFollowUp != null) {
-                payload = pendingPriorityFollowUp;
-                pendingPriorityFollowUp = null;
-            } else if (pendingStream != null) {
+            } else if (!priorityQueue.isEmpty()) {
+                payload = priorityQueue.pollFirst();
+            } else if (pendingStream != null && !chipModeActive) {
                 payload = pendingStream;
                 pendingStream = null;
             } else {
+                if (chipModeActive) pendingStream = null;
                 return;
             }
             writeInFlight = true;

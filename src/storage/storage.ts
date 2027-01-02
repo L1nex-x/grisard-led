@@ -24,6 +24,7 @@ import {
 } from '../ble/ledCalibration';
 import type {
   ChannelOrder,
+  ChipSpectrumStyle,
   CustomDynamicPreset,
   DynamicTransitionStyle,
   LedCalibrationConfig,
@@ -114,11 +115,12 @@ export interface PersistedAppState {
   transitionSpeed: TransitionSpeedMode;
   /** Профиль плавности потоковых режимов: standard (20 Гц), ultra (30 Гц), adaptive (до 35 Гц) */
   streamSmoothness: StreamSmoothnessMode;
-  /** Конструктор кастомной Динамики v1.8.2 (8 алгоритмов, безлимитные цвета + Весь RGB Макс. цветов) */
+  /** Конструктор кастомной Динамики v1.9.1 (8 алгоритмов, безлимитные цвета + Весь RGB + Без BT чип) */
   dynamicSource: 'custom' | 'hardware';
   dynamicColors: string[];
   dynamicStyle: DynamicTransitionStyle;
   dynamicSpectrumMode: SpectrumSubMode;
+  dynamicChipStyle: ChipSpectrumStyle;
   dynamicStepSeconds: number;
   dynamicDepth: number;
   dynamicBrightness: number;
@@ -178,6 +180,7 @@ export const DEFAULT_APP_STATE: PersistedAppState = {
   dynamicColors: [...BUILTIN_DYNAMIC_PRESETS[0].colors],
   dynamicStyle: BUILTIN_DYNAMIC_PRESETS[0].style,
   dynamicSpectrumMode: 'gamut',
+  dynamicChipStyle: 'smooth-rgb',
   dynamicStepSeconds: BUILTIN_DYNAMIC_PRESETS[0].stepSeconds,
   dynamicDepth: BUILTIN_DYNAMIC_PRESETS[0].depth ?? 78,
   dynamicBrightness: BUILTIN_DYNAMIC_PRESETS[0].brightness ?? 82,
@@ -484,7 +487,18 @@ export function loadPersistedState(): PersistedAppState {
     }
 
     const dynamicSpectrumMode: SpectrumSubMode =
-      parsed.dynamicSpectrumMode === 'ring' ? 'ring' : 'gamut';
+      parsed.dynamicSpectrumMode === 'chip'
+        ? 'chip'
+        : parsed.dynamicSpectrumMode === 'ring'
+          ? 'ring'
+          : 'gamut';
+
+    const dynamicChipStyle: ChipSpectrumStyle =
+      parsed.dynamicChipStyle === 'rainbow-step'
+        ? 'rainbow-step'
+        : parsed.dynamicChipStyle === 'soft-breath'
+          ? 'soft-breath'
+          : 'smooth-rgb';
 
     const savedTransitionSpeed: TransitionSpeedMode = VALID_TRANSITION_SPEEDS.includes(
       parsed.transitionSpeed as TransitionSpeedMode,
@@ -745,6 +759,7 @@ export function loadPersistedState(): PersistedAppState {
       dynamicColors: safeDynamicColors,
       dynamicStyle,
       dynamicSpectrumMode,
+      dynamicChipStyle,
       dynamicStepSeconds,
       dynamicDepth,
       dynamicBrightness,

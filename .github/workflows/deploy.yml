@@ -66,11 +66,11 @@ jobs:
             }
             const manifest = {
               version: v,
-              minNativeVersion: "1.9.0",
+              minNativeVersion: "1.9.1",
               url: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               bundleUrl: "https://l1nex-x.github.io/grisard-led/ota/grisard-bundle.zip",
               sha256: sha,
-              notes: "Ореол v" + v + ": супер-плавный режим «Шёлк» (OKLab smootherstep-морфинг при всех сменах цвета, яркости, режимов и питания), Музыка под бит и вайб трека (двухконтурная динамика громкости + мгновенный onset на 50 Гц), неубиваемое сохранение темпа Динамики при обрывах BLE и 6 авторских тем с полной персонализацией приложения.",
+              notes: "Ореол v" + v + ": «масляный» 50 Гц PWM-Space Morpher под постоянным High-Priority BLE (0 рывков 0→8/9 и квадратичная Безье-дуга для противоположных оттенков), автономный режим «Без BT (чип)» внутри «Весь RGB» (работает в чипе ленты после выключения Bluetooth) и непрерывный ход фазы RGB-круга без BT.",
               apkUrl: "https://github.com/L1nex-x/grisard-led/releases/download/v" + v + "/Oreol-v" + v + ".apk",
               releaseUrl: "https://github.com/L1nex-x/grisard-led/releases/tag/v" + v,
               publishedAt: new Date().toISOString(),

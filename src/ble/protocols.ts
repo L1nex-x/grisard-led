@@ -1,5 +1,5 @@
 import { clampPercent, reorderChannels, scaleRgbByBrightness } from './channelOrder';
-import type { ChannelOrder, ProtocolId, RgbColor, StripMode } from './types';
+import type { ChannelOrder, ChipSpectrumStyle, ProtocolId, RgbColor, StripMode } from './types';
 
 export interface ProtocolMeta {
   id: ProtocolId;
@@ -209,6 +209,77 @@ const ZENGGE_MODE_BYTE: Record<DynamicChipMode, number> = {
   strobe: 0x30,
   cozy: 0x29,
 };
+
+/** Стили автономного аппаратного перелива «Без BT (чип)» внутри «Весь RGB» */
+export const CHIP_SPECTRUM_STYLES: readonly {
+  id: ChipSpectrumStyle;
+  label: string;
+  elkByte: number;
+  trionesByte: number;
+}[] = [
+  { id: 'smooth-rgb', label: 'Плавный RGB', elkByte: 0x87, trionesByte: 0x25 },
+  { id: 'rainbow-step', label: 'Радуга-шаг', elkByte: 0x88, trionesByte: 0x38 },
+  { id: 'soft-breath', label: 'Дыхание', elkByte: 0x8c, trionesByte: 0x26 },
+] as const;
+
+const ELK_CHIP_SPECTRUM_BYTE: Record<ChipSpectrumStyle, number> = {
+  'smooth-rgb': 0x87,
+  'rainbow-step': 0x88,
+  'soft-breath': 0x8c,
+};
+
+const TRIONES_CHIP_SPECTRUM_BYTE: Record<ChipSpectrumStyle, number> = {
+  'smooth-rgb': 0x25,
+  'rainbow-step': 0x38,
+  'soft-breath': 0x26,
+};
+
+/**
+ * Переводит темп ползунка «Весь RGB» (5..180 с на виток) в аппаратную скорость чипа (1..100):
+ * 5 с -> 100 (быстро), 28 с -> 54 (комфортно), 180 с -> 4 (ультра-плавно).
+ * 1-к-1 синхронизировано с LedProtocolCodec.java.
+ */
+export function stepSecondsToChipSpeed(stepSeconds: number): number {
+  const sec = Math.max(5, Math.min(180, Number.isFinite(stepSeconds) ? stepSeconds : 28));
+  const norm = Math.log(sec / 5) / Math.log(180 / 5);
+  return clampPercent(Math.round(100 - norm * 96), 1, 100);
+}
+
+/** Пакет включения автономного аппаратного RGB-перелива в чипе контроллера (работает после выключения BT!) */
+export function buildChipSpectrumModePacket(
+  protocol: ProtocolId,
+  style: ChipSpectrumStyle,
+  speedPct: number,
+): number[] {
+  const safeStyle: ChipSpectrumStyle =
+    style === 'rainbow-step' || style === 'soft-breath' ? style : 'smooth-rgb';
+  switch (protocol) {
+    case 'elk-bledom':
+      return [0x7e, 0x00, 0x03, ELK_CHIP_SPECTRUM_BYTE[safeStyle], 0x03, 0x00, 0x00, 0x00, 0xef];
+    case 'triones':
+      return [0xbb, TRIONES_CHIP_SPECTRUM_BYTE[safeStyle], toInvertedSpeedByte(speedPct), 0x44];
+    case 'zengge':
+      return appendChecksum([
+        0x61,
+        TRIONES_CHIP_SPECTRUM_BYTE[safeStyle],
+        toInvertedSpeedByte(speedPct),
+        0x0f,
+      ]);
+  }
+}
+
+/** Пакет скорости автономного аппаратного перелива «Без BT (чип)» */
+export function buildChipSpectrumSpeedPacket(
+  protocol: ProtocolId,
+  style: ChipSpectrumStyle,
+  speedPct: number,
+): number[] {
+  const spd = clampPercent(speedPct, 1, 100);
+  if (protocol === 'elk-bledom') {
+    return [0x7e, 0x00, 0x02, spd, 0x00, 0x00, 0x00, 0x00, 0xef];
+  }
+  return buildChipSpectrumModePacket(protocol, style, spd);
+}
 
 /** Преобразует скорость 1..100% (100 = быстрее) в инвертированный байт Triones/Zengge (1 = быстрее, 31 = медленнее) */
 function toInvertedSpeedByte(speedPct: number): number {
